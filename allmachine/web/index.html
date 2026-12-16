@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Allmachine</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</div>
+  <span id="mode"></span>
+  <span class="space"></span>
+  <button id="logout" hidden>Sign out</button>
+</header>
+<form id="login" hidden>
+  <h1>Open workspace</h1>
+  <label for="key">Dashboard access key</label>
+  <input id="key" type="password" required autocomplete="current-password">
+  <button class="primary" type="submit">Sign in</button>
+</form>
+<div id="error" role="alert" hidden></div>
+<div class="shell" hidden>
+  <aside>
+    <h2>Projects</h2>
+    <nav id="list" aria-label="Projects"></nav>
+    <div class="remote">
+      <span class="monitor" aria-hidden="true"></span>
+      <strong>Agent desktop</strong>
+      <small>Codex · Claude Code · Hermes</small>
+      <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open Selkies ↗</a>
+      <small id="nodesk">No desktop linked</small>
+    </div>
+  </aside>
+  <main>
+    <div class="hero">
+      <div>
+        <span id="kicker"></span>
+        <h1 id="project">Workspace</h1>
+        <span id="count"></span>
+      </div>
+      <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">
+        <defs>
+          <linearGradient id="wash"><stop stop-color="#e2efe9"/><stop offset="1" stop-color="#e2efe9" stop-opacity="0"/></linearGradient>
+          <pattern id="grid" width="34" height="19.6" patternUnits="userSpaceOnUse"><path d="m0 0 34 19.6m-34 0L34 0" fill="none" stroke="#95bcb4" stroke-width=".6"/></pattern>
+          <g id="layer"><path fill="#266858" d="M0 0 70 40 140 0v12L70 52 0 12Z"/><path fill="#60ab91" d="M0 0 70 40v12L0 12Z"/><path d="m0 0 70-40 70 40-70 40Z" fill="#abe0c8" stroke="#e1fff0" stroke-width="1"/><path d="M82 40 90 35" stroke="#a9f4b7" stroke-width="2.5"/></g>
+        </defs>
+        <path fill="url(#grid)" d="M0 0h380v160H0z"/>
+        <path d="m0 39 150 87 70-40 120 70m40-123-56 32-89-51-74 43" fill="none" stroke="#388f74" stroke-width="1.5"/>
+        <circle cx="150" cy="126" r="4" fill="#33886f"/><circle cx="324" cy="65" r="4" fill="#33886f"/>
+        <use href="#layer" x="170" y="95"/><use href="#layer" x="170" y="75"/><use href="#layer" x="170" y="55"/>
+        <path fill="#28725d" d="m215 54 25-14 25 14-25 14Z"/>
+        <path fill="url(#wash)" d="M0 0h178v160H0z"/>
+      </svg>
+    </div>
+    <section>
+      <h2>Run on</h2>
+      <div id="machines" role="group" aria-label="Execution machine"></div>
+      <div id="actions"></div>
+    </section>
+    <section>
+      <h2>Recent jobs</h2>
+      <div id="history" aria-live="polite"></div>
+    </section>
+  </main>
+</div>
+</body></html>

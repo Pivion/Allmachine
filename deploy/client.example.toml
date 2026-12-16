@@ -1,0 +1,6 @@
+url = "https://work.example.com"
+desktop = "https://agents.example.com"
+root = "/mnt/projects"
+source = "truenas.lan:/mnt/tank/projects"
+# Optional. Replace with your editor's actual path.
+# editor = ["/usr/bin/code", "--new-window"]

@@ -1,0 +1,15 @@
+url = "https://work.example.com"
+machine = "desktop"
+token = "CHANGE_desktop_token"
+root = "/mnt/projects"
+source = "truenas.lan:/mnt/tank/projects"
+timeout = 1800
+
+# Only tasks for these exact directory names can run.
+# Use an absolute executable and separate literal arguments.
+[tasks."Website"]
+Build = ["/usr/bin/npm", "run", "build"]
+Test = ["/usr/bin/npm", "test"]
+
+[tasks."Field Notes"]
+Test = ["/usr/bin/python3", "-m", "unittest", "discover"]

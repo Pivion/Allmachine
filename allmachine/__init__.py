@@ -1,0 +1,1 @@
+"""Allmachine shared project workspace."""

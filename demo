@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ -x .venv/bin/python ]; then
+    exec .venv/bin/python -m allmachine demo "$@"
+fi
+exec python3 -m allmachine demo "$@"

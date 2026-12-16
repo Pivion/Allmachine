@@ -1,0 +1,13 @@
+url = "https://work.example.com"
+desktop = "https://agents.example.com"
+key = "CHANGE_dashboard_key"
+
+[machines.desktop]
+name = "Main desktop"
+token = "CHANGE_desktop_token"
+# Optional link to a separately configured graphical stream from this PC
+# screen = "https://pc.example.com"
+
+[machines.vm]
+name = "Docker VM"
+token = "CHANGE_vm_token"

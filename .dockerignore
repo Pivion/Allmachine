@@ -1,0 +1,5 @@
+*
+!allmachine/
+!allmachine/**
+**/__pycache__/
+!requirements.txt

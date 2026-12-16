@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.log
+.venv/
+.ruff_cache/
+.pytest_cache/
+state/
+local/
+.env*
+*.toml
+!*.example.toml
+.vscode/
+.idea/

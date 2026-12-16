@@ -1,0 +1,140 @@
+"""A Linux worker only initiates outbound connections. Commands stay on the worker."""
+
+import json
+import os
+import signal
+import subprocess
+import threading
+from collections import deque
+from pathlib import Path
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .common import label, projects, web_url
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def tick(url, token, body):
+    request = Request(
+        url + "/api/worker",
+        json.dumps(body, ensure_ascii=False).encode(),
+        {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+        },
+    )
+    with build_opener(NoRedirect()).open(request, timeout=8) as response:
+        return json.load(response)
+
+
+def command(config, project, task):
+    if not label(project) or not label(task):
+        raise ValueError("Invalid project or task")
+    args = config["tasks"][project][task]
+    if (
+        not isinstance(args, list)
+        or not args
+        or not all(isinstance(s, str) for s in args)
+        or not Path(args[0]).is_absolute()
+    ):
+        raise ValueError("Use an absolute program path and an argument array")
+    return args
+
+
+def run_job(config, job, output, *, demo=False):
+    """Keep only a bounded tail, independent of dashboard availability."""
+    try:
+        args = command(config, job["project"], job["task"])
+        cwd = projects(config, demo=demo)[job["project"]]
+        proc = subprocess.Popen(
+            args,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k
+                in ("PATH", "HOME", "LANG", "USER", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
+            },
+        )
+        timed_out = threading.Event()
+
+        def kill():
+            timed_out.set()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        timer = threading.Timer(config.get("timeout", 1800), kill)
+        timer.start()
+        try:
+            with proc.stdout:
+                while data := proc.stdout.read1(2048):
+                    output.append(data)
+            code = proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            output.append(b"\nTime limit reached")
+            return False
+        return code == 0
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        output.append(str(error).encode())
+        return False
+
+
+def serve(config, *, demo=False, stop=None):
+    url = web_url(config["url"], origin=True, demo=demo)
+    if not label(config["machine"]) or len(config["token"]) < 32:
+        raise ValueError("Check worker ID and secret")
+    for p, tasks in config["tasks"].items():
+        for t in tasks:
+            command(config, p, t)
+    stop = stop or threading.Event()
+    job = None
+    thread = None
+    result = []
+    output = deque(maxlen=32)
+    while not stop.is_set():
+        try:
+            names = projects(config, demo=demo)
+            offered = {p: list(config["tasks"].get(p, {})) for p in names}
+            mounted = True
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print("Storage unavailable:", exc, flush=True)
+            offered = {}
+            mounted = False
+        body = dict(machine=config["machine"], projects=offered, mounted=mounted)
+        if job:
+            status = (
+                "running" if thread.is_alive() else ("success" if result else "failed")
+            )
+            tail = b"".join(output.copy())[-8192:].decode(errors="replace")
+            body["report"] = dict(id=job["id"], status=status, log=tail)
+        try:
+            reply = tick(url, config["token"], body)
+        except (OSError, ValueError) as exc:
+            print("Coordinator unavailable:", exc, flush=True)
+            stop.wait(0.5 if demo else 5)
+            continue
+        if job and status != "running":
+            job = None
+        elif not job and reply.get("job"):
+            job = reply["job"]
+            result.clear()
+            output.clear()
+
+            def execute(job=job):
+                if run_job(config, job, output, demo=demo):
+                    result.append(True)
+
+            thread = threading.Thread(target=execute)
+            thread.start()
+        stop.wait(0.5 if demo else 3)

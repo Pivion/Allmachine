@@ -1,0 +1,155 @@
+"use strict";
+const $ = selector => document.querySelector(selector);
+const el = (tag,text,cls) => {
+  const node=document.createElement(tag);
+  if(text!==undefined) node.textContent=text;
+  if(cls) node.className=cls;
+  return node;
+};
+let current, previous, busy=false;
+let project=sessionStorage.project, target=sessionStorage.machine;
+const showError = message => {
+  $("#error").hidden=!message;
+  $("#error").textContent=message;
+};
+function authView(locked) {
+  $("#login").hidden=!locked;
+  $(".shell").hidden=locked;
+  $("#logout").hidden=locked || current?.demo;
+  if (locked) {
+    previous=null;
+    current=null;
+    $("#history").replaceChildren();
+    $("#list").replaceChildren();
+  }
+}
+async function request(action,body) {
+  const response=await fetch("/api/"+action,body ? {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+  }:{});
+  if (response.status===401) {
+    authView(true);
+    if (action==="state") return null;
+  }
+  if (!response.ok) throw new Error((await response.text()).slice(0,200));
+  return response.json();
+}
+function choose(next,host) {
+  project=next;
+  target=host;
+  showError("");
+  draw();
+}
+function draw() {
+  const {machines,jobs,demo,desktop}=current;
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.map(j=>j.project)))].sort();
+  if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
+  const ready=m=>m.online && m.mounted && Object.hasOwn(m.projects,project);
+  const selected=machines.find(m=>m.id===target) || machines.find(ready) || machines[0];
+  target=selected.id;
+  if (project) sessionStorage.project=project;
+  sessionStorage.machine=target;
+  $("#mode").textContent=demo?"Local demo":"";
+  $("#selkies").hidden=!desktop;
+  $("#nodesk").hidden=!!desktop;
+  if(desktop) $("#selkies").href=desktop;
+  $("#list").replaceChildren(...names.map(name=>{
+    const button=el("button",name);
+    button.setAttribute("aria-pressed",name===project);
+    button.onclick=()=>choose(name,target);
+    return button;
+  }));
+  $("#kicker").textContent=demo?"Sample project":"TrueNAS projects";
+  $("#project").textContent=project || "Waiting for projects";
+  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":"Waiting for a worker with mounted storage";
+  $("#machines").replaceChildren(...machines.map(m=>{
+    const button=el("button",undefined,"machine");
+    const text=el("span",m.name);
+    text.append(el("small",!m.online?"Offline":!m.mounted?"NFS unavailable":!ready(m)?"Project unavailable":demo?"Ready · Local process":"Ready · NFS mounted"));
+    button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
+    button.setAttribute("aria-pressed",m.id===target);
+    button.onclick=()=>choose(project,m.id);
+    return button;
+  }));
+  const history=jobs.filter(j=>j.project===project);
+  const active=history.some(j=>["running","queued"].includes(j.status));
+  const actions=$("#actions");
+  actions.replaceChildren();
+  if(ready(selected)) {
+    const tasks=selected.projects[project];
+    if(!tasks.length) actions.append(el("small","No tasks configured for this project on this machine."));
+    tasks.forEach((task,i)=>{
+      const button=el("button",task,i===0?"primary":"");
+      button.disabled=active || busy;
+      button.onclick=async()=>{
+        if(busy) return;
+        busy=true;
+        const job={machine:target,project,task};
+        draw();
+        try { await request("jobs",job); showError(""); }
+        catch(error) { showError(error.message); }
+        finally { busy=false; previous=null; await refresh(); if(current) draw(); }
+      };
+      actions.append(button);
+    });
+  } else actions.append(el("small","Select a ready machine to run tasks."));
+  if(selected.screen) {
+    const link=el("a","Open remote screen ↗");
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    link.href=selected.screen;
+    actions.append(link);
+  }
+  const open=new Set([...document.querySelectorAll("details[open]")].map(node=>node.id));
+  const results=history.map(j=>{
+    const row=el("details",undefined,"job");
+    row.id="job"+j.id;
+    row.open=open.has(row.id);
+    const summary=el("summary");
+    const host=machines.find(m=>m.id===j.machine);
+    const unknown=!host?.online && ["running","queued"].includes(j.status);
+    const date=new Date(j.created*1000);
+    const when=el("time",date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
+    when.dateTime=date.toISOString();
+    const info=el("span",j.task+" · "+(host?.name||j.machine));
+    const status=el("span",unknown?"Connection lost":j.status,"status "+j.status);
+    summary.append(info,el("small",undefined),status);
+    summary.children[1].append(when);
+    row.append(summary,el("pre",j.log || "No output yet."));
+    return row;
+  });
+  $("#history").replaceChildren(...(results.length?results:[el("div","No jobs yet. Choose a machine and run a task.","empty")]));
+}
+let loading=false;
+async function refresh(){
+  if(loading) return;
+  loading=true;
+  try {
+    const data=await request("state");
+    if(!data) return;
+    if($("#error").textContent==="Dashboard disconnected. Retrying…") showError("");
+    current=data;
+    authView(false);
+    const now=JSON.stringify(data);
+    if(now!==previous) {draw(); previous=now;}
+  } catch(error) {
+    showError("Dashboard disconnected. Retrying…");
+    previous=null;
+    $("#actions").replaceChildren();
+  } finally { loading=false; }
+}
+$("#login").onsubmit=async event=>{
+  event.preventDefault();
+  try {
+    await request("login",{key:$("#key").value});
+    showError("");
+    await refresh();
+  } catch(error) {showError(error.message);}
+  finally { $("#key").value=""; }
+};
+$("#logout").onclick=async()=>{
+  try { await request("logout",{}); location.reload(); }
+  catch(error) { showError(error.message); }
+};
+refresh();
+setInterval(()=>{if(!$("#login").hidden || busy) return; refresh();},1500);

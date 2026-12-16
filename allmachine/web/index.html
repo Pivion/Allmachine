@@ -72,14 +72,14 @@
       <label>Recent jobs to show<input name="history_limit" type="number" min="5" max="100" required></label>
       <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
       <label>Shared agent desktop<select name="desktop_access"></select></label>
-      <label>Run tasks<select name="task_access"></select></label>
+      <label>Agent command access<select name="command_access"></select></label>
       <label>Download Linux client<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
       <small class="wide">Grants read and write access to every configured storage folder through the Linux app. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
-      <small class="wide">Everyone on the shared desktop can run commands as the Linux user on each work-enabled PC. Desktop users must also be allowed to run tasks. Each PC controls work mode and screen sharing independently.</small>
+      <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
       <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
       <small class="wide">The update feed contains only public launcher code. Existing sessions keep their original expiration. Desktop users share the same windows and signed-in agents.</small>
@@ -98,8 +98,8 @@
     <p id="routeHint"></p>
   </section>
   <section class="pane" id="machinePane" hidden>
-    <h2>Worker machines</h2>
-    <p>Register a Linux computer for builds and tests. Enable work mode or share the screen from the Linux client. Agents can read the built-in guide with the allmachine guide command.</p>
+    <h2>Registered machines</h2>
+    <p>Register a Linux computer here or under Machines in the launcher. Each PC controls its worker and remote desktop independently. Agents can read the built-in guide with the allmachine guide command.</p>
     <div id="workerList"></div>
     <h3 id="workerTitle">Add machine</h3>
     <form id="workerForm" class="fields">
@@ -177,7 +177,7 @@
   </section>
   <section class="pane" id="users" hidden>
     <h2>Users</h2>
-    <p>Viewers see project names and job status. Operator permissions for tasks and the shared desktop are set under General. Admins can also manage users and storage.</p>
+    <p>Viewers see project names and job status. Operator permissions for agent commands and the shared desktop are set under General. Admins can also manage users and storage.</p>
     <div id="members"></div>
     <h3>Add user</h3>
     <form id="addUser" method="post">
@@ -197,13 +197,10 @@
   <div class="controls"><button id="folderCancel">Cancel</button><button id="folderSelect" class="primary">Use this folder</button></div>
 </dialog>
 <dialog id="workerDialog">
-  <h2>Private worker configuration</h2>
-  <p>Save this file once and transfer it privately to the worker. If lost, rotate its key here.</p>
+  <h2>Private machine registration</h2>
+  <p>Save this file once and transfer it privately to the registered computer. If lost, rotate its key here.</p>
   <form id="workerConfig">
-    <label>Worker project folder<input name="root" required value="/mnt/projects"></label>
-    <label>Exact mount source on the worker<input name="source" placeholder="nas.lan:/tank/projects" required></label>
-    <label>Task timeout in seconds<input name="timeout" required type="number" min="1" max="86400" value="1800"></label>
-    <small>Review the approved tasks locally. Start run-worker.py from the Linux client with the downloaded file.</small>
+    <small>On the Linux client, choose Machines → Import file. Enable remote desktop or agent work separately on that PC.</small>
     <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download worker file</button></div>
   </form>
 </dialog>
@@ -250,7 +247,7 @@
       </svg>
     </div>
     <section>
-      <h2>Run on</h2>
+      <h2>Machines</h2>
       <div id="machines" role="group" aria-label="Execution machine"></div>
       <div id="actions"></div>
     </section>

@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shlex
 import socket
 import subprocess
 import sys
@@ -41,13 +40,16 @@ QPushButton{border:1px solid #bfd4ca;background:white;border-radius:8px;padding:
 QPushButton:hover{background:#e8f4ee} QPushButton:disabled{color:#869d94;background:#f1f5f4}
 QPushButton#primary{background:#14624f;color:white;border:1px solid #14624f}
 QPushButton#primary:hover{background:#0d493c} QPushButton#primary:disabled{background:#7d9d90;border-color:#7d9d90}
-QLineEdit,QComboBox,QSpinBox,QListWidget{padding:9px;border-radius:8px;border:1px solid #c8d9d2;background:white;selection-background-color:#175c4c;selection-color:white}
+QLineEdit,QComboBox,QSpinBox,QListWidget,QPlainTextEdit{padding:9px;border-radius:8px;border:1px solid #c8d9d2;background:white;selection-background-color:#175c4c;selection-color:white}
 QLineEdit:focus,QComboBox:focus,QListWidget:focus{border-color:#40826e}
 QComboBox QAbstractItemView{background:white;selection-background-color:#d6ede1;selection-color:#163c34}
 QListWidget{padding:6px;outline:none}
 QListWidget::item{padding:10px;border-radius:6px} QListWidget::item:selected{color:#125445;background:#d9efe5}
 QProgressBar{border:0;border-radius:4px;background:#dce7e1;max-height:8px}
 QProgressBar::chunk{background:#249174;border-radius:4px}
+QTabWidget::pane{border:0;border-top:1px solid #c8d9d2}
+QTabBar::tab{padding:9px 16px;color:#536e65}
+QTabBar::tab:selected{border-bottom:3px solid #14624f;color:#14624f;font-weight:650}
 QCheckBox{spacing:8px} QScrollArea{border:0}
 QToolTip{color:#173c35;background:white}
 """
@@ -170,7 +172,7 @@ class Window(W.QWidget if W else object):
         box.setSpacing(0)
         sidebar = W.QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(204)
+        sidebar.setFixedWidth(235)
         nav = W.QVBoxLayout(sidebar)
         nav.setContentsMargins(16, 28, 16, 22)
         nav.setSpacing(7)
@@ -180,16 +182,27 @@ class Window(W.QWidget if W else object):
         nav.addSpacing(22)
         self.stack = W.QStackedWidget()
         self.links = []
+        self.indicators = {}
         self.pages = {}
         for name, make in (
-            ("Connection", self.connection_page),
-            ("Projects", self.projects_page),
+            ("Login", self.login_page),
+            ("Folders", self.folders_page),
             ("Machines", self.machines_page),
+            ("Remote desktop", self.remote_page),
             ("Worker", self.worker_page),
             ("Preferences", self.preferences_page),
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
+            if name in ("Worker", "Remote desktop"):
+                badge = W.QLabel(tab)
+                badge.setFixedSize(36, 21)
+                badge.setAlignment(C.Qt.AlignCenter)
+                badge.setAttribute(C.Qt.WA_TransparentForMouseEvents)
+                layout = W.QHBoxLayout(tab)
+                layout.setContentsMargins(0, 0, 9, 0)
+                layout.addWidget(badge, alignment=C.Qt.AlignRight | C.Qt.AlignVCenter)
+                self.indicators[name] = badge
             nav.addWidget(tab)
             self.links.append(tab)
             page = W.QWidget()
@@ -215,7 +228,8 @@ class Window(W.QWidget if W else object):
         right.setSpacing(0)
         right.addWidget(self.stack, 1)
         self.notice = text(
-            "Sign in to discover projects and machines, or use local folders.", "notice"
+            "Sign in to discover shared folders and machines, or use local folders.",
+            "notice",
         )
         self.notice.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
         self.notice.setMaximumHeight(95)
@@ -236,8 +250,8 @@ class Window(W.QWidget if W else object):
         self.heartbeat.start(3000)
         self.last_sync = 0
         self.refresh_places()
-        self.worker_controls()
-        self.go("Connection")
+        self.refresh_controls()
+        self.go("Login")
         self.monitor()
         if self.cfg["check_updates"]:
             self.check_update(True)
@@ -246,6 +260,25 @@ class Window(W.QWidget if W else object):
         self.stack.setCurrentIndex(self.pages[name])
         for item in self.links:
             item.setChecked(item.text() == name)
+
+        if name == "Remote desktop":
+            self.check_desktop(log=False)
+
+    def indicate(self, name, active):
+        badge = self.indicators[name]
+        state = "On" if active else "Off"
+        if badge.text() == state:
+            return
+        badge.setText(state)
+        badge.parent().setAccessibleName(f"{name} · {state}")
+        colors = (
+            "background:#a2eed1;color:#0f4538"
+            if active
+            else "background:#365b52;color:#e3efeb"
+        )
+        badge.setStyleSheet(
+            "QLabel{" + colors + ";border-radius:8px;font-size:12px;font-weight:650}"
+        )
 
     def report(self, message, error=False):
         self.notice.setText(str(message)[:350])
@@ -283,66 +316,176 @@ class Window(W.QWidget if W else object):
     def save(self):
         client.private_json(self.path, self.cfg)
 
-    def connection_page(self, p):
-        p.addWidget(
-            text(
-                "Sign in with your dashboard account. Your password is never saved.",
-                "subtle",
-            )
-        )
-        self.server = line("https://work.example.com")
-        self.server.setText(self.cfg["server"])
+    def login_page(self, p):
+        self.login_server = text("", "section")
+        p.addWidget(self.login_server)
+        p.addWidget(text("Use your dashboard account to sign in.", "subtle"))
         self.username = line("Username")
         self.username.setText(self.cfg.get("username", ""))
         self.password = line("Password")
         self.password.setEchoMode(W.QLineEdit.Password)
         self.password.returnPressed.connect(self.sign_in)
-        self.cert_path = line("Optional · certificate for a private HTTPS address")
+        self.login = button("Sign in", self.sign_in, True)
+        self.signout = button("Sign out", self.sign_out)
+        self.signout.hide()
+        p.addWidget(text("Username"))
+        p.addWidget(self.username)
+        p.addWidget(text("Password"))
+        p.addWidget(self.password)
+        self.remember = checkbox("Remember password in the Linux keyring")
+        self.remember.clicked.connect(self.prepare_keyring)
+        self.forget_password_btn = button("Forget password", self.forget_password)
+        self.username.textChanged.connect(self.login_changed)
+        p.addWidget(self.remember)
+        p.addLayout(row(self.login, self.signout, self.forget_password_btn, None))
+        p.addWidget(text("Change the server in Preferences → Connection.", "subtle"))
+        p.addStretch()
+
+    def login_identity(self):
+        try:
+            return [
+                client.address(self.server.text()),
+                self.username.text().strip().lower(),
+            ]
+        except ValueError:
+            return None
+
+    def login_changed(self):
+        saved = self.login_identity() in self.cfg.get("saved_logins", [])
+        self.password.setPlaceholderText(
+            "Saved in Linux keyring · leave blank to use" if saved else "Password"
+        )
+        if saved or self.remember.isHidden():
+            self.remember.setChecked(saved)
+        self.remember.setVisible(not saved)
+        self.forget_password_btn.setVisible(saved)
+
+    def prepare_keyring(self, enabled):
+        if not enabled or client.SECRET_TOOL.is_file():
+            return
+        self.remember.setChecked(False)
+        if (
+            self.setting_up
+            or self.installing
+            or not choose(
+                "Install keyring tools?",
+                "Remembering a password requires secret-tool and a Linux keyring. Install the system package for secret-tool? Linux may request administrator approval.",
+            )
+        ):
+            return
+        self.setting_up = True
+        self.refresh_controls()
+        self.remember.setEnabled(False)
+        identity = self.login_identity()
+
+        def finished(error):
+            self.setting_up = False
+            self.refresh_controls()
+            self.remember.setEnabled(self.login.isEnabled())
+            if error:
+                self.failed(error)
+            elif identity == self.login_identity() and not self.portal:
+                self.remember.setChecked(True)
+                self.report("Keyring tools installed. Sign in to save your password.")
+
+        self.background(lambda: client.setup_tools(["secret-tool"]), finished, finished)
+
+    def forget_password(self):
+        identity = self.login_identity()
+        if identity not in self.cfg.get("saved_logins", []):
+            return
+        self.forget_password_btn.setEnabled(False)
+        self.login.setEnabled(False)
+
+        def finished(error):
+            self.forget_password_btn.setEnabled(True)
+            self.login.setEnabled(not self.portal)
+            if error:
+                self.report(
+                    "Could not remove the password. Unlock your Linux keyring and try again.",
+                    True,
+                )
+                return
+            self.cfg["saved_logins"].remove(identity)
+            self.save()
+            self.login_changed()
+            self.report("Password removed from your Linux keyring.")
+
+        self.background(
+            lambda: client.login_keyring("clear", *identity), finished, finished
+        )
+
+    def connection_settings(self, p):
+        self.server = line("https://work.example.com")
+        self.server.setText(self.cfg["server"])
+        self.cert_path = line("Optional LAN certificate (.crt or .pem)")
         self.cert_path.setText(self.cfg.get("cert_path", ""))
         self.mode = W.QComboBox()
         for title, mode in [
-            ("Projects and desktop", "files"),
+            ("Folders and desktop", "files"),
             ("Browser access only", "browser"),
-            ("Projects, desktop and worker setup", "worker"),
+            ("Folders, desktop and worker setup", "worker"),
         ]:
             self.mode.addItem(title, mode)
         self.mode.setCurrentIndex(
             max(0, self.mode.findData(self.cfg.get("mode", "files")))
         )
-        self.login = button("Sign in", self.sign_in, True)
-        self.signout = button("Sign out", self.sign_out)
-        self.signout.hide()
+        self.address_hint = text("", "subtle")
+        self.cert_button = button("Choose LAN certificate", self.pick_cert)
         self.auth_fields = [
             self.server,
             self.username,
             self.password,
             self.mode,
             self.cert_path,
+            self.cert_button,
+            self.remember,
         ]
-        for title, field in [
-            ("Server address", self.server),
-            ("Username", self.username),
-            ("Password", self.password),
-            ("Use this computer for", self.mode),
-        ]:
-            p.addWidget(text(title))
-            p.addWidget(field)
-        self.cert_button = button("Choose certificate", self.pick_cert)
+        p.addWidget(text("Server address", "section"))
+        p.addWidget(self.server)
+        p.addWidget(self.address_hint)
         p.addLayout(row((self.cert_path, 1), self.cert_button))
-        p.addLayout(
-            row(
-                self.login,
-                self.signout,
-                button("Local projects", lambda: self.go("Projects")),
-                None,
+        self.server.textChanged.connect(self.address_changed)
+        self.address_changed(self.server.text())
+        p.addWidget(text("Use this computer for", "section"))
+        p.addWidget(self.mode)
+        self.signed_in_hint = text(
+            "Sign out to change the server or usage mode.", "subtle"
+        )
+        self.signed_in_hint.hide()
+        p.addWidget(self.signed_in_hint)
+        p.addWidget(text("Connection route", "section"))
+        self.mode_route = W.QComboBox()
+        for title, mode in [
+            ("Automatic · LAN first, then the server address", "auto"),
+            ("Direct LAN only", "direct"),
+            ("Use the configured server address", "remote"),
+        ]:
+            self.mode_route.addItem(title, mode)
+        self.mode_route.setCurrentIndex(
+            max(0, self.mode_route.findData(self.cfg["route"]))
+        )
+        p.addWidget(self.mode_route)
+        p.addWidget(
+            text(
+                "Automatic checks the direct server’s TLS certificate. Your browser may still need to trust the certificate under Settings → This browser.",
+                "subtle",
             )
         )
         p.addStretch()
-        p.addWidget(
-            text(
-                "Sign in with the public HTTPS address for automatic access at home and away. Shared folders connect through Allmachine.",
-                "subtle",
-            )
+
+    def address_changed(self, value):
+        self.password.clear()
+        self.remember.setChecked(False)
+        self.login_changed()
+        self.login_server.setText(value.strip() or "Set a server in Preferences")
+        direct = client.private_address(value)
+        self.cert_path.setVisible(direct)
+        self.cert_button.setVisible(direct)
+        self.address_hint.setText(
+            "Signing in directly by LAN IP? If the certificate is self-signed, get it from your trusted dashboard under Settings → This browser → Download LAN certificate."
+            if direct
+            else "Use your HTTPS domain at home and away. Allmachine gets the LAN certificate automatically when direct access is available."
         )
 
     def pick_cert(self):
@@ -363,8 +506,13 @@ class Window(W.QWidget if W else object):
             name = self.username.text().strip()
             password = self.password.text()
             self.password.clear()
-            cert_path = self.cert_path.text().strip()
-            if not name or not password:
+            cert_path = (
+                self.cert_path.text().strip() if client.private_address(url) else ""
+            )
+            identity = [url, name.lower()]
+            saved = identity in self.cfg.get("saved_logins", [])
+            remember = self.remember.isChecked()
+            if not name or (not password and not saved):
                 raise ValueError("Enter your username and password.")
             portal = client.Portal(
                 url, Path(cert_path).read_text() if cert_path else None
@@ -373,43 +521,64 @@ class Window(W.QWidget if W else object):
             self.failed(exc)
             return
         self.login.setEnabled(False)
-        for field in [*self.auth_fields, self.cert_button]:
+        self.forget_password_btn.setEnabled(False)
+        for field in self.auth_fields:
             field.setEnabled(False)
         self.report("Connecting to " + url + "…")
         mode = self.mode.currentData()
 
         def connect():
-            profile = portal.sign_in(name, password)
-            return profile, client.reachable(profile)
+            profile = portal.sign_in(
+                name, password or client.login_keyring("lookup", *identity)
+            )
+            warning = None
+            if remember and password:
+                try:
+                    client.login_keyring("store", *identity, password)
+                except ValueError:
+                    warning = "Signed in, but the password could not be saved. Check your Linux keyring."
+            return profile, client.reachable(profile), warning
 
         def connected(result):
             self.generation += 1
             self.portal = portal
-            self.profile, self.nearby = result
+            self.profile, self.nearby, warning = result
+            if remember and not saved and not warning:
+                self.cfg.setdefault("saved_logins", []).append(identity)
+            self.forget_password_btn.setEnabled(True)
+            self.login_changed()
             self.cfg.update(server=url, username=name, mode=mode, cert_path=cert_path)
             self.save()
             self.server.setText(url)
-            for field in [*self.auth_fields, self.cert_button]:
+            for field in self.auth_fields:
                 field.setEnabled(False)
             self.login.hide()
             self.signout.show()
+            self.signed_in_hint.show()
             self.account.setText(name + " · " + self.profile["me"]["role"])
             self.refresh_route()
             self.refresh_places()
-            self.worker_controls()
-            self.go("Worker" if mode == "worker" else "Projects")
+            self.refresh_controls()
+            self.go(
+                ("Worker" if self.machine else "Machines")
+                if mode == "worker"
+                else "Folders"
+            )
             self.auto_pending = mode != "browser" and self.auto_worker.isChecked()
             self.report(
-                "Signed in. Choose a project location or open the agent desktop."
+                warning or "Signed in. Choose a folder or open the agent desktop.",
+                bool(warning),
             )
             self.sync()
             self.auto_mount()
             self.maybe_start()
+            self.resume_desktop()
 
         def fail(exc):
-            for field in [*self.auth_fields, self.cert_button]:
+            for field in self.auth_fields:
                 field.setEnabled(True)
             self.login.setEnabled(True)
+            self.forget_password_btn.setEnabled(True)
             self.failed(exc)
 
         self.background(connect, connected, fail)
@@ -439,17 +608,18 @@ class Window(W.QWidget if W else object):
         self.connections.clear()
         if portal:
             self.background(portal.logout, lambda _: None, lambda _: None)
-        for field in [*self.auth_fields, self.cert_button]:
+        for field in self.auth_fields:
             field.setEnabled(True)
         self.login.show()
         self.login.setEnabled(True)
         self.signout.hide()
+        self.signed_in_hint.hide()
         self.account.setText("  Signed out")
         self.server_list.clear()
         self.refresh_route()
         self.refresh_places()
-        self.worker_controls()
-        self.go("Connection")
+        self.refresh_controls()
+        self.go("Login")
         self.report("Signed out. Allmachine folder connections closed.")
 
     def refresh_route(self):
@@ -528,14 +698,16 @@ class Window(W.QWidget if W else object):
     def open_desktop(self):
         self.open_site(True)
 
-    def projects_page(self, p):
+    def folders_page(self, p):
         p.addWidget(
             text(
-                "Connect a server folder once. Allmachine reconnects it when you sign in.",
+                "Shared folders reconnect at sign-in. Edits save directly on the server. Local folders stay on this PC.",
                 "subtle",
             )
         )
+        p.addWidget(text("Shared and local folders", "section"))
         self.locations = W.QComboBox()
+        self.locations.setPlaceholderText("No folders added")
         self.locations.currentIndexChanged.connect(self.scan)
         p.addLayout(row((self.locations, 1), button("Refresh", self.refresh_all)))
         self.source_text = text("", "subtle")
@@ -554,8 +726,14 @@ class Window(W.QWidget if W else object):
                 None,
             )
         )
+        p.addWidget(text("Projects in this folder", "section"))
         self.files = W.QListWidget()
-        self.files.setMinimumHeight(155)
+        self.files.setMinimumHeight(125)
+        self.folder_empty = text("", "subtle")
+        self.folder_empty.setAlignment(C.Qt.AlignCenter)
+        self.folder_empty.setStyleSheet("background:transparent")
+        self.folder_empty.setAttribute(C.Qt.WA_TransparentForMouseEvents)
+        W.QVBoxLayout(self.files.viewport()).addWidget(self.folder_empty)
         self.files.itemDoubleClicked.connect(
             lambda _item: self.open_file(bool(self.cfg.get("editor")))
         )
@@ -563,6 +741,23 @@ class Window(W.QWidget if W else object):
         self.open_file_btn = button("Open folder", lambda: self.open_file(False), True)
         self.open_editor_btn = button("Open editor", lambda: self.open_file(True))
         p.addLayout(row(self.open_file_btn, self.open_editor_btn, None))
+        p.addSpacing(6)
+        p.addWidget(text("Shared folder tools", "section"))
+        self.folder_tools = button(
+            "Check connection tools", lambda: self.setup_connection()
+        )
+        p.addLayout(
+            row(
+                self.folder_tools,
+                (
+                    text(
+                        "Checks this PC for missing tools and asks before installing anything.",
+                        "subtle",
+                    ),
+                    1,
+                ),
+            )
+        )
 
     def refresh_all(self):
         if self.portal:
@@ -590,9 +785,10 @@ class Window(W.QWidget if W else object):
                 )
         if self.locations.findText(selected) >= 0:
             self.locations.setCurrentText(selected)
+        elif self.locations.count():
+            self.locations.setCurrentIndex(0)
         self.locations.blockSignals(False)
         self.scan()
-        self.worker_roots()
 
     def add_folder(self):
         folder = W.QFileDialog.getExistingDirectory(
@@ -631,6 +827,9 @@ class Window(W.QWidget if W else object):
         self.list_id += 1
         seq = self.list_id
         self.files.clear()
+        self.folder_empty.setText(
+            "Choose a shared or local folder to see its projects."
+        )
         self.paths = {}
         item = self.locations.currentData()
         self.open_file_btn.setEnabled(False)
@@ -650,12 +849,14 @@ class Window(W.QWidget if W else object):
             bool(item and (not item.get("remote") or approved in self.cfg["shares"]))
             and not self.running()
         )
-        self.locations.setEnabled(not browser)
+        self.locations.setEnabled(not browser and bool(item))
         self.local_btn.setEnabled(not browser)
         if not item:
             self.source_text.setText(
                 "Browser-only mode. Open the dashboard or desktop from the sidebar."
                 if browser
+                else "No shared folders available. Add a folder from this PC or check dashboard storage settings."
+                if self.portal
                 else "Sign in to discover storage, or add a folder from this PC."
             )
             return
@@ -670,7 +871,11 @@ class Window(W.QWidget if W else object):
             else:
                 msg = "Connect to work on the server’s files with your local apps. Changes save directly to the shared folder."
             self.source_text.setText(msg)
+            self.folder_empty.setText(
+                "Projects appear here once this folder is connected."
+            )
             return
+        self.folder_empty.setText("Loading projects…")
         self.source_text.setText("Checking " + place["root"] + "…")
 
         def display(found):
@@ -694,7 +899,10 @@ class Window(W.QWidget if W else object):
                 + str(shortcut or place["root"])
                 + " · "
                 + str(len(found))
-                + " project folders"
+                + (" project folder" if len(found) == 1 else " project folders")
+            )
+            self.folder_empty.setText(
+                "" if found else "Create a subfolder here for each project."
             )
             self.files.addItems(list(found))
             if found:
@@ -706,6 +914,7 @@ class Window(W.QWidget if W else object):
 
         def failed(exc):
             if seq == self.list_id:
+                self.folder_empty.setText("Could not read this folder.")
                 self.source_text.setText("Unavailable · " + str(exc))
 
         self.background(
@@ -797,11 +1006,13 @@ class Window(W.QWidget if W else object):
         ):
             return
         self.setting_up = True
+        self.refresh_controls()
         self.report("Installing folder connection components…")
         self.scan()
 
         def done(_):
             self.setting_up = False
+            self.refresh_controls()
             self.scan()
             self.report("Folder access is ready.")
             if after:
@@ -809,6 +1020,7 @@ class Window(W.QWidget if W else object):
 
         def failed(exc):
             self.setting_up = False
+            self.refresh_controls()
             self.scan()
             self.failed(exc)
 
@@ -880,6 +1092,31 @@ class Window(W.QWidget if W else object):
         self.background(lambda: tunnel.start(portal, profile, mode), connected, failed)
 
     def machines_page(self, p):
+        self.registration_title = text("Register this computer", "section")
+        p.addWidget(self.registration_title)
+        self.machine_id = line("Machine ID")
+        default = (
+            re.sub("[^a-z0-9_-]", "-", socket.gethostname().lower())[:45].strip("-_")
+            or "pc"
+        )
+        self.machine_id.setText(default)
+        self.machine_name = line("Display name")
+        self.machine_name.setText(socket.gethostname())
+        self.machine_id.setToolTip("Machine ID used by agents")
+        self.machine_name.setToolTip("Display name in the dashboard")
+        self.register_btn = button("Register", self.register, True)
+        self.import_btn = button("Import file", self.import_file)
+        self.registration = row(
+            (self.machine_id, 1),
+            (self.machine_name, 1),
+            self.register_btn,
+            self.import_btn,
+        )
+        p.addLayout(self.registration)
+        self.worker_note = text("", "subtle")
+        p.addWidget(self.worker_note)
+        self.clear_key = button("Forget registration", self.forget_machine)
+        p.addLayout(row(self.clear_key, None))
         p.addWidget(text("This computer", "section"))
         self.bars = {}
         for title, key in [
@@ -907,7 +1144,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.server_list, 1)
         p.addWidget(
             text(
-                "Registered workers report usage while connected. Use the dashboard to run approved tasks.",
+                "Use the dashboard to open a remote desktop or choose a machine for agent work.",
                 "subtle",
             )
         )
@@ -929,7 +1166,7 @@ class Window(W.QWidget if W else object):
                 )
         if self.portal and time.monotonic() - self.last_sync >= 9:
             self.sync()
-        self.worker_controls()
+        self.refresh_controls()
 
     def sync(self):
         portal = self.portal
@@ -972,6 +1209,9 @@ class Window(W.QWidget if W else object):
                     ):
                         self.drop_share(old["name"])
             self.profile = profile
+            if self.screen and not self.desktop_allowed():
+                self.disable_desktop()
+            self.refresh_controls()
             self.refresh_route()
             if changed:
                 self.refresh_places()
@@ -988,81 +1228,56 @@ class Window(W.QWidget if W else object):
                     )
                     if key in values
                 )
-                self.server_list.addItem(
-                    item["name"]
-                    + "    ·    "
-                    + ("Online    " + usage if item["online"] else "Offline")
-                )
+                state = "Online    " + usage if item["online"] else "Offline"
+                if item.get("remote"):
+                    state = (
+                        state + "    ·    " if item["online"] else "Worker off    ·    "
+                    ) + (
+                        "Remote desktop in use"
+                        if item["remote"] == "busy"
+                        else "Remote desktop ready"
+                    )
+                self.server_list.addItem(item["name"] + "    ·    " + state)
 
         def failed(exc):
             if self.portal is portal:
                 self.polling = False
                 self.server_list.clear()
                 self.route_label.setText("  Reconnecting…")
-                if isinstance(exc, PermissionError) and not self.running():
-                    self.sign_out(expired=True)
+                if isinstance(exc, PermissionError):
+                    if self.screen:
+                        self.screen.stop()
+                    if not self.running():
+                        self.sign_out(expired=True)
+                    else:
+                        self.profile["can_share"] = False
+                        self.refresh_controls()
                 self.failed(exc)
 
         self.background(fetch, display, failed)
 
     def worker_page(self, p):
-        p.addWidget(text("Register this computer", "section"))
-        self.machine_id = line("Machine ID")
-        default = (
-            re.sub("[^a-z0-9_-]", "-", socket.gethostname().lower())[:45].strip("-_")
-            or "pc"
-        )
-        self.machine_id.setText(default)
-        self.machine_name = line("Display name")
-        self.machine_name.setText(socket.gethostname())
-        self.register_btn = button("Register", self.register, True)
-        self.import_btn = button("Import file", self.import_file)
-        self.registration = row(
-            (self.machine_id, 1),
-            (self.machine_name, 1),
-            self.register_btn,
-            self.import_btn,
-        )
-        p.addLayout(self.registration)
-        self.worker_note = text("", "subtle")
-        p.addWidget(self.worker_note)
-        self.screen_btn = button("Share desktop", self.toggle_screen)
-        self.screen_state = text("Desktop sharing is off", "subtle")
-        self.forget_display_btn = button("Forget display", self.forget_display)
-        self.forget_display_btn.setToolTip(
-            "Stop sharing first to reset the saved COSMIC display choice."
-        )
-        p.addLayout(
-            row(self.screen_btn, (self.screen_state, 1), self.forget_display_btn)
-        )
-        self.worker_source = W.QComboBox()
-        self.worker_source.currentIndexChanged.connect(self.render_tasks)
-        p.addWidget(text("Approved shared folder"))
-        p.addWidget(self.worker_source)
+        self.worker_link = button("Register in Machines", lambda: self.go("Machines"))
+        p.addLayout(row(self.worker_link, None))
+        p.addWidget(text("Agent work", "section"))
         self.agent_work = checkbox(
-            "Enable work · allow server agents to run any command on this PC",
+            "Enable work on this PC",
             self.cfg.get("agent_work", False),
         )
         p.addWidget(self.agent_work)
         p.addWidget(
             text(
-                "Agents can open shared projects automatically and run any command as your Linux user. Anyone on the shared desktop can submit commands. Stop the worker to turn off access.",
+                "Anyone on the server desktop can run any command as your Linux user while work is enabled and the worker is running. Shared folders mount on demand.",
                 "subtle",
             )
         )
         self.agent_work.toggled.connect(self.change_work)
-        self.tasks = W.QListWidget()
-        self.tasks.setMinimumHeight(78)
-        p.addWidget(self.tasks, 1)
-        self.new_task = button("Add task", self.add_task)
-        self.del_task = button("Remove task", self.remove_task)
         self.timeout = W.QSpinBox()
         self.timeout.setRange(1, 86400)
         self.timeout.setValue(self.cfg.get("timeout", 1800))
         self.timeout.setSuffix(" sec")
-        p.addLayout(
-            row(self.new_task, self.del_task, None, text("Timeout"), self.timeout)
-        )
+        p.addLayout(row(text("Command time limit"), self.timeout, None))
+        p.addWidget(text("Worker settings", "section"))
         self.metrics = checkbox(
             "Report system details, CPU, memory and disk usage",
             self.cfg["worker_metrics"],
@@ -1070,35 +1285,110 @@ class Window(W.QWidget if W else object):
         self.auto_worker = checkbox(
             "Start worker after signing in", self.cfg.get("auto_worker", False)
         )
-        p.addLayout(row(self.metrics, self.auto_worker))
+        p.addWidget(self.metrics)
+        p.addWidget(self.auto_worker)
         self.start_btn = button("Start worker", self.toggle_worker, True)
-        self.clear_key = button("Forget registration", self.forget_machine)
-        p.addLayout(row(self.start_btn, self.clear_key, None))
+        p.addLayout(row(self.start_btn, None))
         self.worker_state = text("Stopped", "notice")
         p.addWidget(self.worker_state)
         p.addWidget(
             text(
-                "Named tasks remain available from the dashboard. Agent commands require work mode. Stop the worker to edit permissions.",
+                "With work disabled, the worker only reports status. Stop the worker to change permissions. Remote desktop works independently.",
                 "subtle",
             )
         )
         self.auto_worker.toggled.connect(self.save_worker_choices)
         self.metrics.toggled.connect(self.save_worker_choices)
         self.timeout.valueChanged.connect(self.save_worker_choices)
-        self.worker_source.currentIndexChanged.connect(self.save_worker_choices)
+        p.addStretch()
+
+    def remote_page(self, p):
+        p.addWidget(
+            text(
+                "Let authorized dashboard users view and control this Linux session. The worker can stay off.",
+                "subtle",
+            )
+        )
+        self.screen_btn = checkbox("Enable remote desktop")
+        self.screen_btn.clicked.connect(self.toggle_screen)
+        self.remote_link = button("Register in Machines", lambda: self.go("Machines"))
+        p.addLayout(row(self.screen_btn, None, self.remote_link))
+        self.screen_state = text("Disabled", "notice")
+        p.addWidget(self.screen_state)
+        self.access_check = text("", "subtle")
+        self.tool_check = text("", "subtle")
+        p.addWidget(text("Connection checks", "section"))
+        p.addWidget(self.access_check)
+        p.addWidget(self.tool_check)
+        self.check_btn = button("Run checks", self.check_desktop)
+        self.vnc_btn = button("Install VNC tools", self.setup_vnc)
+        self.forget_display_btn = button("Forget display", self.forget_display)
+        self.forget_display_btn.setToolTip(
+            "Disable remote desktop first to clear the saved COSMIC display."
+        )
+        p.addLayout(row(self.check_btn, self.vnc_btn, self.forget_display_btn, None))
+        self.screen_log = W.QPlainTextEdit()
+        self.screen_log.setReadOnly(True)
+        self.screen_log.setMaximumBlockCount(120)
+        self.screen_log.setMinimumHeight(105)
+        self.screen_log.setPlaceholderText(
+            "Checks, connections and errors will appear here."
+        )
+        p.addLayout(
+            row(
+                text("Activity log", "section"),
+                None,
+                button("Clear", self.screen_log.clear),
+            )
+        )
+        p.addWidget(self.screen_log, 1)
+        p.addWidget(
+            text(
+                "Enabling saves your choice for this account on this PC. Signing out or quitting stops access until your next sign-in. Disable it here or from the tray to keep it off.",
+                "subtle",
+            )
+        )
+
+    def log_desktop(self, message):
+        self.screen_log.appendPlainText(
+            time.strftime("%H:%M:%S  ") + str(message)[:350]
+        )
+
+    def check_desktop(self, log=True):
+        missing = client.screen_requirements()
+        session = (
+            "COSMIC Wayland"
+            if client.cosmic_session()
+            else ("Wayland" if client.wayland() else "X11")
+        )
+        vnc = (
+            "Install TigerVNC"
+            if any(item.endswith("_vnc") for item in missing)
+            else "TigerVNC ready"
+        )
+        sockets = (
+            "Install WebSockets" if "websockets" in missing else "WebSockets ready"
+        )
+        self.tool_check.setText(f"{session}  ·  {vnc}  ·  {sockets}")
+        self.refresh_controls()
+        if log:
+            self.log_desktop(self.access_check.text())
+            self.log_desktop(self.tool_check.text())
+            if self.portal:
+                self.sync()
+        return not missing
 
     def sharing(self):
         return self.screen is not None
 
-    def setup_vnc(self, after=None):
+    def setup_vnc(self):
         if self.setting_up or self.installing or self.sharing():
             return
         missing = client.screen_requirements()
         session = "Wayland" if client.wayland() else "X11"
         if not missing:
+            self.check_desktop()
             self.report(f"TigerVNC and WebSockets are ready for {session}.")
-            if after:
-                after()
             return
         cosmic = "cosmic_vnc" in missing
         origin = self.update_origin() if cosmic else None
@@ -1125,20 +1415,23 @@ class Window(W.QWidget if W else object):
         ):
             return
         self.setting_up = True
+        self.log_desktop("Installing VNC tools…")
         self.report("Installing VNC tools…")
-        self.worker_controls()
+        self.refresh_controls()
         self.scan()
 
         def finished(error):
             self.setting_up = False
-            self.worker_controls()
+            self.refresh_controls()
             self.scan()
             if error:
+                self.log_desktop(
+                    "VNC installation failed. Check the launcher message for details."
+                )
                 self.failed(error)
                 return
+            self.check_desktop()
             self.report(f"TigerVNC and WebSockets are ready for {session}.")
-            if after:
-                after()
 
         self.background(
             (lambda: client.setup_screen(origin)) if cosmic else client.setup_screen,
@@ -1159,45 +1452,104 @@ class Window(W.QWidget if W else object):
         except (OSError, ValueError) as exc:
             self.failed(exc)
             return
-        self.worker_controls()
+        self.refresh_controls()
+        self.log_desktop("Display choice cleared.")
         self.report("Display choice cleared. COSMIC will ask again.")
 
-    def toggle_screen(self):
+    def desktop_allowed(self):
+        return bool(
+            self.portal
+            and self.machine.get("server") == self.portal.url
+            and self.profile.get("can_share")
+        )
+
+    def desktop_preference(self, enabled):
+        # Keep consent with the private registration. A new key starts disabled.
+        machine = dict(self.machine)
+        if enabled:
+            machine["desktop_user"] = self.profile["me"]["name"]
+        else:
+            machine.pop("desktop_user", None)
+        try:
+            client.private_json(self.key_path, machine)
+        except OSError as exc:
+            self.failed(exc)
+            self.refresh_controls()
+            return False
+        self.machine = machine
+        return True
+
+    def disable_desktop(self):
         if self.screen:
             self.screen.stop()
-            self.screen_state.setText("Stopping desktop sharing…")
+            self.screen_state.setText("Disconnecting…")
+        if self.machine.get("desktop_user"):
+            self.desktop_preference(False)
+        self.refresh_controls()
+
+    def toggle_screen(self, enabled):
+        if not enabled:
+            self.disable_desktop()
             return
-        if (
-            not self.portal
-            or not self.machine
-            or self.machine["server"] != self.portal.url
-        ):
-            self.report("Sign in and register this computer under Worker first.", True)
-            return
-        if client.screen_requirements():
-            self.setup_vnc(self.toggle_screen)
+        if not self.desktop_allowed() or not self.check_desktop():
+            self.report(
+                "Complete the remote desktop checks and install any missing VNC tools first.",
+                True,
+            )
+            self.refresh_controls()
             return
         prompt = (
-            "In COSMIC, select one display and choose Always allow to remember it, or Allow once to be asked again. Stop sharing to use Forget display."
+            "In COSMIC, select one display and choose Always allow to remember it, or Allow once to be asked again."
             if client.cosmic_session()
-            else "Approve the Linux screen-sharing prompt if shown."
+            else "Approve any Linux screen-sharing prompt."
         )
-        if not choose(
-            "Share this desktop?",
-            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. "
-            + prompt,
+        portal = self.portal
+        if (
+            not choose(
+                "Enable remote desktop?",
+                "Authorized dashboard users can see and control your current Linux session. Access starts now and resumes when you sign in again with this account. Disable it at any time in Remote desktop or the tray. "
+                + prompt,
+            )
+            or self.portal is not portal
+            or not self.desktop_allowed()
+            or self.installing
+            or self.setting_up
         ):
+            self.refresh_controls()
+            return
+        if self.desktop_preference(True):
+            self.resume_desktop()
+
+    def resume_desktop(self):
+        if (
+            self.sharing()
+            or not self.desktop_allowed()
+            or self.machine.get("desktop_user") != self.profile["me"]["name"]
+        ):
+            return
+        if not self.check_desktop(log=False):
+            self.log_desktop(
+                "Missing tools. Install VNC tools, then enable remote desktop again."
+            )
+            self.desktop_preference(False)
+            self.refresh_controls()
+            self.report(
+                "Remote desktop needs setup. Open Remote desktop to check tools.", True
+            )
             return
         screen = client.ScreenShare()
         self.screen = screen
         machine = dict(self.machine)
         cert = self.portal.certificate
-        self.screen_state.setText("Preparing desktop sharing…")
-        self.worker_controls()
+        self.screen_state.setText("Starting remote desktop…")
+        self.log_desktop(self.screen_state.text())
+        self.refresh_controls()
 
         def notify(message):
             def update(text):
-                if self.screen is screen:
+                if self.screen is screen and not screen.stop_event.is_set():
+                    if text != self.screen_state.text():
+                        self.log_desktop(text)
                     self.screen_state.setText(text)
                     self.tray.setToolTip("Allmachine · " + text)
 
@@ -1210,13 +1562,14 @@ class Window(W.QWidget if W else object):
         def done(error):
             if self.screen is screen:
                 self.screen = None
-                self.screen_state.setText(
-                    str(error) if error else "Desktop sharing is off"
-                )
                 self.tray.setToolTip("Allmachine")
-                self.worker_controls()
                 if error:
+                    self.log_desktop("Remote desktop stopped. " + str(error))
+                    self.desktop_preference(False)
                     self.failed(error)
+                else:
+                    self.log_desktop("Remote desktop stopped.")
+                self.refresh_controls()
 
         self.background(share, done, done)
 
@@ -1233,7 +1586,7 @@ class Window(W.QWidget if W else object):
     def running(self):
         return bool(self.worker and self.worker.is_alive())
 
-    def worker_controls(self):
+    def refresh_controls(self):
         active = self.running()
         valid = self.machine.get("server") == self.cfg["server"]
         registered = bool(self.machine)
@@ -1244,23 +1597,47 @@ class Window(W.QWidget if W else object):
         self.import_btn.setEnabled(
             not active and not registered and not self.registering
         )
-        self.vnc_btn.setEnabled(
-            not self.setting_up and not self.sharing() and not self.installing
-        )
-        self.screen_btn.setText("Stop sharing" if self.sharing() else "Share desktop")
+        self.indicate("Worker", active)
+        self.indicate("Remote desktop", self.sharing())
+        available = not self.setting_up and not self.installing
+        self.folder_tools.setEnabled(available)
+        self.check_btn.setEnabled(available)
+        self.vnc_btn.setEnabled(available and not self.sharing())
+        enabled = bool(self.machine.get("desktop_user"))
+        self.screen_btn.setChecked(enabled)
         self.screen_btn.setEnabled(
-            self.sharing()
-            or bool(
-                valid
-                and self.portal
-                and self.profile.get("can_share")
-                and not self.setting_up
-                and not self.installing
-            )
+            enabled or (self.desktop_allowed() and available and not self.sharing())
         )
+        self.remote_link.setVisible(not valid)
+        if not self.portal:
+            access = "Sign in to connect to the dashboard."
+        elif not valid:
+            access = "Register this PC with the connected server in Machines."
+        elif not self.profile.get("can_share"):
+            access = "Remote desktop is disabled in dashboard settings."
+        else:
+            access = "Signed in  ·  Registered  ·  Server allows remote desktop"
+        self.access_check.setText(access)
+        if not self.sharing():
+            self.screen_state.setText(
+                "Paused · Sign in with the account that enabled remote desktop."
+                if enabled
+                else "Disabled"
+            )
         self.forget_display_btn.setVisible(registered and client.cosmic_session())
         self.forget_display_btn.setEnabled(not self.sharing() and not self.installing)
+        self.registration_title.setText(
+            "Machine registration" if registered else "Register this computer"
+        )
+        self.clear_key.setVisible(registered)
         self.clear_key.setEnabled(registered and not active and not self.sharing())
+        self.clear_key.setToolTip(
+            "Stop the worker and disable remote desktop first."
+            if active or self.sharing()
+            else ""
+        )
+        self.register_btn.setVisible(not registered)
+        self.import_btn.setVisible(not registered)
         self.machine_id.setEnabled(not registered)
         self.machine_name.setEnabled(not registered)
         if registered:
@@ -1276,10 +1653,8 @@ class Window(W.QWidget if W else object):
             else "Sign in as an admin or import a private worker file from Settings → Machines."
         )
         self.start_btn.setText("Stop worker" if active else "Start worker")
-        self.start_btn.setEnabled((active or valid) and not self.installing)
-        self.worker_source.setEnabled(not active)
-        for obj in [self.new_task, self.del_task]:
-            obj.setEnabled(not active and bool(self.worker_source.currentData()))
+        self.start_btn.setEnabled(active or (valid and available))
+        self.worker_link.setVisible(not valid)
         self.agent_work.setEnabled(not active)
         self.timeout.setEnabled(not active)
         self.metrics.setEnabled(not active)
@@ -1291,7 +1666,7 @@ class Window(W.QWidget if W else object):
             and not self.checking
         )
         self.install_btn.setToolTip(
-            "Stop the worker and screen sharing to install."
+            "Stop the worker and disable remote desktop to install."
             if active or self.sharing()
             else ""
         )
@@ -1308,16 +1683,16 @@ class Window(W.QWidget if W else object):
             + name
             + " to "
             + portal.url
-            + " and store its worker key privately on this PC? Start the worker separately to make it available.",
+            + " and store its key privately on this PC? You can enable Remote desktop and Worker separately.",
         ):
             return
         self.registering = True
-        self.worker_controls()
+        self.refresh_controls()
 
         def failed(exc):
             self.registering = False
             self.failed(exc)
-            self.worker_controls()
+            self.refresh_controls()
 
         def done(reply):
             self.registering = False
@@ -1341,7 +1716,7 @@ class Window(W.QWidget if W else object):
                 "Import machine",
                 "Use the worker key for "
                 + cfg["machine"]
-                + "? Project paths and commands must be approved here separately.",
+                + "? Remote desktop and agent work are controlled separately on this PC.",
             ):
                 self.set_machine(url, cfg["machine"], cfg["machine"], cfg["token"])
         except (ValueError, TypeError, KeyError, OSError) as exc:
@@ -1353,9 +1728,9 @@ class Window(W.QWidget if W else object):
         item = dict(server=url, machine=machine, name=name, token=key)
         client.private_json(self.key_path, item)
         self.machine = item
-        self.worker_controls()
+        self.refresh_controls()
         self.report(
-            "Registered. Start the worker when ready. No commands were imported."
+            "Registered. You can now configure Remote desktop and Worker independently."
         )
 
     def forget_machine(self):
@@ -1365,7 +1740,7 @@ class Window(W.QWidget if W else object):
             and not self.sharing()
             and choose(
                 "Forget registration",
-                "Remove this PC’s local key, saved display and tasks? To revoke it on the server use Settings → Machines.",
+                "Remove this PC’s local key and saved display? To revoke it on the server use Settings → Machines.",
             )
         ):
             try:
@@ -1376,137 +1751,19 @@ class Window(W.QWidget if W else object):
                 return
             self.machine = {}
             self.agent_work.setChecked(False)
-            self.cfg["tasks"] = {}
+            self.cfg.pop("tasks", None)
+            self.cfg.pop("worker_root", None)
             self.auto_worker.setChecked(False)
             self.save()
-            self.render_tasks()
-            self.worker_controls()
-
-    def worker_roots(self):
-        if self.running():
-            return
-        self.worker_source.blockSignals(True)
-        self.worker_source.clear()
-        self.worker_source.addItem("Automatic project mounts · no named tasks", None)
-        for item in self.cfg["places"] + list(self.connections.values()):
-            if item["kind"] in ("share", "nas"):
-                self.worker_source.addItem(item["name"] + " · " + item["root"], item)
-                if self.cfg.get("worker_root") == item:
-                    self.worker_source.setCurrentIndex(self.worker_source.count() - 1)
-        self.worker_source.blockSignals(False)
-        self.render_tasks()
-
-    def task_key(self):
-        source = self.worker_source.currentData()
-        return json.dumps([self.cfg.get("server"), source], sort_keys=True)
-
-    def task_set(self):
-        return self.cfg.setdefault("tasks", {}).setdefault(self.task_key(), {})
-
-    def render_tasks(self, *_):
-        self.tasks.clear()
-        if self.worker_source.currentData():
-            for project, tasks in self.task_set().items():
-                for name, args in tasks.items():
-                    item = W.QListWidgetItem(
-                        project + "  /  " + name + "     " + shlex.join(args)
-                    )
-                    item.setData(C.Qt.UserRole, (project, name))
-                    self.tasks.addItem(item)
-        self.worker_controls()
+            self.refresh_controls()
 
     def save_worker_choices(self, *_):
         self.cfg.update(
             worker_metrics=self.metrics.isChecked(),
             timeout=self.timeout.value(),
-            worker_root=self.worker_source.currentData(),
             auto_worker=self.auto_worker.isChecked(),
         )
         self.save()
-
-    def add_task(self):
-        source = self.worker_source.currentData()
-        if not source or self.running():
-            return
-
-        def ready(names):
-            if source != self.worker_source.currentData() or self.running():
-                return
-            if not names:
-                raise ValueError("This location has no projects.")
-            dialog = W.QDialog(self)
-            dialog.setWindowTitle("Approve a task on this computer")
-            dialog.setMinimumWidth(530)
-            p = W.QVBoxLayout(dialog)
-            project = W.QComboBox()
-            project.addItems(list(names))
-            name = line("Build")
-            exe = line("/usr/bin/npm")
-            args = line("run build")
-            error = text(
-                "Arguments are passed directly. Shell pipelines and expansion are disabled.",
-                "subtle",
-            )
-
-            def browse():
-                chosen, _ = W.QFileDialog.getOpenFileName(
-                    dialog, "Choose an executable", "/usr/bin"
-                )
-                if chosen:
-                    exe.setText(chosen)
-
-            def accept():
-                try:
-                    task = name.text().strip()
-                    folder = project.currentText()
-                    argv = client.approve_task(
-                        folder, task, exe.text().strip(), args.text()
-                    )
-                    if source != self.worker_source.currentData() or self.running():
-                        raise ValueError("Location changed. Reopen this dialog.")
-                    bucket = self.task_set().setdefault(folder, {})
-                    if task in bucket:
-                        raise ValueError("Use a unique task name.")
-                    bucket[task] = argv
-                    self.save_worker_choices()
-                    self.render_tasks()
-                    dialog.accept()
-                except ValueError as exc:
-                    error.setText(str(exc))
-
-            for title, field in (
-                ("Project", project),
-                ("Task name", name),
-                ("Executable", exe),
-                ("Arguments", args),
-            ):
-                p.addWidget(text(title))
-                if field is exe:
-                    p.addLayout(row((exe, 1), button("Browse", browse)))
-                else:
-                    p.addWidget(field)
-            p.addWidget(error)
-            p.addLayout(
-                row(
-                    None,
-                    button("Cancel", dialog.reject),
-                    button("Approve task", accept, True),
-                )
-            )
-            dialog.exec()
-
-        self.background(lambda: projects(source), ready)
-
-    def remove_task(self):
-        item = self.tasks.currentItem()
-        if item and not self.running():
-            project, name = item.data(C.Qt.UserRole)
-            tasks = self.task_set()
-            del tasks[project][name]
-            if not tasks[project]:
-                del tasks[project]
-            self.save()
-            self.render_tasks()
 
     def maybe_start(self):
         if (
@@ -1515,7 +1772,6 @@ class Window(W.QWidget if W else object):
             and self.portal
             and self.machine.get("server") == self.portal.url
             and not self.running()
-            and self.cfg.get("worker_root") == self.worker_source.currentData()
         ):
             self.toggle_worker()
 
@@ -1582,7 +1838,7 @@ class Window(W.QWidget if W else object):
         self.auto_pending = False
         if self.running():
             self.stop_event.set()
-            self.worker_state.setText("Stopping after any active task finishes…")
+            self.worker_state.setText("Stopping after the active command finishes…")
             return
         if not self.machine or self.machine.get("server") != self.cfg["server"]:
             return
@@ -1590,6 +1846,7 @@ class Window(W.QWidget if W else object):
             certificate = (
                 Path(self.cfg["cert_path"]).read_text()
                 if self.cfg.get("cert_path")
+                and client.private_address(self.machine["server"])
                 else None
             )
         except OSError as exc:
@@ -1599,13 +1856,10 @@ class Window(W.QWidget if W else object):
             self.setup_connection(self.toggle_worker)
             return
         self.save_worker_choices()
-        source = self.worker_source.currentData() or {}
         cfg = dict(
-            **source,
             url=self.machine["server"],
             token=self.machine["token"],
             machine=self.machine["machine"],
-            tasks=self.task_set() if source else {},
             timeout=self.timeout.value(),
             metrics=self.metrics.isChecked(),
             certificate=certificate,
@@ -1624,54 +1878,40 @@ class Window(W.QWidget if W else object):
             client.start_worker(cfg, stop, notify)
             if stop.is_set():
                 notify("Stopped")
+            self.pending.put((lambda _: self.refresh_controls(), None))
 
         self.worker = threading.Thread(target=work, daemon=False)
         self.worker.start()
-        self.worker_controls()
+        self.refresh_controls()
 
     def preferences_page(self, p):
-        p.addWidget(text("Connection route", "section"))
-        self.mode_route = W.QComboBox()
-        for title, mode in [
-            ("Automatic · LAN first, then the server address", "auto"),
-            ("Direct LAN only", "direct"),
-            ("Use the configured server address", "remote"),
-        ]:
-            self.mode_route.addItem(title, mode)
-        self.mode_route.setCurrentIndex(
-            max(0, self.mode_route.findData(self.cfg["route"]))
-        )
-        p.addWidget(self.mode_route)
-        p.addWidget(
-            text(
-                "Automatic checks the direct server’s TLS certificate. Your browser may still need to trust the certificate under Settings → This browser.",
-                "subtle",
-            )
-        )
-        p.addWidget(text("Shared folders", "section"))
-        p.addWidget(
-            text(
-                "Allmachine checks for missing connection tools on this computer. Linux may ask you to approve package installation.",
-                "subtle",
-            )
-        )
-        p.addLayout(
-            row(button("Check connection tools", lambda: self.setup_connection()), None)
-        )
-        p.addWidget(text("Remote desktop", "section"))
-        self.vnc_btn = button("Install VNC tools", lambda: self.setup_vnc())
+        tabs = W.QTabWidget()
+        p.addWidget(tabs)
+        for title, setup in (
+            ("Connection", self.connection_settings),
+            ("Launcher", self.launcher_settings),
+        ):
+            panel = W.QWidget()
+            layout = W.QVBoxLayout(panel)
+            layout.setContentsMargins(0, 14, 0, 6)
+            layout.setSpacing(9)
+            setup(layout)
+            tabs.addTab(panel, title)
+        self.checking = False
+        self.update_btn = button("Check for updates", self.check_update)
+        self.install_btn = button("Install update", self.do_update, True)
+        self.install_btn.hide()
+        self.update_text = text("Installed version " + updates.VERSION, "subtle")
         p.addLayout(
             row(
-                self.vnc_btn,
-                (
-                    text(
-                        "Check or install TigerVNC and WebSockets for this computer. Use Worker → Share desktop to start sharing.",
-                        "subtle",
-                    ),
-                    1,
-                ),
+                button("Save preferences", self.save_prefs, True), None, self.update_btn
             )
         )
+        p.addWidget(self.update_text)
+        p.addLayout(row(None, self.install_btn))
+        p.addStretch()
+
+    def launcher_settings(self, p):
         p.addWidget(text("Project editor", "section"))
         self.editor = line("Optional · select an executable")
         self.editor.setText((self.cfg.get("editor") or [""])[0])
@@ -1693,21 +1933,14 @@ class Window(W.QWidget if W else object):
         )
         p.addWidget(self.to_tray)
         p.addWidget(self.startup_check)
-        self.checking = False
-        self.update_btn = button("Check for updates", self.check_update)
-        self.install_btn = button("Install update", self.do_update, True)
-        self.install_btn.hide()
-        self.update_text = text("Installed version " + updates.VERSION, "subtle")
-        p.addLayout(
-            row(
-                button("Save preferences", self.save_prefs, True), None, self.update_btn
-            )
-        )
-        p.addWidget(self.update_text)
-        p.addLayout(row(None, self.install_btn))
         p.addStretch()
 
     def save_prefs(self):
+        try:
+            server = client.address(self.server.text())
+        except ValueError as exc:
+            self.failed(exc)
+            return
         editor = self.editor.text().strip()
         if editor and (
             not Path(editor).is_absolute()
@@ -1717,6 +1950,11 @@ class Window(W.QWidget if W else object):
             self.report("Choose an executable on this PC.", True)
             return
         self.cfg.update(
+            server=server,
+            mode=self.mode.currentData(),
+            cert_path=self.cert_path.text().strip()
+            if client.private_address(server)
+            else "",
             editor=[editor] if editor else [],
             route=self.mode_route.currentData(),
             check_updates=self.startup_check.isChecked(),
@@ -1725,6 +1963,8 @@ class Window(W.QWidget if W else object):
         self.save()
         self.refresh_route()
         self.scan()
+        self.server.setText(server)
+        self.refresh_controls()
         self.report("Preferences saved.")
 
     def update_origin(self):
@@ -1741,7 +1981,7 @@ class Window(W.QWidget if W else object):
             self.checking = False
             self.info = info
             self.install_btn.setVisible(bool(info))
-            self.worker_controls()
+            self.refresh_controls()
             if info:
                 self.install_btn.setText("Install " + info["version"])
                 self.update_text.setText(
@@ -1749,7 +1989,7 @@ class Window(W.QWidget if W else object):
                     + info["version"]
                     + " available. "
                     + (
-                        "Stop the worker and screen sharing to install."
+                        "Stop the worker and disable remote desktop to install."
                         if self.running() or self.sharing()
                         else self.update_origin()
                     )
@@ -1777,7 +2017,7 @@ class Window(W.QWidget if W else object):
             self.check_update()
             return
         if self.sharing():
-            self.report("Stop desktop sharing before updating.", True)
+            self.report("Disable remote desktop before updating.", True)
             return
         if self.running() or not choose(
             "Install update",
@@ -1790,7 +2030,7 @@ class Window(W.QWidget if W else object):
             return
         self.installing = True
         self.install_btn.setEnabled(False)
-        self.start_btn.setEnabled(False)
+        self.refresh_controls()
 
         def restart(_):
             self.close_shares()
@@ -1801,7 +2041,7 @@ class Window(W.QWidget if W else object):
             self.installing = False
             self.info = None
             self.install_btn.hide()
-            self.worker_controls()
+            self.refresh_controls()
             self.failed(exc)
 
         self.background(
@@ -1817,7 +2057,7 @@ class Window(W.QWidget if W else object):
             ("Show Allmachine", self.restore),
             ("Dashboard", self.open_dashboard),
             ("Agent desktop", self.open_desktop),
-            ("Stop desktop sharing", lambda: self.screen and self.screen.stop()),
+            ("Disable remote desktop", self.disable_desktop),
             ("Quit", self.quit),
         ]:
             self.menu.addAction(name).triggered.connect(fn)
@@ -1836,7 +2076,7 @@ class Window(W.QWidget if W else object):
             self.to_tray.setChecked(False)
             self.to_tray.setEnabled(False)
             self.to_tray.setText(
-                "No system tray detected · minimize to keep the worker running"
+                "No system tray detected · minimize to keep Allmachine running"
             )
 
     def restore(self):
@@ -1866,7 +2106,7 @@ class Window(W.QWidget if W else object):
         if self.running():
             if not self.stop_event.is_set() and not choose(
                 "Stop worker",
-                "Stop accepting tasks and quit after any running task finishes?",
+                "Stop the worker and quit after any running command finishes?",
             ):
                 return
             self.stop_event.set()

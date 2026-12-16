@@ -65,7 +65,7 @@ function draw() {
     if(demo)return "Ready · Local process";
     if(m.id==="vm")return "Ready · Storage connected";
     if(m.work)return "Work enabled · Project connected";
-    return m.projects[project].length?"Project connected · Tasks ready":"Project connected · No tasks";
+    return "Project connected";
   }
   const selected=machines.find(m=>m.id===target) || machines.find(ready) || machines[0];
   target=selected.id;
@@ -105,32 +105,13 @@ function draw() {
     return button;
   }));
   const history=jobs.filter(j=>j.project===project || (!j.project && j.machine===target));
-  const active=history.some(j=>["running","queued"].includes(j.status));
   const actions=$("#actions");
   actions.replaceChildren();
   if(!current.storage && !demo && current.me.role==="admin" && selected.id==="vm"){
     actions.append(actionButton("Add project storage",()=>{panel="storagePane";return settings();},"primary"));
-  } else if (!current.can_run) actions.append(el("small","Your account cannot run tasks."));
-  else if(ready(selected)) {
-    const tasks=selected.projects[project];
-    if(!tasks.length) actions.append(el("small","No tasks configured for this project on this machine."));
-    tasks.forEach((task,i)=>{
-      const button=el("button",task,i===0?"primary":"");
-      button.disabled=active || busy;
-      button.onclick=async()=>{
-        if(busy) return;
-        busy=true;
-        const job={machine:target,project,task};
-        draw();
-        try { await request("jobs",job); showError(""); }
-        catch(error) { showError(error.message); }
-        finally { busy=false; previous=null; await refresh(); if(current) draw(); }
-      };
-      actions.append(button);
-    });
-  } else if(!selected.work) actions.append(el("small","Select a ready machine to run tasks."));
+  }
   if(selected.online && selected.work)actions.append(el("small","Server agents can run commands here · "+selected.id));
-  if(selected.online && selected.work && current.can_run && desktop && location.protocol==="https:"){
+  if(selected.online && selected.work && current.can_choose_worker && desktop && location.protocol==="https:"){
     const use=el("button",current.preferred_machine===selected.id?"Open agent desktop ↗":"Use with agent desktop ↗","primary");
     use.title="Set this computer as the test machine for the shared agent desktop";
     use.onclick=async()=>{
@@ -167,14 +148,14 @@ function draw() {
     const date=new Date(j.created*1000);
     const when=el("time",date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
     when.dateTime=date.toISOString();
-    const info=el("span",j.task+" · "+(host?.name||j.machine)+(j.agent && !j.project?" · Home":"")+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
+    const info=el("span",j.title+" · "+(host?.name||j.machine)+(j.agent && !j.project?" · Home":"")+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
     const status=el("span",unknown?"Connection lost":j.status,"status "+j.status);
     summary.append(info,el("small",undefined),status);
     summary.children[1].append(when);
     row.append(summary,el("pre",j.log || "No output yet."));
     return row;
   });
-  $("#history").replaceChildren(...(results.length?results:[el("div","No jobs yet. Choose a machine and run a task.","empty")]));
+  $("#history").replaceChildren(...(results.length?results:[el("div","No jobs yet. Agent commands will appear here.","empty")]));
 }
 let loading=false;
 async function refresh(){

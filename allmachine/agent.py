@@ -22,8 +22,11 @@ def permitted(sites):
     return (
         policy["agent_commands"]
         and policy["desktop_access"] != "off"
-        and policy["task_access"] != "off"
-        and (policy["desktop_access"] == "admin" or policy["task_access"] == "operator")
+        and policy["command_access"] != "off"
+        and (
+            policy["desktop_access"] == "admin"
+            or policy["command_access"] == "operator"
+        )
     )
 
 
@@ -41,7 +44,8 @@ class AgentJobs:
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
             )
             db.execute(
-                "UPDATE jobs SET status='interrupted' WHERE status='queued' AND id IN (SELECT id FROM agent_jobs)"
+                """UPDATE jobs SET status='interrupted' WHERE status='queued'
+                OR (status='running' AND id NOT IN (SELECT id FROM agent_jobs))"""
             )
 
     def expire(self, db):
@@ -102,7 +106,10 @@ class AgentJobs:
             self.shares.pop(machine, None)
 
     def claim(self, queue, job):
-        session, args, _, place = self.pending.pop(job["id"])
+        pending = self.pending.pop(job["id"], None)
+        if not pending:
+            return None
+        session, args, _, place = pending
         if place and self.available(queue, job["machine"]).get(job["project"]) != place:
             return None
         if self.sessions.get(job["machine"]) != session:
@@ -110,7 +117,7 @@ class AgentJobs:
         return dict(
             id=job["id"],
             project=job["project"],
-            task=job["task"],
+            task=job["task"],  # Display title for older workers.
             argv=args,
             location=place,
             work_session=session,
@@ -147,7 +154,7 @@ class AgentJobs:
                 commands=permitted(queue.sites),
                 desktop_access=settings["desktop_access"],
                 remote_access=settings["remote_access"],
-                tasks=settings["task_access"],
+                command_access=settings["command_access"],
                 shares=settings["share_access"],
                 updates=settings["updates"],
             ),
@@ -175,7 +182,7 @@ class AgentJobs:
         if not permitted(queue.sites):
             raise HTTPException(
                 403,
-                "Check agent commands, desktop and task permissions in Settings → General.",
+                "Check agent command and desktop permissions in Settings → General.",
             )
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected an action.")
@@ -209,7 +216,7 @@ class AgentJobs:
                 )
             if action in ("stop", "status") and type(body.get("id")) is int:
                 item = db.execute(
-                    "SELECT jobs.id,machine,project,task,status,log,exit_code FROM jobs JOIN agent_jobs USING(id) WHERE jobs.id=?",
+                    "SELECT jobs.id,machine,project,task AS title,status,log,exit_code FROM jobs JOIN agent_jobs USING(id) WHERE jobs.id=?",
                     (body["id"],),
                 ).fetchone()
                 if item:
@@ -255,10 +262,10 @@ class AgentJobs:
             ).fetchone():
                 raise HTTPException(409, "This machine or project already has a job.")
             binary = Path(argv[0]).name
-            task = "Agent · " + (binary[:80] if binary.isprintable() else "Command")
+            title = "Agent · " + (binary[:80] if binary.isprintable() else "Command")
             job = db.execute(
                 "INSERT INTO jobs(machine,project,task,status,created,updated) VALUES (?,?,?,'queued',?,?)",
-                (machine, project, task, now, now),
+                (machine, project, title, now, now),
             ).lastrowid
             db.execute("INSERT INTO agent_jobs(id) VALUES (?)", (job,))
             self.pending[job] = (

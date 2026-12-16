@@ -7,18 +7,23 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
+from allmachine.accounts import transaction
 from allmachine.common import projects, web_url
 from allmachine.server import create_app
-from allmachine.worker import command, run_job
+from allmachine.worker import run_job
 
 URL = "https://work.example.com"
 KEY = "D" * 40
 TOKEN = "W" * 40
 OTHER = "S" * 40
 JOB = dict(machine="pc", project="Example", task="Build")
-OFFER = dict(machine="pc", projects={"Example": ["Build"]}, mounted=True)
+SESSION = "s" * 32
+OFFER = dict(
+    machine="pc", projects={"Example": ["Build"]}, mounted=True, work_session=SESSION
+)
 
 
 class PortalTest(unittest.TestCase):
@@ -73,22 +78,46 @@ class PortalTest(unittest.TestCase):
         self.send("logout", {})
         self.assertEqual(self.client.get("/api/state").status_code, 401)
 
-    def test_offline_missing_mount_unapproved_and_path(self):
-        self.login()
-        self.assertEqual(self.send("jobs", JOB).status_code, 409)
-        self.tick(mounted=False)
-        self.assertEqual(self.send("jobs", JOB).status_code, 409)
-        self.tick()
-        self.assertEqual(self.send("jobs", {**JOB, "task": "Unknown"}).status_code, 409)
-        self.assertEqual(
-            self.send("jobs", {**JOB, "project": "../dir"}).status_code, 400
+    def enqueue(self, machine="pc", project="Example"):
+        queue = self.client.app.state.queue
+        return queue.agents.request(
+            queue, dict(action="run", machine=machine, project=project, argv=["true"])
         )
-        self.assertEqual(self.send("jobs", {**JOB, "argv": []}).status_code, 400)
+
+    def test_legacy_offers_do_not_expose_or_run_commands(self):
+        self.login()
+        self.tick(work_session=None)
+        self.assertEqual(self.send("jobs", JOB).status_code, 404)
+        self.assertEqual(self.state()["jobs"], [])
+        self.assertEqual(self.state()["machines"][0]["projects"], {"Example": []})
+        with self.assertRaises(HTTPException):
+            self.enqueue()
+        with transaction(self.db) as db:
+            for status in ("queued", "running", "success"):
+                db.execute(
+                    "INSERT INTO jobs(machine,project,task,status) VALUES ('pc','Example','Build',?)",
+                    (status,),
+                )
+        queue = create_app(self.cfg, self.db).state.queue
+        self.assertEqual(queue.tick(OFFER, "Bearer " + TOKEN), {})
+        self.assertEqual(
+            [j["status"] for j in queue.snapshot()["jobs"]],
+            ["success", "interrupted", "interrupted"],
+        )
+
+    def test_offline_missing_mount_and_path(self):
+        self.login()
+        for mounted in (None, False, True):
+            if mounted is not None:
+                self.tick(mounted=mounted)
+            with self.assertRaises(HTTPException) as error:
+                self.enqueue(project="../dir" if mounted else "Example")
+            self.assertEqual(error.exception.status_code, 400 if mounted else 409)
 
     def test_job_lifecycle(self):
         self.login()
         self.tick()
-        job_id = self.send("jobs", JOB).json()["id"]
+        job_id = self.enqueue()["id"]
         self.assertEqual(self.tick().json()["job"]["id"], job_id)
         report = dict(id=job_id, log="done", status="success")
         self.tick(OTHER, machine="vm", report=report)
@@ -111,14 +140,17 @@ class PortalTest(unittest.TestCase):
         self.login()
         self.tick()
         self.tick(OTHER, machine="vm")
+
+        def submit(machine):
+            try:
+                self.enqueue(machine)
+                return "queued"
+            except HTTPException as error:
+                return error.status_code
+
         with ThreadPoolExecutor(max_workers=2) as pool:
-            codes = list(
-                pool.map(
-                    lambda m: self.send("jobs", {**JOB, "machine": m}).status_code,
-                    ["vm", "pc"],
-                )
-            )
-        self.assertEqual(sorted(codes), [201, 409])
+            codes = list(pool.map(submit, ["vm", "pc"]))
+        self.assertCountEqual(codes, ["queued", 409])
         for m, t in (("vm", OTHER), ("pc", TOKEN)):
             self.tick(t, machine=m)
             self.assertEqual(self.tick(t, machine=m).json(), {})
@@ -127,7 +159,7 @@ class PortalTest(unittest.TestCase):
     def test_mount_loss_after_queueing(self):
         self.login()
         self.tick()
-        self.send("jobs", JOB)
+        self.enqueue()
         self.assertEqual(self.tick(mounted=False).json(), {})
         self.assertEqual(self.state()["jobs"][0]["status"], "unavailable")
 
@@ -159,21 +191,24 @@ class LinuxTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 projects({**self.cfg, "source": "wrong"})
 
-    def test_only_local_task_can_run(self):
-        out = []
-        self.assertFalse(run_job(self.cfg, JOB, out))
-        self.assertFalse(run_job(self.cfg, {**JOB, "task": "No"}, out, demo=True))
-        self.assertTrue(run_job(self.cfg, JOB, out, demo=True))
-        self.assertEqual(out[-1], b"hello\n")
-        self.cfg["tasks"]["Example"]["Build"] = ["relative"]
-        with self.assertRaises(ValueError):
-            command(self.cfg, "Example", "Build")
-
-    def test_timeout(self):
-        self.cfg["tasks"]["Example"]["Build"][-1] = "import time; time.sleep(8)"
-        self.cfg["timeout"] = 0.2
+    def test_saved_commands_are_inert(self):
         out = []
         self.assertFalse(run_job(self.cfg, JOB, out, demo=True))
+        self.cfg["work_session"] = SESSION
+        self.assertFalse(
+            run_job(self.cfg, dict(JOB, work_session=SESSION), out, demo=True)
+        )
+        self.assertIn(b"did not enable", out[-1])
+
+    def test_timeout(self):
+        self.cfg.update(timeout=0.2, work_session=SESSION)
+        out = []
+        job = dict(
+            project="Example",
+            argv=[sys.executable, "-c", "import time; time.sleep(8)"],
+            work_session=SESSION,
+        )
+        self.assertFalse(run_job(self.cfg, job, out, demo=True))
         self.assertIn(b"Time limit", out[-1])
 
     def test_https(self):

@@ -93,60 +93,22 @@ class Queue:
             jobs = [
                 dict(row)
                 for row in db.execute(
-                    """SELECT jobs.*, agent_jobs.id IS NOT NULL AS agent, agent_jobs.exit_code
+                    """SELECT jobs.id,machine,project,task AS title,status,created,updated,log,
+                        agent_jobs.id IS NOT NULL AS agent, agent_jobs.exit_code
                         FROM jobs LEFT JOIN agent_jobs USING(id) ORDER BY jobs.id DESC LIMIT ?""",
                     (self.sites.general["history_limit"],),
                 )
             ]
         return dict(machines=machines, jobs=jobs)
 
-    def start(self, body):
-        with self.storage.lock:
-            self.update_local()
-            return self._start(body)
-
-    def _start(self, body):
-        now = int(time.time())
-        machine, project, task = (body.get(k) for k in ("machine", "project", "task"))
-        if set(body) != {"machine", "project", "task"} or not all(
-            map(label, (machine, project, task))
-        ):
-            raise HTTPException(400, "Invalid job")
-        with transaction(self.path) as db:
-            seen, offered, mounted = self.live.get(machine, (0, {}, False))
-            if (
-                not mounted
-                or now - seen >= self.sites.general["offline_seconds"]
-                or task not in offered.get(project, [])
-            ):
-                raise HTTPException(409, "Machine, mount or task unavailable")
-            if db.execute(
-                """SELECT 1 FROM jobs WHERE project=?
-                AND status IN ('queued','running')""",
-                (project,),
-            ).fetchone():
-                raise HTTPException(409, "A job is already active for this project")
-            job = db.execute(
-                """INSERT INTO jobs(machine,project,task,status,created,updated)
-                VALUES (?,?,?,'queued',?,?)""",
-                (machine, project, task, now, now),
-            )
-            if machine == "vm" and self.storage.roots:
-                log = self.storage.check_project(project)
-                db.execute(
-                    "UPDATE jobs SET status='success', log=? WHERE id=?",
-                    (log, job.lastrowid),
-                )
-            return {"id": job.lastrowid}
-
     def tick(self, body, auth):
         machine = body.get("machine")
         if not label(machine) or (self.storage.roots and machine == "vm"):
             raise HTTPException(401, "Unknown worker")
+        # Keep the project map compatible with older launchers, ignoring their action lists.
         offered = body.get("projects")
         if not isinstance(offered, dict) or any(
-            not label(p) or not isinstance(ts, list) or not all(map(label, ts))
-            for p, ts in offered.items()
+            not label(p) or not isinstance(ts, list) for p, ts in offered.items()
         ):
             raise HTTPException(400, "Invalid project list")
         now = int(time.time())
@@ -171,7 +133,7 @@ class Queue:
             )
             self.live[machine] = (
                 (0 if body.get("stopped") is True else now),
-                offered if mounted else {},
+                {name: [] for name in offered} if mounted else {},
                 mounted,
             )
             self.metrics[machine] = metrics
@@ -243,35 +205,21 @@ class Queue:
                 (machine,),
             ).fetchone()
             if item:
-                if item["id"] in self.agents.pending:
-                    job = self.agents.claim(self, item)
-                    if job and (
-                        job.get("location")
-                        or not item["project"]
-                        or item["project"] in self.live[machine][1]
-                    ):
-                        db.execute(
-                            "UPDATE jobs SET status='running',updated=? WHERE id=?",
-                            (now, item["id"]),
-                        )
-                        return {"job": job}
-                    db.execute(
-                        "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
-                        (now, item["id"]),
-                    )
-                elif not mounted or item["task"] not in offered.get(
-                    item["project"], []
+                job = self.agents.claim(self, item)
+                if job and (
+                    job.get("location")
+                    or not item["project"]
+                    or item["project"] in self.live[machine][1]
                 ):
-                    db.execute(
-                        "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
-                        (now, item["id"]),
-                    )
-                else:
                     db.execute(
                         "UPDATE jobs SET status='running',updated=? WHERE id=?",
                         (now, item["id"]),
                     )
-                    return {"job": dict(item)}
+                    return {"job": job}
+                db.execute(
+                    "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
+                    (now, item["id"]),
+                )
             return {}
 
 
@@ -439,7 +387,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         and sites.permits("desktop_access", user)
                         else None,
                         can_download=sites.permits("client_access", user),
-                        can_run=sites.permits("task_access", user),
+                        can_choose_worker=sites.permits("command_access", user),
                         preferred_machine=queue.agents.preferred(queue),
                         demo=demo,
                         storage=(
@@ -570,18 +518,12 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if action == "work-target" and not demo:
             if (
                 not site.secure
-                or not sites.permits("task_access", user)
+                or not sites.permits("command_access", user)
                 or not sites.permits("desktop_access", user)
             ):
                 raise HTTPException(403, "Use an authorized HTTPS desktop session.")
             return JSONResponse(
                 await run_in_threadpool(queue.agents.choose, queue, body.get("machine"))
-            )
-        if action == "jobs":
-            if not sites.permits("task_access", user):
-                raise HTTPException(403, "Task access required.")
-            return JSONResponse(
-                await run_in_threadpool(queue.start, body), status_code=201
             )
         if not admin or demo:
             raise HTTPException(403, "Administrator access required.")

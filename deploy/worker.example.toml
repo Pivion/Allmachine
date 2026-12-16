@@ -1,15 +1,12 @@
 url = "https://work.example.com"
 machine = "desktop"
 token = "CHANGE_desktop_token"
-root = "/mnt/projects"
-source = "truenas.lan:/mnt/tank/projects"
 timeout = 1800
 
-# Only tasks for these exact directory names can run.
-# Use an absolute executable and separate literal arguments.
-[tasks."Website"]
-Build = ["/usr/bin/npm", "run", "build"]
-Test = ["/usr/bin/npm", "test"]
+# Monitoring only by default. Setting this to true permits any command as
+# this Linux user from the shared agent desktop while this worker runs.
+agent_work = false
 
-[tasks."Field Notes"]
-Test = ["/usr/bin/python3", "-m", "unittest", "discover"]
+# Optional existing mount for headless use. For automatic connections use the launcher.
+# root = "/mnt/projects"
+# source = "truenas.lan:/mnt/tank/projects"

@@ -247,16 +247,31 @@ class AdminTest(unittest.TestCase):
             client_access="admin",
             desktop_access="off",
             session_hours=3,
-            task_access="off",
+            command_access="off",
             updates=False,
         )
         self.post("configure", dict(section="general", values=general))
         self.assertEqual(other.get("/api/client").status_code, 403)
         self.assertIsNone(self.c.get("/api/state").json()["desktop"])
         self.assertEqual(self.c.get("/desktop/asset").status_code, 403)
-        self.post("jobs", {}, 403)
+        self.post("work-target", {}, 403)
         self.assertIn("Max-Age=10800", self.post("login", ADMIN).headers["set-cookie"])
         self.assertNotEqual(other.get("/api/launcher-version").status_code, 200)
+
+    def test_upgrade_preserves_command_restrictions(self):
+        from allmachine.accounts import transaction
+        from allmachine.agent import permitted
+
+        for role in ("off", "admin"):
+            with transaction(self.base / "jobs.sqlite") as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO preferences(name, value) VALUES ('general', ?)",
+                    (json.dumps({"task_access": role}),),
+                )
+            sites = self.open().state.queue.sites
+            self.assertNotIn("task_access", sites.general)
+            self.assertEqual(sites.general["command_access"], role)
+            self.assertFalse(permitted(sites))
 
     def test_manage_worker(self):
         def tick(key):

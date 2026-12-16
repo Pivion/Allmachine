@@ -78,7 +78,7 @@ class AgentTests(unittest.TestCase):
             self.request(**self.body)
         self.offer("a" * 34)
         self.assertEqual(self.request(action="list")["machines"][0]["id"], "client")
-        self.q.sites.general["task_access"] = "admin"
+        self.q.sites.general["command_access"] = "admin"
         with self.assertRaises(HTTPException):
             self.request(**self.body)
         self.q.sites.general["agent_context"] = False
@@ -96,7 +96,7 @@ class AgentTests(unittest.TestCase):
             worker.run_job({}, dict(work_session="a" * 34, argv=["true"]), [])
         )
         self.assertEqual(
-            self.c.post("/api/jobs", headers=ORIGIN, json=self.body).status_code, 400
+            self.c.post("/api/jobs", headers=ORIGIN, json=self.body).status_code, 404
         )
         self.request(**self.body)
         self.q.sites.general["agent_commands"] = False
@@ -231,7 +231,7 @@ class AgentTests(unittest.TestCase):
     def test_worker_home_without_mount(self):
         stop = threading.Event()
         self.addCleanup(stop.set)
-        config = dict(url=URL, machine="client", token=KEY, tasks={}, agent_work=True)
+        config = dict(url=URL, machine="client", token=KEY, agent_work=True)
 
         def local_tick(url, token, body, cert):
             return self.q.tick(body, "Bearer " + token)

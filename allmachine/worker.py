@@ -109,58 +109,40 @@ def tick(url, token, body, certificate=None):
         return json.load(response)
 
 
-def command(config, project, task):
-    if not label(project) or not label(task):
-        raise ValueError("Invalid project or task")
-    args = config["tasks"][project][task]
-    if (
-        not isinstance(args, list)
-        or not args
-        or not all(isinstance(s, str) for s in args)
-        or not Path(args[0]).is_absolute()
-    ):
-        raise ValueError("Use an absolute program path and an argument array")
-    return args
-
-
 def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
     """Keep only a bounded tail, independent of dashboard availability."""
     try:
-        if "argv" in job:
-            args = job["argv"]
+        args = job.get("argv")
+        if (
+            not config.get("work_session")
+            or job.get("work_session") != config["work_session"]
+            or not isinstance(args, list)
+            or not 1 <= len(args) <= 256
+            or any(not isinstance(s, str) or "\0" in s for s in args)
+            or not args[0]
+            or len(json.dumps(args)) > 24000
+        ):
+            raise ValueError("This worker session did not enable agent commands.")
+        location = job.get("location")
+        if location is not None:
             if (
-                not config.get("work_session")
-                or job.get("work_session") != config["work_session"]
-                or not isinstance(args, list)
-                or not 1 <= len(args) <= 256
-                or any(not isinstance(s, str) or "\0" in s for s in args)
-                or not args[0]
-                or len(json.dumps(args)) > 24000
+                not isinstance(location, dict)
+                or not label(location.get("folder"))
+                or not callable(config.get("mount_share"))
+                or not callable(config.get("available_shares"))
+                or location.get("share") not in config["available_shares"]()
             ):
-                raise ValueError("This worker session did not enable agent commands.")
-            location = job.get("location")
-            if location is not None:
-                if (
-                    not isinstance(location, dict)
-                    or not label(location.get("folder"))
-                    or not callable(config.get("mount_share"))
-                    or not callable(config.get("available_shares"))
-                    or location.get("share") not in config["available_shares"]()
-                ):
-                    raise ValueError(
-                        "The requested project share is not available on this PC."
-                    )
-                place = config["mount_share"](location["share"])
-                cwd = projects(place)[location["folder"]]
-            else:
-                cwd = (
-                    projects(config, demo=demo)[job["project"]]
-                    if job["project"]
-                    else Path.home()
+                raise ValueError(
+                    "The requested project share is not available on this PC."
                 )
+            place = config["mount_share"](location["share"])
+            cwd = projects(place)[location["folder"]]
         else:
-            args = command(config, job["project"], job["task"])
-            cwd = projects(config, demo=demo)[job["project"]]
+            cwd = (
+                projects(config, demo=demo)[job["project"]]
+                if job["project"]
+                else Path.home()
+            )
         if cancel and cancel.is_set():
             raise ValueError("Job stopped before launch.")
         proc = subprocess.Popen(
@@ -244,9 +226,6 @@ def serve(config, *, demo=False, stop=None, notify=None):
     url = web_url(config["url"], origin=True, demo=demo)
     if not label(config["machine"]) or len(config["token"]) < 32:
         raise ValueError("Check worker ID and secret")
-    for p, tasks in config["tasks"].items():
-        for t in tasks:
-            command(config, p, t)
     stop = stop or threading.Event()
     resources = Resources()
     details = system_details()
@@ -264,7 +243,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
     while not stop.is_set() or job:
         try:
             names = projects(config, demo=demo) if config.get("root") else {}
-            offered = {p: list(config["tasks"].get(p, {})) for p in names}
+            offered = {p: [] for p in names}
             mounted = bool(config.get("root"))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print("Storage unavailable:", exc, flush=True)
@@ -335,7 +314,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
                 except (OSError, ValueError):
                     pass
                 break
-            cancel = threading.Event() if "argv" in job else None
+            cancel = threading.Event()
             result.clear()
             exit_codes.clear()
             output.clear()
@@ -349,7 +328,12 @@ def serve(config, *, demo=False, stop=None, notify=None):
             thread = threading.Thread(target=execute)
             thread.start()
         if job:
-            publish("Running " + job["project"] + " · " + job["task"])
+            publish(
+                "Running · "
+                + (job["project"] or "Home")
+                + " · "
+                + job.get("task", "Agent command")
+            )
         if stop.is_set() and job:
             thread.join(1)
         else:

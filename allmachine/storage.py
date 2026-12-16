@@ -251,20 +251,6 @@ class Storage:
                 self.persist(db, items)
             return self.selected or {}
 
-    def check_project(self, project):
-        try:
-            path, location = self.directories[project]
-            if path.is_symlink() or not path.is_dir():
-                raise OSError()
-            with os.scandir(path) as entries:
-                next(entries, None)
-            info = mount(path)
-            if location["source"] and info["source"] != location["source"]:
-                raise OSError()
-            return "Project filesystem is " + info["fstype"]
-        except (OSError, KeyError, subprocess.SubprocessError) as exc:
-            raise HTTPException(409, "Cannot verify project storage.") from exc
-
     def refresh(self, force=False):
         with self.lock:
             if force or self.checked is None or time.monotonic() - self.checked >= 5:
@@ -293,4 +279,4 @@ class Storage:
                 self.directories = projects
                 self.status = status
                 self.checked = time.monotonic()
-            return {p: ["Check storage"] for p in self.directories}, bool(self.status)
+            return {p: [] for p in self.directories}, bool(self.status)

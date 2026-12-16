@@ -185,6 +185,54 @@ def address(value):
     return "https://" + name + (f":{port}" if port and port != 443 else "")
 
 
+def private_address(value):
+    try:
+        return private_ipv4(urlsplit(address(value)).hostname)
+    except ValueError:
+        return False
+
+
+SECRET_TOOL = Path("/usr/bin/secret-tool")
+
+
+def login_keyring(action, server, name, password=None):
+    """Use the desktop Secret Service. Only a successful sign-in can save a password."""
+    if action not in ("store", "lookup", "clear"):
+        raise ValueError("Invalid keyring action.")
+    args = [str(SECRET_TOOL), action]
+    if action == "store":
+        args.append("--label=Allmachine dashboard")
+    args.extend(
+        [
+            "application",
+            "allmachine",
+            "server",
+            address(server),
+            "username",
+            name.lower(),
+        ]
+    )
+    try:
+        result = subprocess.run(
+            args,
+            input=password.encode() if password is not None else b"",
+            stdout=subprocess.PIPE if action == "lookup" else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=True,
+        )
+        if action == "lookup":
+            if not result.stdout:
+                raise ValueError(
+                    "No saved password found. Enter your password to sign in."
+                )
+            return result.stdout.decode()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise ValueError(
+            "Could not access the Linux keyring. Unlock it or enter your password to sign in."
+        ) from None
+
+
 def trusted_context(pem):
     # The local certificate comes from an authenticated HTTPS response or an
     # explicitly selected file. It is never added to the system trust store.
@@ -280,17 +328,6 @@ def route(profile, origin, mode, nearby):
     return origin
 
 
-def approve_task(project, name, executable, args):
-    import shlex
-
-    if not label(project) or not label(name):
-        raise ValueError("Choose a project and a valid task name.")
-    file = Path(executable)
-    if not file.is_absolute() or not file.is_file() or not os.access(file, os.X_OK):
-        raise ValueError("Select an executable on this computer.")
-    return [str(file), *shlex.split(args)]
-
-
 def start_worker(cfg, stop, notify):
     from .worker import serve
 
@@ -356,6 +393,13 @@ def packages(missing, exists=os.path.isfile):
                 "findmnt": "util-linux",
                 "xdg-open": "xdg-utils",
                 "venv": python,
+                "secret-tool": {
+                    "apt-get": "libsecret-tools",
+                    "dnf": "libsecret",
+                    "pacman": "libsecret",
+                    "zypper": "libsecret-tools",
+                    "apk": "libsecret",
+                }[manager],
             }
             mapping.update(
                 wayland_vnc={
@@ -405,6 +449,12 @@ def setup_tools(missing, terminal=False, screen=False):
             )
 
     install(packages(missing))
+    if missing == ["secret-tool"]:
+        if not SECRET_TOOL.is_file():
+            raise ValueError(
+                "Install secret-tool with your Linux software manager to remember passwords."
+            )
+        return
     if "websockets" in missing:
         try:
             import venv
@@ -1082,7 +1132,7 @@ class ScreenShare:
 
         with socket.socket(socket.AF_UNIX) as desktop:
             desktop.connect(str(path))
-            notify("Remote desktop in use · Stop sharing to disconnect")
+            notify("Viewer connected · Disable remote desktop to disconnect")
 
             def upload():
                 try:
@@ -1195,7 +1245,7 @@ class ScreenShare:
                             )
                             if ws.recv(timeout=8) != "ready":
                                 raise ValueError("Desktop registration was refused.")
-                            notify("Desktop shared · Waiting for a dashboard viewer")
+                            notify("Ready · Waiting for a dashboard viewer")
                             while (
                                 not self.stop_event.is_set()
                                 and self.process.poll() is None

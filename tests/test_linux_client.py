@@ -445,14 +445,34 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.Portal("http://work.example.org")
 
-    def test_monitor_and_commands(self):
+    def test_keyring_scopes_and_protects_the_password(self):
+        with patch("allmachine.client.subprocess.run") as run:
+            url = "https://work.example.org"
+            test_value = "dummy value ℗"
+            client.login_keyring("store", url, "Alice", test_value)
+            args = run.call_args.args[0]
+            self.assertNotIn(test_value, str(args))
+            self.assertEqual(args[-4:], ["server", url, "username", "alice"])
+            self.assertEqual(run.call_args.kwargs["input"], test_value.encode())
+            run.return_value.stdout = test_value.encode()
+            self.assertEqual(client.login_keyring("lookup", url, "alice"), test_value)
+            client.login_keyring("clear", url, "alice")
+            self.assertEqual(run.call_args.args[0][1], "clear")
+            run.side_effect = OSError("private detail")
+            with self.assertRaisesRegex(ValueError, "Linux keyring") as error:
+                client.login_keyring("lookup", url, "alice")
+            self.assertNotIn("private detail", str(error.exception))
+
+    def test_monitor_and_private_addresses(self):
         self.assertIn("memory", worker.Resources().read())
-        self.assertEqual(
-            client.approve_task("App", "Test", "/usr/bin/printf", '"a b" ; date'),
-            ["/usr/bin/printf", "a b", ";", "date"],
-        )
-        with self.assertRaises(ValueError):
-            client.approve_task("App", "Test", "relative", "")
+        self.assertTrue(client.private_address("192.168.10.5:8791"))
+        for addr in (
+            "",
+            "https://[",
+            "https://work.example.org",
+            "https://10.2.3.4.example.org",
+        ):
+            self.assertFalse(client.private_address(addr))
 
     def test_profile_and_telemetry_permissions(self):
         url = "https://work.example.org"
@@ -509,6 +529,72 @@ class ClientTests(unittest.TestCase):
     "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
 )
 class NativeWorkflowTest(unittest.TestCase):
+    def test_password_survives_restart_and_can_be_forgotten(self):
+        gui = linux.W.QApplication.instance() or linux.W.QApplication([])
+        url = "https://work.example.org"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(client, "login_keyring") as keyring,
+            patch.object(client, "Portal") as portal,
+        ):
+            root = Path(tmp)
+            client.private_json(root / "preferences.json", dict(check_updates=False))
+            portal.return_value.url = url
+            portal.return_value.sign_in.return_value = dict(
+                me=dict(name="alice", role="admin"), locations=[]
+            )
+
+            def launch():
+                win = linux.Window(root, root, dict(url=url))
+                win.sync = lambda: None
+                win.background = lambda job, ok, fail=None: ok(job())
+                win.show()
+                gui.processEvents()
+                return win
+
+            win = launch()
+            win.username.setText("alice")
+            win.password.setText("sample value")
+            win.remember.setChecked(True)
+            win.login.click()
+            keyring.assert_called_once_with("store", url, "alice", "sample value")
+            self.assertNotIn("sample value", win.path.read_text())
+            win.closing = True
+            win.close()
+            keyring.reset_mock()
+            keyring.return_value = "sample value"
+            win = launch()
+            self.assertEqual(win.password.text(), "")
+            self.assertIn("keyring", win.password.placeholderText())
+            win.server.setText("other.example.org")
+            win.login.click()
+            self.assertFalse(win.portal)
+            keyring.assert_not_called()
+            win.server.setText(url)
+            win.username.setText("bob")
+            win.login.click()
+            keyring.assert_not_called()
+            win.username.setText("alice")
+            win.login.click()
+            keyring.assert_called_once_with("lookup", url, "alice")
+            portal.return_value.sign_in.assert_called_with("alice", "sample value")
+            keyring.return_value = None
+            win.forget_password_btn.click()
+            keyring.assert_called_with("clear", url, "alice")
+            self.assertEqual(win.cfg["saved_logins"], [])
+            self.assertTrue(win.forget_password_btn.isHidden())
+            win.sign_out()
+            win.remember.setChecked(True)
+            win.password.setText("manual password")
+            keyring.side_effect = ValueError("unavailable")
+            win.login.click()
+            self.assertTrue(win.portal)
+            self.assertIn("could not be saved", win.notice.text())
+            self.assertNotIn("manual password", win.path.read_text())
+            win.closing = True
+            win.close()
+
     def test_gui_and_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -653,17 +739,46 @@ class NativeWorkflowTest(unittest.TestCase):
                         "storage",
                         dict(op="add", storage=dict(name="Shared", kind="nas")),
                     )
+                    self.assertEqual(win.stack.currentIndex(), win.pages["Login"])
+                    for name, widgets in {
+                        "Login": [win.password, win.login],
+                        "Preferences": [
+                            win.server,
+                            win.mode,
+                            win.cert_button,
+                            win.update_btn,
+                        ],
+                        "Machines": [win.register_btn, win.import_btn, win.clear_key],
+                        "Remote desktop": [win.screen_btn, win.vnc_btn, win.screen_log],
+                        "Worker": [win.start_btn, win.agent_work],
+                        "Folders": [win.folder_tools, win.locations],
+                    }.items():
+                        for widget in widgets:
+                            self.assertTrue(
+                                win.stack.widget(win.pages[name]).isAncestorOf(widget)
+                            )
+                    win.server.setText("https://192.168.10.5:8791")
+                    self.assertFalse(win.cert_button.isHidden())
+                    win.cert_path.setText("/nonexistent/old.crt")
+                    win.server.setText("work.example.org")
+                    self.assertTrue(win.cert_path.isHidden())
+                    self.assertTrue(win.cert_button.isHidden())
+                    win.server.setText(url)
+                    win.save_prefs()
+                    self.assertEqual(win.cfg["cert_path"], "")
+                    self.assertEqual(win.login_server.text(), url)
                     win.username.setText(USER["name"])
                     win.password.setText(USER["password"])
                     win.login.click()
                     wait(lambda: win.portal)
+                    self.assertEqual(win.stack.currentIndex(), win.pages["Folders"])
                     self.assertTrue(win.locations.currentData()["remote"])
                     self.assertNotIn("source", win.locations.currentData())
                     self.assertTrue(win.locations.currentData()["share"])
                     self.assertTrue(win.connect_button.isEnabled())
                     self.assertNotIn(USER["password"], win.path.read_text())
                     self.assertEqual(win.password.text(), "")
-                    win.go("Worker")
+                    win.go("Machines")
                     win.machine_id.setText("testpc")
                     win.machine_name.setText("Test PC")
                     win.register_btn.click()
@@ -678,13 +793,66 @@ class NativeWorkflowTest(unittest.TestCase):
                     ):
                         saved = client.display_choice(win.machine, create=True)
                         saved.touch()
-                        win.worker_controls()
+                        win.refresh_controls()
                         self.assertFalse(win.forget_display_btn.isHidden())
                         win.forget_display_btn.click()
                         self.assertTrue(saved.exists())
                         win.forget_display_btn.click()
                         self.assertFalse(saved.exists())
                         self.assertFalse(win.sharing())
+                    with (
+                        patch.object(client, "screen_requirements", return_value=[]),
+                        patch.object(
+                            client.ScreenShare, "serve", autospec=True
+                        ) as serve,
+                    ):
+
+                        def serve_mock(screen, machine, cert, notify):
+                            notify("Waiting for viewer")
+                            screen.stop_event.wait(6)
+
+                        serve.side_effect = serve_mock
+                        win.go("Remote desktop")
+                        win.check_btn.click()
+                        self.assertIn("TigerVNC ready", win.screen_log.toPlainText())
+                        self.assertFalse(win.running())
+                        with patch("allmachine.linux.choose", return_value=False):
+                            win.screen_btn.click()
+                        self.assertFalse(win.screen_btn.isChecked())
+                        self.assertFalse(win.sharing())
+                        win.screen_btn.click()
+                        wait(
+                            lambda: "Waiting for viewer" in win.screen_log.toPlainText()
+                        )
+                        self.assertEqual(win.indicators["Remote desktop"].text(), "On")
+                        self.assertEqual(win.indicators["Worker"].text(), "Off")
+                        self.assertTrue(win.screen_log.isReadOnly())
+                        self.assertIn(
+                            "desktop_user", json.loads(win.key_path.read_text())
+                        )
+                        win.sign_out()
+                        wait(lambda: not win.sharing())
+                        self.assertEqual(win.indicators["Remote desktop"].text(), "Off")
+                        win.password.setText(USER["password"])
+                        win.login.click()
+                        wait(lambda: win.sharing() and serve.call_count == 2)
+                        win.screen_btn.click()
+                        wait(lambda: not win.sharing())
+                        self.assertNotIn(
+                            "desktop_user", json.loads(win.key_path.read_text())
+                        )
+                        self.assertEqual(win.indicators["Remote desktop"].text(), "Off")
+                        serve.side_effect = ValueError("Display unavailable")
+                        win.screen_btn.click()
+                        wait(
+                            lambda: (
+                                "Display unavailable" in win.screen_log.toPlainText()
+                            )
+                        )
+                        self.assertFalse(win.screen_btn.isChecked())
+                        self.assertFalse(win.sharing())
+                        self.assertFalse(win.running())
+                    win.go("Folders")
                     folder = str(root / "allmachine-test")
                     source = "allmachine-test"
                     tunnel = MagicMock()
@@ -725,12 +893,8 @@ class NativeWorkflowTest(unittest.TestCase):
                     win.refresh_places()
                     wait(lambda: win.files.count())
                     self.assertIn(str(shortcut), win.source_text.text())
-                    win.worker_source.setCurrentIndex(1)
-                    win.task_set()["Example"] = {
-                        "Check": client.approve_task(
-                            "Example", "Check", "/usr/bin/printf", "passed"
-                        )
-                    }
+                    win.cfg["tasks"] = {"Example": {"Check": ["false"]}}
+                    win.go("Worker")
                     win.start_btn.click()
 
                     def live():
@@ -740,7 +904,11 @@ class NativeWorkflowTest(unittest.TestCase):
                             if m["id"] == "testpc"
                         )
 
-                    wait(lambda: live()["mounted"])
+                    wait(lambda: live()["online"])
+                    self.assertTrue(live()["monitoring"])
+                    self.assertFalse(live()["work"])
+                    self.assertEqual(win.indicators["Worker"].text(), "On")
+                    self.assertEqual(win.indicators["Remote desktop"].text(), "Off")
                     self.assertTrue(win.update_btn.isEnabled())
                     with patch(
                         "allmachine.updates.check", return_value=None
@@ -760,12 +928,8 @@ class NativeWorkflowTest(unittest.TestCase):
                         self.assertTrue(win.update_btn.isEnabled())
                         self.assertFalse(win.install_btn.isEnabled())
                     self.assertIn("memory", live()["metrics"])
-                    self.assertEqual(live()["projects"], {"Example": ["Check"]})
-                    owner.call(
-                        "jobs", dict(machine="testpc", project="Example", task="Check")
-                    )
-                    wait(lambda: owner.call("state")["jobs"][0]["status"] == "success")
-                    self.assertEqual(owner.call("state")["jobs"][0]["log"], "passed")
+                    self.assertEqual(live()["projects"], {})
+                    self.assertEqual(owner.call("state")["jobs"], [])
                     win.start_btn.click()
                     wait(lambda: not win.running())
                     win.sign_out()

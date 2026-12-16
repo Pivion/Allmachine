@@ -56,7 +56,7 @@ function handleForm(selector,action){
     try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
   };
 }
-for(const key of ["desktop_access","task_access","client_access","share_access","remote_access"]){
+for(const key of ["desktop_access","command_access","client_access","share_access","remote_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
     if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
@@ -160,7 +160,7 @@ $("#cancelWorker").onclick=()=>editWorker(null);
 async function workerAction(data){
   const result=await request("machine",data);
   await refresh();
-  await settings("Worker settings updated.");
+  await settings("Machine settings updated.");
   if(result.key){
     workerKey=result;
     $("#workerConfig").reset();
@@ -172,7 +172,7 @@ function renderWorkers(){
   const workers=current.machines.filter(m=>m.id!=="vm");
   $("#workerList").replaceChildren(...workers.map(m=>{
     const row=el("div",undefined,"member");
-    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":"Offline"),
+    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":"Offline"),
       actionButton("Edit",()=>editWorker(m)),
       actionButton("Rotate key",async()=>{
         if(confirm("Replace the worker key for "+m.name+"? Install the new file on this machine."))await workerAction({op:"rotate",id:m.id});
@@ -188,7 +188,7 @@ $("#closeWorker").onclick=()=>$("#workerDialog").close();
 handleForm("#workerConfig",values=>{
   const data={machine:workerKey.id,token:workerKey.key,url:workerKey.url,...values};
   const text=Object.entries(data).map(([k,v])=>k+" = "+JSON.stringify(v)).join("\n");
-  downloadFile("worker-"+data.machine+".toml",text+'\n\n# Define approved commands locally under [tasks."Project name"].\n[tasks]\n');
+  downloadFile("worker-"+data.machine+".toml",text+"\n");
   $("#workerDialog").close();
 });
 function renderGraphics(data){

@@ -66,7 +66,7 @@ DEFAULTS = dict(
     server_name="Allmachine server",
     session_hours=SESSION_SECONDS // 3600,
     desktop_access="operator",
-    task_access="operator",
+    command_access="operator",
     client_access="viewer",
     share_access="admin",
     remote_access="admin",
@@ -93,7 +93,7 @@ def validate_general(data):
             )
     for key in (
         "desktop_access",
-        "task_access",
+        "command_access",
         "client_access",
         "share_access",
         "remote_access",
@@ -143,7 +143,11 @@ class Sites:
                     "SELECT name,value FROM preferences WHERE name IN ('general','network')"
                 )
             }
-        self.general = {**DEFAULTS, **stored.get("general", {})}
+        saved = stored.get("general", {})
+        # Preserve any existing restrictions on agent commands during upgrade.
+        if "task_access" in saved:
+            saved.setdefault("command_access", saved.pop("task_access"))
+        self.general = {**DEFAULTS, **saved}
         network = stored.get("network", {})
         # A change in the deployment URL is an explicit host-side recovery path.
         if network.get("base") != public_url:

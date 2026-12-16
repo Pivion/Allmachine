@@ -106,7 +106,7 @@ fi
 missing = requirements()
 if missing:
     print("Setting up shared folders with " + ", ".join(missing), flush=True)
-    setup_tools(missing, terminal=True)' || echo "Folder setup is incomplete. You can retry from Preferences."
+    setup_tools(missing, terminal=True)' || echo "Folder setup is incomplete. You can retry from Folders."
 cp -R allmachine site.json run.py run-worker.py "$d/"
 cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 [Desktop Entry]
@@ -127,33 +127,38 @@ echo "Installed Allmachine in your application menu."
 Extract the ZIP and run "sh install.sh" from the Allmachine directory.
 This adds a per-user application menu entry. The installer checks Python,
 Qt, SSHFS, FUSE, WebSockets and desktop utilities. Linux may ask for
-permission to install missing packages. Use Preferences → Check connection
+permission to install missing packages. Use Folders → Check connection
 tools to retry. Python 3.11+ and a desktop with FUSE support are required.
 
-Sign in with the public HTTPS address for automatic access at home and
+Set the server in Preferences → Connection. Sign in under Login.
+Remember password is optional and uses the Linux keyring across updates.
+Leave the password blank to use it or select Forget password to remove it.
+
+Use the public HTTPS address for automatic access at home and
 away. The app checks the LAN certificate and uses a direct connection when
 available. If signing in to a private IP, select the verified certificate
 from Settings → This browser. The browser has a separate sign-in.
 
-Choose Projects → Connect folder once per location. Allmachine remembers
+Choose Folders → Connect folder once per location. Allmachine remembers
 your choices and reconnects after sign-in. Find connected folders under
 ~/allmachine-mounts/ on this PC. Files stay on the server.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
-Register the computer under Worker or import a private registration.
-Use Preferences → Install VNC tools to prepare this computer for desktop
+Register the computer under Machines or import a private registration.
+Use Remote desktop → Install VNC tools to prepare this computer for desktop
 sharing. On Pop!_OS and Ubuntu Wayland the installer can download a verified
 TigerVNC helper just for your user. On COSMIC, run Install VNC tools again
 after upgrading from 0.5.5 or earlier. When COSMIC asks, select one display
 and choose Always allow to remember it or Allow once for a single connection.
-Worker → Share desktop also offers setup. Sharing
-requires a separate confirmation and may request Linux screen access.
+Enable remote desktop allows dashboard access now and on future sign-ins
+with this account. Disable it in the launcher or tray to keep it off.
+Use Run checks and the activity log to diagnose problems.
 
 Enable work allows anyone on the server desktop to run any command as
 your user, including outside project folders. Only enable it on a trusted
 server. Start the worker while signed in to mount agent projects on demand.
-Leave work mode off to restrict dashboard execution to named tasks.
+Leave work mode off for monitoring only.
 Check for updates at any time. Stop work and screen sharing before installation.
 
 The launcher checks the original HTTPS server for newer versions. Use

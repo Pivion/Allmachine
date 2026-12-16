@@ -140,7 +140,7 @@ class SetupTest(unittest.TestCase):
         )
         self.assertEqual(
             client.get("/api/state").json()["machines"][0]["projects"],
-            {"Game": ["Check storage"]},
+            {"Game": []},
         )
 
     def test_validate_storage_and_fail_closed(self):
@@ -160,9 +160,10 @@ class SetupTest(unittest.TestCase):
         self.source = "nas:/export/projects"
         self.send("storage", {"storage": NAS})
         self.assertEqual(self.link.resolve(), self.nas)
-        self.send("jobs", dict(machine="vm", project="Web", task="Check storage"), 201)
+        saved = self.client.get("/api/settings").json()["selected"]
+        self.send("storage-check", {"storage": saved})
         self.source = "nas:/different"
-        self.send("jobs", dict(machine="vm", project="Web", task="Check storage"), 409)
+        self.send("storage-check", {"storage": saved}, 400)
         fresh = self.open()
         self.assertFalse(self.link.is_symlink())
         self.send("login", OWNER, client=fresh)

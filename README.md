@@ -29,11 +29,12 @@ Open **Settings → Graphics** to select a mapped GPU and control desktop render
 
 | Section | What you can do |
 | --- | --- |
-| Connection | Choose a server, sign in and choose browser access, project access or worker setup. |
-| Projects | Select a location and click **Connect folder**. Find connected locations under `~/allmachine-mounts/` and open projects in your file manager or editor. |
-| Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
-| Worker | Register a machine, choose a project folder, enable remote work or share the current desktop. |
-| Preferences | Choose the editor, LAN or public route, tray behavior and updates. Install folder or VNC tools on demand. |
+| Login | Sign in with your dashboard account. Optionally remember or forget the password in the Linux keyring. |
+| Folders | Connect shared folders, add local folders, check connection tools and open projects. Mounted folders appear under `~/allmachine-mounts/`. |
+| Machines | Register this PC, import a registration, or check resource usage. |
+| Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
+| Worker | Report machine status and optionally allow agents to run commands. |
+| Preferences | Set the server address, route, usage mode, editor, tray behavior and updates. |
 
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
@@ -41,10 +42,10 @@ Allmachine serves both NAS and server-local folders through an encrypted WebSock
 
 ## Using another machine
 
-In the Linux app, open **Worker** and register the computer. These features are independent and off by default.
+In the Linux app, open **Machines** and register the computer. The sidebar shows whether **Worker** and **Remote desktop** are running. These features are independent and off by default.
 
-- **Enable work** and click **Start worker** to allow arbitrary commands from the shared desktop as your Linux user. This includes files outside project folders. Trust everyone and every app with access to that desktop before enabling it. For limited use, leave work mode off and approve individual named dashboard tasks.
-- **Share desktop** offers to install missing tools first. On Pop!_OS COSMIC, run **Preferences → Install VNC tools** after updating from 0.5.5 or earlier. The launcher gets a compatible TigerVNC helper from your Allmachine HTTPS server and installs it for your user. After you confirm sharing, an authorized dashboard user can select this computer and click **Open remote desktop**. When COSMIC asks, choose **Always allow** to remember one display or **Allow once** for one connection. Use **Stop sharing** to disconnect and **Forget display** to reset the saved choice.
+- **Enable work** and click **Start worker** to allow arbitrary commands from the shared desktop as your Linux user. This includes files outside project folders. Trust everyone and every app with access to that desktop before enabling it. Leave work disabled for monitoring only.
+- In **Remote desktop**, choose **Run checks** and **Install VNC tools** as needed. On Pop!_OS COSMIC, reinstall the helper when upgrading from 0.5.5 or earlier. Select **Enable remote desktop** to allow authorized dashboard users to control this session. The choice applies to future sign-ins with this account on this PC. Choose **Always allow** in COSMIC to remember one display. Disable access from the launcher or tray.
 
 Select the machine in the dashboard and choose **Use with agent desktop**. The server agent can create a project, launch it on that computer, inspect the output and switch to a different work machine. The client mounts the required shared location on demand when signed in with folder access.
 
@@ -57,14 +58,14 @@ Agents can run `allmachine guide` for instructions, `allmachine context` for a l
 | Role | Access |
 | --- | --- |
 | Viewer | Project names, machine state, job status, own password and client download |
-| Operator | Viewer access, shared desktop, tasks and job output |
+| Operator | Viewer access, shared desktop, agent commands and job output |
 | Admin | Operator access, folder mounts, storage selection and user management |
 
-An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. Admins can adjust session duration, desktop, task, folder and download permissions in **Settings → General**.
+An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
 
 Closing a browser tab keeps the desktop running. A container restart ends running desktop programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 
-See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. The built-in server advertises a storage check. Register other computers in **Worker** on the client or **Settings → Machines** on the dashboard. Approve tasks on each worker.
+See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. Register other computers in **Machines** on the client or **Settings → Machines** on the dashboard.
 
 ## Development
 

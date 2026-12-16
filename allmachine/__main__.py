@@ -1,6 +1,5 @@
 import argparse
 import secrets
-import sys
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,31 +10,14 @@ from .common import load
 def demo(port):
     import uvicorn
 
+    from .sample import create_projects
     from .server import create_app
     from .worker import serve
 
     url = f"http://127.0.0.1:{port}"
     with TemporaryDirectory(prefix="allmachine-") as tmp:
         root = Path(tmp) / "projects"
-        tasks = {}
-        for project in ("Ridgeline", "Field Notes", "Website"):
-            path = root / project
-            path.mkdir(parents=True)
-            (path / "sample.txt").write_text(f"Hello from {project}!\n")
-            tasks[project] = {
-                "Build": [
-                    sys.executable,
-                    "-I",
-                    str(Path(__file__).with_name("sample.py")),
-                    "build",
-                ],
-                "Test": [
-                    sys.executable,
-                    "-I",
-                    str(Path(__file__).with_name("sample.py")),
-                    "test",
-                ],
-            }
+        create_projects(root)
         machines = {
             i: dict(name=name, token=secrets.token_urlsafe(36))
             for i, name in (("desktop", "Main desktop"), ("vm", "Docker VM"))
@@ -57,9 +39,7 @@ def demo(port):
                 if stop.wait(0.05):
                     return
             for name, m in machines.items():
-                worker = dict(
-                    url=url, machine=name, token=m["token"], root=str(root), tasks=tasks
-                )
+                worker = dict(url=url, machine=name, token=m["token"], root=str(root))
                 threading.Thread(
                     target=serve,
                     args=(worker,),

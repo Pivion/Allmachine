@@ -288,6 +288,16 @@ class AgentTests(unittest.TestCase):
                 self.c.post("/api/logout", headers=ORIGIN, json={}).raise_for_status()
                 with self.assertRaises(WebSocketDisconnect):
                     view.receive_bytes()
+                with self.assertRaises(WebSocketDisconnect):
+                    host.receive_bytes()
+                # Complete the host close handshake before TestClient cancels
+                # its ASGI task on context exit, as a real launcher would.
+                host.close(1000)
+                for _ in range(100):
+                    if "client" not in self.q.screens:
+                        break
+                    time.sleep(0.01)
+                self.assertNotIn("client", self.q.screens)
 
     def test_screen_never_listens_on_tcp(self):
         argv = client.screen_command("w0vncserver", self.root / "display")

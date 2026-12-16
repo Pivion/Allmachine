@@ -204,6 +204,33 @@ class AdminTest(unittest.TestCase):
             self.assertTrue((self.local / "Code" / "First").is_dir())
             self.assertFalse((self.base / "locations" / "Code").is_symlink())
 
+    def test_optional_wayland_download_uses_update_policy(self):
+        meta = dict(
+            version=updates.COSMIC_HELPER, architecture="x86_64", sha256="0" * 64
+        )
+        other = self.client(URL)
+        with patch("allmachine.server.wayland_helper", return_value=(None, None)):
+            self.assertNotIn(
+                "wayland_helper", other.get("/api/launcher-version").json()
+            )
+            self.assertEqual(other.get("/api/wayland-helper").status_code, 404)
+        with patch(
+            "allmachine.server.wayland_helper", return_value=(meta, b"helper archive")
+        ):
+            self.assertEqual(
+                other.get("/api/launcher-version").json()["wayland_helper"], meta
+            )
+            self.assertEqual(
+                other.get("/api/wayland-helper").content, b"helper archive"
+            )
+            self.assertEqual(
+                other.get("/api/launcher-update").content, launcher_update()[1]
+            )
+            general = self.settings()["configuration"]["general"]
+            general["updates"] = False
+            self.post("configure", dict(section="general", values=general))
+            self.assertNotEqual(other.get("/api/wayland-helper").status_code, 200)
+
     def test_viewer_and_policies(self):
         self.post(
             "manage",

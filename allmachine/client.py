@@ -3,6 +3,7 @@
 import hashlib
 import http.cookiejar
 import importlib
+import io
 import json
 import os
 import platform
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import webbrowser
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from queue import SimpleQueue
@@ -27,7 +29,9 @@ from urllib.request import (
     Request,
     build_opener,
 )
+from zipfile import BadZipFile, ZipFile
 
+from . import updates
 from .common import label, private_ipv4, projects, web_url
 from .updates import VERSION, DirectOnly
 
@@ -761,7 +765,31 @@ def wayland():
     )
 
 
+def cosmic_session():
+    if not wayland():
+        return False
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP")
+        or os.environ.get("XDG_SESSION_DESKTOP")
+        or os.environ.get("DESKTOP_SESSION")
+    )
+    if desktop:
+        return "cosmic" in desktop.lower()
+    return bool(os.environ.get("COSMIC_SESSION_SOCK") or shutil.which("cosmic-comp"))
+
+
+def cosmic_directory():
+    return Path.home() / ".local/share/allmachine/tools" / updates.COSMIC_HELPER
+
+
 def screen_server():
+    if cosmic_session():
+        # The stock 1.16.2 helper cannot negotiate COSMIC’s RGBA stream.
+        # Offer the compatible build even when the stock server exists.
+        helper = cosmic_directory() / "w0vncserver"
+        if helper.is_file() and not helper.is_symlink() and os.access(helper, os.X_OK):
+            return str(helper)
+        return None
     prefix = "w0" if wayland() else "x0"
     local = Path.home() / ".local/share/allmachine/tools" / (prefix + "vncserver")
     return (
@@ -829,6 +857,72 @@ class VNCDownloadRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def personal_tools():
+    tools = Path.home() / ".local/share/allmachine/tools"
+    tools.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (
+        tools.is_symlink()
+        or tools.stat().st_uid != os.getuid()
+        or tools.stat().st_mode & 0o022
+    ):
+        raise ValueError("Allmachine's tools folder must be a personal directory.")
+    return tools
+
+
+def check_vnc(binary):
+    if binary.is_symlink() or not binary.is_file():
+        raise ValueError("The TigerVNC package is missing w0vncserver.")
+    binary.chmod(0o700)
+    check = subprocess.run(
+        [str(binary), "--version"],
+        capture_output=True,
+        timeout=8,
+        text=True,
+        errors="replace",
+    )
+    output = (check.stdout + check.stderr).strip()
+    if check.returncode or f"TigerVNC server version {VNC_RELEASE}" not in output:
+        raise ValueError("TigerVNC cannot run on this computer. " + output[:200])
+
+
+def install_cosmic_vnc(origin):
+    if not origin or not origin.startswith("https://"):
+        raise ValueError(
+            "Install the launcher from your HTTPS dashboard to get the COSMIC helper."
+        )
+    manifest = json.loads(updates.read(origin, "launcher-version", 4096))
+    helper = manifest.get("wayland_helper")
+    if not isinstance(helper, dict) or helper.get("version") != updates.COSMIC_HELPER:
+        raise ValueError(
+            "Check for launcher updates. The server must offer the matching COSMIC helper."
+        )
+    if helper.get("architecture") != platform.machine():
+        raise ValueError(f"This server has no COSMIC helper for {platform.machine()}.")
+    data = updates.read(origin, "wayland-helper", 8 * 1024 * 1024)
+    if hashlib.sha256(data).hexdigest() != helper.get("sha256"):
+        raise ValueError("TigerVNC checksum mismatch. Nothing was installed.")
+    tools = personal_tools()
+    with tempfile.TemporaryDirectory(dir=tools) as temp:
+        stage = Path(temp) / "cosmic"
+        stage.mkdir(mode=0o700)
+        binary = stage / "w0vncserver"
+        try:
+            with ZipFile(io.BytesIO(data)) as package:
+                info = package.getinfo("w0vncserver")
+                if not 0 < info.file_size <= 4 * 1024 * 1024:
+                    raise ValueError("Unexpected TigerVNC helper size.")
+                binary.write_bytes(package.read(info))
+        except (BadZipFile, KeyError) as exc:
+            raise ValueError("Invalid TigerVNC helper package.") from exc
+        check_vnc(binary)
+        # Keep the license, corresponding source and build instructions together.
+        (stage / "wayland-helper.zip").write_bytes(data)
+        target = cosmic_directory()
+        if target.exists() or target.is_symlink():
+            raise ValueError(f"Existing tools folder left unchanged. Check {target}.")
+        stage.rename(target)
+
+
 def install_ubuntu_vnc():
     package = ubuntu_vnc_package()
     if not package or not os.path.isfile("/usr/bin/dpkg-deb"):
@@ -844,14 +938,7 @@ def install_ubuntu_vnc():
     if hashlib.sha256(data).hexdigest() != checksum:
         raise ValueError("TigerVNC checksum mismatch. Nothing was installed.")
 
-    tools = Path.home() / ".local/share/allmachine/tools"
-    tools.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if (
-        tools.is_symlink()
-        or tools.stat().st_uid != os.getuid()
-        or tools.stat().st_mode & 0o022
-    ):
-        raise ValueError("Allmachine's tools folder must be a personal directory.")
+    tools = personal_tools()
     with tempfile.TemporaryDirectory(dir=tools) as temp:
         # Unpack privately. Never run package maintainer scripts or change system VNC.
         deb = Path(temp) / "server.deb"
@@ -864,19 +951,7 @@ def install_ubuntu_vnc():
             timeout=30,
         )
         binary = root / "usr/bin/w0vncserver"
-        if binary.is_symlink() or not binary.is_file():
-            raise ValueError("The TigerVNC package is missing w0vncserver.")
-        binary.chmod(0o700)
-        check = subprocess.run(
-            [str(binary), "--version"],
-            capture_output=True,
-            timeout=8,
-            text=True,
-            errors="replace",
-        )
-        output = (check.stdout + check.stderr).strip()
-        if check.returncode or f"TigerVNC server version {VNC_RELEASE}" not in output:
-            raise ValueError("TigerVNC cannot run on this computer. " + output[:200])
+        check_vnc(binary)
         # Do not overwrite an existing user file, even if it appeared during setup.
         os.link(binary, tools / "w0vncserver")
 
@@ -884,7 +959,9 @@ def install_ubuntu_vnc():
 def screen_requirements():
     missing = []
     if not screen_server():
-        if wayland():
+        if cosmic_session():
+            missing.append("cosmic_vnc")
+        elif wayland():
             missing.append(
                 "ubuntu_wayland_vnc" if ubuntu_vnc_package() else "wayland_vnc"
             )
@@ -895,8 +972,11 @@ def screen_requirements():
     return missing
 
 
-def setup_screen():
+def setup_screen(origin=None):
     missing = screen_requirements()
+    if "cosmic_vnc" in missing:
+        install_cosmic_vnc(origin)
+        missing.remove("cosmic_vnc")
     if "ubuntu_wayland_vnc" in missing:
         install_ubuntu_vnc()
         missing.remove("ubuntu_wayland_vnc")
@@ -926,6 +1006,30 @@ def screen_command(binary, path):
             else []
         ),
     ]
+
+
+def screen_failure(lines, code):
+    # Helper logs can contain local paths or portal data. Show only known causes.
+    log = b"".join(lines).lower()
+    if any(
+        text in log
+        for text in (
+            b"no more output formats",
+            b"no more input formats",
+            b"unsupported pixel format",
+            b"invalid chunk size",
+        )
+    ):
+        return "PipeWire and TigerVNC could not agree on a video format. Check for launcher updates and run Install VNC tools."
+    if b"only one stream" in log:
+        return "TigerVNC needs a single screen. Share again and choose one display."
+    if b"denied" in log or b"cancelled" in log or b"canceled" in log:
+        return "Desktop access was declined. Share again and approve the Linux prompt."
+    if b"pipewire" in log:
+        return "TigerVNC lost the PipeWire video stream. Check screen capture permissions and share again."
+    if wayland():
+        return f"TigerVNC stopped (exit {code}). Check the RemoteDesktop and ScreenCast portals and approve sharing for one screen."
+    return f"TigerVNC stopped (exit {code}). Check the display and screen-sharing permission."
 
 
 class ScreenShare:
@@ -991,8 +1095,24 @@ class ScreenShare:
                 screen_command(binary, path),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
             )
+            tail = deque(maxlen=24)
+
+            def drain():
+                with self.process.stderr as output:
+                    while line := output.readline(2048):
+                        tail.append(line)
+
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
+
+            def check_helper():
+                code = self.process.poll()
+                if code is not None and not self.stop_event.is_set():
+                    reader.join(timeout=1)
+                    raise ValueError(screen_failure(tail.copy(), code))
+
             try:
                 notify(
                     "Waiting for desktop access · Approve any Linux screen-sharing prompt"
@@ -1002,15 +1122,13 @@ class ScreenShare:
                         return
                     if self.process.poll() is not None or path.is_socket():
                         break
-                if self.process.poll() is not None or not path.is_socket():
+                check_helper()
+                if not path.is_socket():
                     raise ValueError(
-                        "TigerVNC could not start. Check that the Wayland desktop supports RemoteDesktop and ScreenCast, then approve the screen-sharing prompt."
-                        if wayland()
-                        else "TigerVNC could not start. Check the display and screen-sharing permission."
+                        "TigerVNC did not start within two minutes. Check the desktop and approve any screen-sharing prompt."
                     )
                 while not self.stop_event.is_set():
-                    if self.process.poll() is not None:
-                        raise ValueError("Linux stopped desktop sharing.")
+                    check_helper()
                     try:
                         with connect(
                             "wss://" + target.netloc + "/api/screen",
@@ -1055,6 +1173,7 @@ class ScreenShare:
                     except ValueError:
                         raise
                     except Exception:
+                        check_helper()
                         if not self.stop_event.is_set():
                             notify(
                                 "Reconnecting desktop · Check server access and registration"
@@ -1067,3 +1186,4 @@ class ScreenShare:
                 except subprocess.TimeoutExpired:
                     self.process.kill()
                     self.process.wait()
+                reader.join(timeout=1)

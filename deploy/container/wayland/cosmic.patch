@@ -1,0 +1,26 @@
+--- a/unix/w0vncserver/pipewire/PipeWireStream.cxx
++++ b/unix/w0vncserver/pipewire/PipeWireStream.cxx
+@@ -126,4 +126,6 @@
+     SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+-    SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(2, SPA_VIDEO_FORMAT_RGBx,
+-                                                       SPA_VIDEO_FORMAT_BGRx),
++    SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5,
++      SPA_VIDEO_FORMAT_BGRx, // default, followed by the four supported formats
++      SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_RGBx,
++      SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBA),
+     SPA_FORMAT_VIDEO_size,
+--- a/unix/w0vncserver/pipewire/PipeWirePixelBuffer.cxx
++++ b/unix/w0vncserver/pipewire/PipeWirePixelBuffer.cxx
+@@ -101,1 +101,3 @@
++  if (!buffer->n_datas || !buffer->datas[0].data || !buffer->datas[0].chunk)
++    return;
+   chunk = buffer->datas[0].chunk;
+@@ -118,3 +120,6 @@
+   // https://bugs.kde.org/show_bug.cgi?id=510561
+-  frameDropped = (header->seq != lastSequence + 1);
+-  lastSequence = header->seq;
++  // COSMIC shared memory streams may omit optional frame metadata.
++  frameDropped = !header || !spa_buffer_find_meta(buffer, SPA_META_VideoDamage) ||
++                 header->seq != lastSequence + 1;
++  if (header)
++    lastSequence = header->seq;

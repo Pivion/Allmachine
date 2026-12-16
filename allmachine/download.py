@@ -3,11 +3,25 @@
 import hashlib
 import io
 import json
+import platform
 from functools import lru_cache
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from .updates import MODULES, VERSION
+from .updates import COSMIC_HELPER, MODULES, VERSION
+
+
+@lru_cache(maxsize=1)
+def wayland_helper():
+    path = Path(__file__).resolve().parents[1] / "wayland-helper.zip"
+    if not path.is_file():
+        return None, None
+    payload = path.read_bytes()
+    return dict(
+        version=COSMIC_HELPER,
+        architecture=platform.machine(),
+        sha256=hashlib.sha256(payload).hexdigest(),
+    ), payload
 
 
 @lru_cache(maxsize=1)
@@ -130,7 +144,9 @@ interruption, reopen affected files and verify unsaved changes.
 Register the computer under Worker or import a private registration.
 Use Preferences → Install VNC tools to prepare this computer for desktop
 sharing. On Pop!_OS and Ubuntu Wayland the installer can download a verified
-TigerVNC helper just for your user. Worker → Share desktop also offers setup. Sharing
+TigerVNC helper just for your user. On COSMIC, run Install VNC tools again
+after upgrading from 0.5.4 for the compatible helper from your HTTPS server.
+Worker → Share desktop also offers setup. Sharing
 requires a separate confirmation and may request Linux screen access.
 
 Enable work allows anyone on the server desktop to run any command as

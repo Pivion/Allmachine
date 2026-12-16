@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import socket
@@ -8,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import uvicorn
 from starlette.testclient import TestClient
@@ -120,7 +122,12 @@ class ClientTests(unittest.TestCase):
 
     def test_pop_wayland_uses_verified_helper_even_with_xwayland(self):
         with (
-            patch.dict(os.environ, WAYLAND_DISPLAY="wayland-1", DISPLAY=":0"),
+            patch.dict(
+                os.environ,
+                WAYLAND_DISPLAY="wayland-1",
+                DISPLAY=":0",
+                XDG_CURRENT_DESKTOP="GNOME",
+            ),
             patch.object(
                 client.platform,
                 "freedesktop_os_release",
@@ -145,6 +152,116 @@ class ClientTests(unittest.TestCase):
             client.packages(["x11_vnc"], lambda p: p == "/usr/bin/apt-get")[-1],
             "tigervnc-scraping-server",
         )
+
+    def test_cosmic_helper_replaces_neither_stock_nor_user_binary(self):
+        origin = "https://work.example.com"
+        archive = io.BytesIO()
+        with ZipFile(archive, "w") as package:
+            package.writestr("w0vncserver", b"patched")
+            package.writestr("../unwanted", b"ignored")
+        data = archive.getvalue()
+        helper = dict(
+            architecture=client.platform.machine(),
+            version=client.updates.COSMIC_HELPER,
+            sha256=client.hashlib.sha256(data).hexdigest(),
+        )
+        manifest = json.dumps(dict(wayland_helper=helper)).encode()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.dict(
+                os.environ,
+                WAYLAND_DISPLAY="wayland-1",
+                DISPLAY=":0",
+                XDG_CURRENT_DESKTOP="pop:COSMIC",
+            ),
+            patch.object(client.shutil, "which", return_value="/usr/bin/w0vncserver"),
+            patch.object(client, "websocket_client", return_value=object()),
+            patch.object(client.updates, "read", side_effect=[manifest, data]) as read,
+            patch.object(
+                client.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 0, "", "TigerVNC server version " + client.VNC_RELEASE
+                ),
+            ) as check,
+        ):
+            old = client.personal_tools() / "w0vncserver"
+            old.write_bytes(b"stock")
+            old.chmod(0o700)
+            self.assertEqual(client.screen_requirements(), ["cosmic_vnc"])
+            read.assert_not_called()
+            client.setup_screen(origin)
+            self.assertEqual(check.call_count, 1)
+            self.assertEqual(check.call_args.args[0][1:], ["--version"])
+            self.assertEqual(read.call_args.args[:2], (origin, "wayland-helper"))
+            binary = Path(client.screen_server())
+            self.assertEqual(binary.read_bytes(), b"patched")
+            self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((binary.parent / "wayland-helper.zip").read_bytes(), data)
+            self.assertEqual(old.read_bytes(), b"stock")
+            self.assertEqual(list(Path(tmp).rglob("unwanted")), [])
+            self.assertEqual(client.screen_requirements(), [])
+            client.setup_screen(origin)
+            self.assertEqual(read.call_count, 2)
+
+    def test_cosmic_helper_checks_origin_platform_checksum_and_archive(self):
+        helper = dict(
+            version=client.updates.COSMIC_HELPER,
+            architecture=client.platform.machine(),
+            sha256=client.hashlib.sha256(b"bad").hexdigest(),
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(client.subprocess, "run") as run,
+        ):
+            with self.assertRaisesRegex(ValueError, "HTTPS"):
+                client.install_cosmic_vnc("http://server.example.com")
+            for meta, error in (
+                ({}, "matching"),
+                (dict(helper, architecture="other"), "no COSMIC helper"),
+                (dict(helper, sha256="0" * 64), "checksum"),
+                (helper, "Invalid TigerVNC"),
+            ):
+                with (
+                    self.subTest(error=error),
+                    patch.object(
+                        client.updates,
+                        "read",
+                        side_effect=[json.dumps(dict(wayland_helper=meta)), b"bad"],
+                    ),
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    client.install_cosmic_vnc("https://work.example.com")
+            run.assert_not_called()
+            self.assertFalse(client.cosmic_directory().exists())
+
+    def test_screen_error_reports_known_cause_without_raw_logs(self):
+        for line, expected in (
+            (b"no more output formats", "video format"),
+            (b"no more input formats", "video format"),
+            (b"local user denied", "declined"),
+            (b"Only one stream supported", "single screen"),
+            (b"unexpected", "exit 1"),
+        ):
+            message = client.screen_failure([b"Private session data", line], 1)
+            self.assertIn(expected, message)
+            self.assertNotIn("Private", message)
+
+    def test_helper_start_failure_propagates_stderr_cause(self):
+        with (
+            patch.object(client, "screen_server", return_value="w0vncserver"),
+            patch.object(client, "websocket_client", return_value=object()),
+            patch.object(client.subprocess, "Popen") as start,
+        ):
+            start.return_value.stderr = io.BytesIO(b"no more output formats")
+            start.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(ValueError, "video format"):
+                client.ScreenShare().serve(
+                    {"server": "https://work.example.com"}, None, lambda _: None
+                )
+            self.assertTrue(start.return_value.stderr.closed)
 
     def test_ubuntu_vnc_architecture_and_platform(self):
         for release, arch, path in (
@@ -236,6 +353,7 @@ class ClientTests(unittest.TestCase):
         ):
             with (
                 patch.object(client, "wayland", return_value=wayland),
+                patch.object(client, "cosmic_session", return_value=False),
                 patch.object(client, "ubuntu_vnc_package", return_value=None),
                 patch.object(client, "screen_server", side_effect=[None, "vnc"]),
                 patch.object(client, "websocket_client", return_value=None),
@@ -464,6 +582,26 @@ class NativeWorkflowTest(unittest.TestCase):
                         share.assert_not_called()
                         self.assertFalse(win.sharing())
                         self.assertIn("ready", win.notice.text())
+                    with (
+                        patch.object(
+                            client, "screen_requirements", return_value=["cosmic_vnc"]
+                        ),
+                        patch.object(
+                            client, "setup_screen", return_value=None
+                        ) as install,
+                        patch.object(client, "ScreenShare") as share,
+                        patch(
+                            "allmachine.linux.choose", side_effect=[False, True]
+                        ) as choose,
+                    ):
+                        win.vnc_btn.click()
+                        install.assert_not_called()
+                        self.assertIn(win.update_origin(), choose.call_args.args[1])
+                        self.assertIn("COSMIC", choose.call_args.args[1])
+                        win.vnc_btn.click()
+                        wait(lambda: not win.setting_up)
+                        install.assert_called_once_with(win.update_origin())
+                        share.assert_not_called()
                     owner = client.Portal(url)
                     owner.call("setup", {**USER, "token": TOKEN})
                     owner.call(

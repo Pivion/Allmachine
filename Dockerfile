@@ -19,6 +19,15 @@ RUN set -eu; \
 FROM base AS clean
 RUN mkdir /tmp/app-sources && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/app-sources/ && \
     apt-get -o Dir::Etc::sourceparts=/tmp/app-sources -o Acquire::Retries=3 update
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS wayland-helper
+WORKDIR /helper
+RUN apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential cmake pkg-config ca-certificates curl patch python3 libx11-dev libxext-dev libxfixes-dev \
+    libxrandr-dev libxdamage-dev libxtst-dev libxrender-dev libjpeg-turbo8-dev libpam0g-dev zlib1g-dev \
+    libpixman-1-dev libglib2.0-dev libpipewire-0.3-dev uuid-dev libwayland-dev libxkbcommon-dev \
+    libgnutls28-dev nettle-dev libgmp-dev
+COPY deploy/container/wayland/ ./
+RUN sh build.sh
 FROM ${DESKTOP_PROFILE} AS runtime
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt; \
@@ -46,6 +55,7 @@ RUN set -eu; \
     apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only -o Acquire::Retries=3 update && \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only install -y --no-install-recommends $APT_PACKAGES && apt-get clean; \
     fi
+COPY --from=wayland-helper /helper/wayland-helper.zip ./wayland-helper.zip
 COPY allmachine ./allmachine
 COPY deploy/container ./container
 RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \

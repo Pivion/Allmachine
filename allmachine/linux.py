@@ -1094,7 +1094,9 @@ class Window(W.QWidget if W else object):
             if after:
                 after()
             return
-        portable = "ubuntu_wayland_vnc" in missing
+        cosmic = "cosmic_vnc" in missing
+        origin = self.update_origin() if cosmic else None
+        portable = cosmic or "ubuntu_wayland_vnc" in missing
         try:
             command = [] if portable else client.packages(missing)
         except ValueError as exc:
@@ -1105,11 +1107,12 @@ class Window(W.QWidget if W else object):
             components.append(f"TigerVNC {client.VNC_RELEASE} (w0vncserver)")
         if "websockets" in missing:
             components.append("Python WebSockets")
-        details = (
-            "Allmachine will download the official Ubuntu package from SourceForge, verify its checksum and install only the Wayland server for your user."
-            if portable
-            else "Linux may request administrator approval."
-        )
+        if cosmic:
+            details = f"Allmachine will download the COSMIC-compatible TigerVNC build from {origin}, verify its checksum and install it for your user."
+        elif portable:
+            details = "Allmachine will download the official Ubuntu package from SourceForge, verify its checksum and install only the Wayland server for your user."
+        else:
+            details = "Linux may request administrator approval."
         if not choose(
             "Install VNC tools?",
             f"Install {', '.join(components)} for {session} on this computer? {details} Desktop sharing stays off.",
@@ -1131,7 +1134,11 @@ class Window(W.QWidget if W else object):
             if after:
                 after()
 
-        self.background(client.setup_screen, finished, finished)
+        self.background(
+            (lambda: client.setup_screen(origin)) if cosmic else client.setup_screen,
+            finished,
+            finished,
+        )
 
     def toggle_screen(self):
         if self.screen:

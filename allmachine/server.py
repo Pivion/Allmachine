@@ -17,7 +17,7 @@ from starlette.staticfiles import StaticFiles
 from . import agent, registry
 from .accounts import Accounts, transaction
 from .common import label, web_url
-from .download import client_zip, launcher_update
+from .download import client_zip, launcher_update, wayland_helper
 from .remote import Desktops
 from .shares import Shares
 from .sites import Sites
@@ -335,18 +335,23 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             )
         if (
-            action in ("launcher-version", "launcher-update")
+            action in ("launcher-version", "launcher-update", "wayland-helper")
             and request.method == "GET"
             and not demo
             and sites.general["updates"]
             and site.secure
         ):
+            helper, archive = wayland_helper()
+            if action == "wayland-helper":
+                if not helper:
+                    raise HTTPException(404, "COSMIC helper unavailable.")
+                return Response(archive, media_type="application/zip")
             manifest, payload = launcher_update()
-            return (
-                JSONResponse(manifest)
-                if action == "launcher-version"
-                else Response(payload, media_type="application/zip")
-            )
+            if action == "launcher-version":
+                return JSONResponse(
+                    dict(manifest, wayland_helper=helper) if helper else manifest
+                )
+            return Response(payload, media_type="application/zip")
         user = (
             {"name": "demo", "role": "admin"}
             if demo

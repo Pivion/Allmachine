@@ -49,70 +49,6 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             client.Portal("http://work.example.org")
 
-    def test_automount_plan(self):
-        for target in [
-            "1.1.1.1:/mnt/share",
-            "host:/",
-            "host:/../etc",
-            "host:/mnt/../etc",
-            "host:/mnt/drive,bind",
-            "-bad:/export",
-        ]:
-            with self.assertRaises(ValueError):
-                client.mount_command(target)
-        command = client.mount_command(SOURCE)
-        self.assertIn("--automount=yes", command)
-        self.assertIn("--options=vers=4,hard,nosuid,nodev", command)
-        self.assertEqual(command[-1], str(client.mount_target(SOURCE)))
-        self.assertEqual(
-            client.source_plan(dict(source=SOURCE + "[/work]", folder="games")),
-            (SOURCE, "work/games"),
-        )
-        with self.assertRaises(ValueError):
-            client.source_plan(dict(source=SOURCE, folder="../other"))
-        with patch("allmachine.client.local_route", return_value="wg0"):
-            self.assertEqual(client.private_source(SOURCE, None, False, "wg0"), SOURCE)
-            with self.assertRaises(ValueError):
-                client.private_source(SOURCE, None, False, "tun1")
-            with self.assertRaises(ValueError):
-                client.private_source(SOURCE, None, False)
-            self.assertEqual(
-                client.private_source(SOURCE, "https://192.168.10.10:8791", True),
-                SOURCE,
-            )
-            with self.assertRaises(ValueError):
-                client.private_source("1.1.1.1:/public", None, False, "wg0")
-
-    def test_automount_requires_approval_and_rechecks_source(self):
-        with tempfile.TemporaryDirectory() as root:
-            target = Path(root)
-            (target / "Game").mkdir()
-            absent = subprocess.CompletedProcess([], 1)
-            success = subprocess.CompletedProcess([], 0)
-            mounted = dict(source=SOURCE, root=root, mount=root, kind="nas")
-            with (
-                patch("allmachine.client.mount_target", return_value=target),
-                patch(
-                    "allmachine.client.network_root", return_value=mounted
-                ) as root_check,
-                patch(
-                    "allmachine.client.subprocess.run",
-                    side_effect=[absent, absent, success, success],
-                ) as call,
-                patch("pathlib.Path.is_file", return_value=True),
-            ):
-                with self.assertRaises(ValueError):
-                    client.mount_nfs(SOURCE, "")
-                self.assertEqual(call.call_count, 1)
-                result = client.mount_nfs(SOURCE, "Game", authorize=True)
-                self.assertEqual(result["root"], str(target / "Game"))
-                self.assertEqual(
-                    call.call_args_list[2].args[0], client.mount_command(SOURCE)
-                )
-                root_check.return_value = {**mounted, "source": "nas:/unrelated"}
-                with self.assertRaises(ValueError):
-                    client.mount_nfs(SOURCE, "")
-
     def test_monitor_and_commands(self):
         self.assertIn("memory", worker.Resources().read())
         self.assertEqual(
@@ -247,7 +183,19 @@ class NativeWorkflowTest(unittest.TestCase):
                     patch(
                         "allmachine.common.subprocess.run",
                         return_value=subprocess.CompletedProcess(
-                            [], 0, json.dumps({"filesystems": [mount]})
+                            [],
+                            0,
+                            json.dumps(
+                                {
+                                    "filesystems": [
+                                        dict(
+                                            mount,
+                                            fstype="fuse.sshfs",
+                                            source="allmachine-test",
+                                        )
+                                    ]
+                                }
+                            ),
                         ),
                     ),
                 ):
@@ -263,7 +211,9 @@ class NativeWorkflowTest(unittest.TestCase):
                     win.login.click()
                     wait(lambda: win.portal)
                     self.assertTrue(win.locations.currentData()["remote"])
-                    self.assertEqual(win.locations.currentData()["source"], SOURCE)
+                    self.assertNotIn("source", win.locations.currentData())
+                    self.assertTrue(win.locations.currentData()["share"])
+                    self.assertTrue(win.connect_button.isEnabled())
                     self.assertNotIn(USER["password"], win.path.read_text())
                     self.assertEqual(win.password.text(), "")
                     win.go("Worker")
@@ -272,13 +222,25 @@ class NativeWorkflowTest(unittest.TestCase):
                     win.register_btn.click()
                     wait(lambda: win.machine)
                     self.assertEqual(win.key_path.stat().st_mode & 0o777, 0o600)
-                    win.connections["Shared"] = dict(
-                        kind="nas",
-                        name="Shared",
-                        source=SOURCE,
-                        root=str(root / "Work"),
-                        mount=str(root / "Work"),
+                    from unittest.mock import MagicMock
+
+                    folder = str(root / "Work")
+                    source = "allmachine-test"
+                    tunnel = MagicMock()
+                    tunnel.start.return_value = dict(
+                        kind="share", source=source, root=folder, mount=folder
                     )
+                    with (
+                        patch("allmachine.client.Share", return_value=tunnel),
+                        patch("allmachine.client.requirements", return_value=[]),
+                    ):
+                        win.connect_button.click()
+                        wait(lambda: win.connections)
+                        self.assertEqual(len(win.cfg["shares"]), 1)
+                        win.drop_share("Shared")
+                        win.auto_mount()
+                        wait(lambda: win.connections)
+                        self.assertEqual(tunnel.start.call_count, 2)
                     win.refresh_places()
                     wait(lambda: win.files.count())
                     win.worker_source.setCurrentIndex(1)

@@ -1,0 +1,291 @@
+"""Unprivileged SFTP subsystem. Only the already-open storage directory is passed in."""
+
+import errno
+import os
+import resource
+import stat
+import struct
+import sys
+from contextlib import contextmanager
+from functools import wraps
+
+from paramiko import SFTPAttributes, SFTPHandle, SFTPServer, SFTPServerInterface
+from paramiko.message import Message
+from paramiko.sftp import (
+    CMD_EXTENDED,
+    CMD_INIT,
+    CMD_OPEN,
+    CMD_OPENDIR,
+    CMD_VERSION,
+    SFTP_FAILURE,
+    SFTP_OK,
+    SFTP_OP_UNSUPPORTED,
+)
+
+DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+LIMIT = 256 * 1024
+
+
+def operation(fn):
+    @wraps(fn)
+    def request(*args):
+        try:
+            result = fn(*args)
+            return SFTP_OK if result is None else result
+        except OSError as exc:
+            return SFTPServer.convert_errno(exc.errno)
+
+    return request
+
+
+def permitted(info):
+    return stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+
+
+def attributes(info, name=None):
+    if not permitted(info):
+        raise PermissionError(errno.EACCES, "Unsupported file")
+    return SFTPAttributes.from_stat(info, name)
+
+
+def update(fd, attr):
+    if attr.st_uid is not None or attr.st_gid is not None:
+        return SFTP_OP_UNSUPPORTED
+    if attr.st_size is not None:
+        os.ftruncate(fd, attr.st_size)
+    if attr.st_mode is not None:
+        os.fchmod(fd, attr.st_mode & 0o777)
+    if attr.st_atime is not None:
+        os.utime(fd, (attr.st_atime, attr.st_mtime))
+
+
+class File(SFTPHandle):
+    def __init__(self, fd):
+        super().__init__()
+        self.fd = fd
+
+    def close(self):
+        os.close(self.fd)
+
+    @operation
+    def read(self, offset, length):
+        return os.pread(self.fd, min(length, LIMIT), offset)
+
+    @operation
+    def write(self, offset, data):
+        while data:
+            written = os.pwrite(self.fd, data, offset)
+            if not written:
+                return SFTP_FAILURE
+            offset += written
+            data = data[written:]
+
+    @operation
+    def stat(self):
+        return attributes(os.fstat(self.fd))
+
+    @operation
+    def chattr(self, attr):
+        return update(self.fd, attr)
+
+
+class Folder(SFTPServerInterface):
+    def __init__(self, server, root):
+        super().__init__(server)
+        self.root = root
+
+    @contextmanager
+    def parent(self, path):
+        parts = [s for s in path.split("/") if s and s != "."]
+        if ".." in parts or len(parts) > 256 or len(path) > 4096 or "\0" in path:
+            raise PermissionError(errno.EACCES, "Invalid path")
+        fd = os.dup(self.root)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            yield fd, parts[-1] if parts else "."
+        finally:
+            os.close(fd)
+
+    @operation
+    def list_folder(self, path):
+        with self.parent(path) as (parent, name):
+            fd = os.open(name, DIRECTORY, dir_fd=parent)
+        try:
+            result = []
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        entry.name.encode("utf-8")
+                    except (FileNotFoundError, UnicodeError):
+                        continue
+                    if permitted(info):
+                        result.append(attributes(info, entry.name))
+            return result
+        finally:
+            os.close(fd)
+
+    @operation
+    def stat(self, path):
+        with self.parent(path) as (parent, name):
+            return attributes(os.stat(name, dir_fd=parent, follow_symlinks=False))
+
+    lstat = stat
+
+    @staticmethod
+    def created(parent, fd, mode):
+        # Keep new project files editable by the desktop's shared project group.
+        gid = os.fstat(parent).st_gid
+        if gid in os.getgroups() and os.fstat(fd).st_gid != gid:
+            os.fchown(fd, -1, gid)
+        os.fchmod(fd, mode & 0o777)
+
+    @operation
+    def open(self, path, flags, attr):
+        with self.parent(path) as (parent, name):
+            flags |= os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+            mode = (attr.st_mode if attr.st_mode is not None else 0o664) & 0o777
+            new = False
+            if flags & os.O_CREAT:
+                try:
+                    fd = os.open(name, flags | os.O_EXCL, 0o600, dir_fd=parent)
+                    new = True
+                except FileExistsError:
+                    if flags & os.O_EXCL:
+                        raise
+            if not new:
+                if not stat.S_ISREG(
+                    os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+                ):
+                    raise PermissionError(errno.EACCES, "Unsupported file")
+                fd = os.open(name, flags & ~os.O_CREAT, dir_fd=parent)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise PermissionError(errno.EACCES, "Unsupported file")
+                if new:
+                    self.created(
+                        parent, fd, mode | (0o020 if mode & 0o240 == 0o240 else 0)
+                    )
+                return File(fd)
+            except BaseException:
+                os.close(fd)
+                raise
+
+    @operation
+    def chattr(self, path, attr):
+        with self.parent(path) as (parent, name):
+            if name == ".":
+                raise PermissionError(errno.EACCES, "Cannot change storage root")
+            flags = os.O_WRONLY if attr.st_size is not None else os.O_RDONLY
+            fd = os.open(
+                name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=parent
+            )
+            try:
+                attributes(os.fstat(fd))
+                return update(fd, attr)
+            finally:
+                os.close(fd)
+
+    @operation
+    def remove(self, path):
+        with self.parent(path) as (parent, name):
+            os.unlink(name, dir_fd=parent)
+
+    @operation
+    def rmdir(self, path):
+        with self.parent(path) as (parent, name):
+            os.rmdir(name, dir_fd=parent)
+
+    @operation
+    def mkdir(self, path, attr):
+        with self.parent(path) as (parent, name):
+            os.mkdir(name, 0o700, dir_fd=parent)
+            fd = os.open(name, DIRECTORY, dir_fd=parent)
+            try:
+                mode = attr.st_mode if attr.st_mode is not None else 0o775
+                self.created(parent, fd, mode | (0o020 if mode & 0o250 == 0o250 else 0))
+            finally:
+                os.close(fd)
+
+    @operation
+    def rename(self, old, new, replace=False):
+        with self.parent(old) as (src, a), self.parent(new) as (dst, b):
+            if not replace:
+                try:
+                    os.stat(b, dir_fd=dst, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    return SFTP_FAILURE
+            os.rename(a, b, src_dir_fd=src, dst_dir_fd=dst)
+
+    def posix_rename(self, old, new):
+        return self.rename(old, new, True)
+
+
+class Stdio:
+    """Paramiko channel surface for a single authenticated binary pipe."""
+
+    def get_transport(self):
+        return self
+
+    def get_log_channel(self):
+        return "allmachine"
+
+    def get_hexdump(self):
+        return False
+
+    def get_name(self):
+        return "share"
+
+    def recv(self, n):
+        return os.read(0, min(n, 65536))
+
+    def send(self, data):
+        return os.write(1, data)
+
+
+class Subsystem(SFTPServer):
+    def _read_packet(self):
+        (length,) = struct.unpack(">I", self._read_all(4))
+        if not 1 <= length <= LIMIT:
+            raise EOFError
+        packet = self._read_all(length)
+        return packet[0], packet[1:]
+
+    def _send_server_version(self):
+        kind, data = self._read_packet()
+        if kind != CMD_INIT or data[:4] != struct.pack(">I", 3):
+            raise EOFError
+        message = Message()
+        message.add_int(3)
+        message.add_string("posix-rename@openssh.com")
+        message.add_string("1")
+        self._send_packet(CMD_VERSION, message)
+
+    def _process(self, kind, number, msg):
+        if (
+            kind in (CMD_OPEN, CMD_OPENDIR)
+            and len(self.file_table) + len(self.folder_table) >= 256
+        ):
+            return self._send_status(number, SFTP_FAILURE)
+        if kind == CMD_EXTENDED:
+            if msg.get_text() != "posix-rename@openssh.com":
+                return self._send_status(number, SFTP_OP_UNSUPPORTED)
+            msg.rewind()
+            msg.get_int()
+        return super()._process(kind, number, msg)
+
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+    channel = Stdio()
+    server = Subsystem(channel, "sftp", None, Folder, int(sys.argv[1]))
+    os.write(1, b"ready\n")
+    try:
+        server.start_subsystem("sftp", channel, channel)
+    except (BrokenPipeError, EOFError):
+        pass

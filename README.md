@@ -19,21 +19,21 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
 3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. Hermes installs in the background on first startup.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
-5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Version 0.2.1 installations can use the built-in updater.
+5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Existing installations can use the built-in updater.
 
 ## Linux desktop client
 
 | Section | What you can do |
 | --- | --- |
 | Connection | Choose a server, sign in and choose browser access, project access or worker setup. |
-| Projects | Browse multiple folders, connect approved NFS shares or select an existing SMB or NFS mount. Open files in your local file manager or editor. |
+| Projects | Select a location and click **Connect folder**. Open the mounted projects in your file manager or editor. |
 | Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
-| Worker | Register this machine, start monitoring, or allow specific tasks for a selected NAS folder. |
-| Preferences | Choose the editor, LAN or public route, trusted VPN interface, tray behavior and updates. |
+| Worker | Register this machine, start monitoring, or allow specific tasks for a connected project folder. |
+| Preferences | Choose the editor, LAN or public route, tray behavior and updates. Check or install connection tools. |
 
-The full client uses PySide6. The installer uses a system installation when available and otherwise sets up a private Python virtual environment. For an upgraded Tk-only launcher, run the new ZIP installer once to get the Qt interface.
+The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
-For direct access from another network, connect a VPN with a private route to your NAS. Keep NFS private. If the share is unreachable, use the browser desktop for the server’s copy of the workspace. See [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines).
+Allmachine serves both NAS and server-local folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
 
 ## Access and persistence
 
@@ -43,9 +43,9 @@ For direct access from another network, connect a VPN with a private route to yo
 | --- | --- |
 | Viewer | Project names, machine state, job status, own password and client download |
 | Operator | Viewer access, shared desktop, tasks and job output |
-| Admin | Operator access, storage selection and user management |
+| Admin | Operator access, folder mounts, storage selection and user management |
 
-An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. Admins can adjust session duration, desktop, task and download permissions in **Settings → General**.
+An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. Admins can adjust session duration, desktop, task, folder and download permissions in **Settings → General**.
 
 Closing a browser tab keeps the desktop running. A container restart ends running desktop programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 

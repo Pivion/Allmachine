@@ -2,17 +2,16 @@
 
 import hashlib
 import http.cookiejar
+import importlib
 import json
 import os
-import re
 import shutil
-import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import webbrowser
-from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from queue import SimpleQueue
 from urllib.error import HTTPError
@@ -156,7 +155,7 @@ def settings(path, site):
     state.setdefault("route", "auto")
     state.setdefault("check_updates", True)
     state.setdefault("worker_metrics", True)
-    state.setdefault("approved", [])
+    state.setdefault("shares", [])
     return state
 
 
@@ -191,6 +190,7 @@ class Portal:
 
     def __init__(self, url, certificate=None):
         self.url = address(url)
+        self.certificate = certificate
         self.cookies = http.cookiejar.CookieJar()
         handlers = [DirectOnly(), HTTPCookieProcessor(self.cookies)]
         if certificate:
@@ -272,169 +272,6 @@ def route(profile, origin, mode, nearby):
     return origin
 
 
-def network_root(folder):
-    folder = Path(folder)
-    if not folder.is_absolute() or folder.is_symlink() or not folder.is_dir():
-        raise ValueError("Select an existing folder.")
-    with os.scandir(folder) as entries:
-        next(entries, None)
-    fs = json.loads(
-        subprocess.check_output(
-            ["findmnt", "-J", "-T", str(folder), "-o", "SOURCE,TARGET,FSTYPE"],
-            timeout=6,
-        )
-    )["filesystems"][0]
-    if fs["fstype"] not in ("nfs", "nfs4", "smb3", "cifs"):
-        raise ValueError("No NAS filesystem is mounted here.")
-    return dict(kind="nas", root=str(folder), source=fs["source"], mount=fs["target"])
-
-
-def split_source(value):
-    """Reject options, shell punctuation and paths outside a dedicated export."""
-    if not isinstance(value, str):
-        raise ValueError("Select a published NFS share.")
-    host, separator, folder = value.partition(":/")
-    if not separator or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}", host):
-        raise ValueError(
-            "Use a NAS hostname or private IPv4 address and an absolute NFS export."
-        )
-    if (
-        not folder
-        or len(folder) > 2048
-        or any(
-            not label(part) or any(c in part for c in (":", ",", "[", "]"))
-            for part in folder.split("/")
-        )
-    ):
-        raise ValueError("Choose a specific NFS export with a valid path.")
-    return host, "/" + folder
-
-
-def source_plan(item):
-    source = item.get("source", "")
-    sub = item.get("folder", "")
-    # Linux bind mounts may include a filesystem-relative suffix.
-    if "[" in source and source.endswith("]"):
-        source, extra = source[:-1].split("[", 1)
-        sub = "/".join(filter(None, [extra.lstrip("/"), sub]))
-    split_source(source)
-    if sub and not all(label(s) for s in sub.split("/")):
-        raise ValueError("Invalid project subfolder.")
-    return source, sub
-
-
-def local_route(address):
-    ip = shutil.which("ip")
-    if not ip:
-        raise ValueError("Install iproute2 to verify the private connection.")
-    rows = json.loads(
-        subprocess.check_output(
-            [ip, "-j", "route", "get", address], timeout=4, stderr=subprocess.DEVNULL
-        )
-    )
-    if not rows or not rows[0].get("dev"):
-        raise ValueError("No route to the NAS. Connect to your VPN.")
-    return rows[0]["dev"]
-
-
-def private_source(source, lan, verified, interface=""):
-    host, path = split_source(source)
-    ips = {
-        item[4][0]
-        for item in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
-    }
-    if not ips or not all(
-        private_ipv4(ip) or IPv4Address(ip) in IPv4Network("100.64.0.0/10")
-        for ip in ips
-    ):
-        raise ValueError(
-            "Automatic NFS requires a private NAS address reachable over LAN or VPN."
-        )
-    ip = sorted(ips)[0]
-    device = local_route(ip)
-    trusted_vpn = bool(interface and device == interface)
-    if not trusted_vpn and not (
-        verified and lan and local_route(urlsplit(lan).hostname) == device
-    ):
-        raise ValueError(
-            "Private route not verified. Connect to your home network or select your VPN interface in Preferences."
-        )
-    return ip + ":" + path
-
-
-def mount_target(source):
-    digest = hashlib.sha256(source.encode()).hexdigest()[:20]
-    return Path("/run") / f"allmachine-{os.getuid()}-{digest}"
-
-
-def mount_command(source):
-    host, _ = split_source(source)
-    if not private_ipv4(host) and IPv4Address(host) not in IPv4Network("100.64.0.0/10"):
-        raise ValueError("Public NFS addresses are not supported.")
-    return [
-        "/usr/bin/pkexec",
-        "/usr/bin/systemd-mount",
-        "--collect",
-        "--automount=yes",
-        "--canonicalize=no",
-        "--timeout-idle-sec=300s",
-        "--type=nfs",
-        "--options=vers=4,hard,nosuid,nodev",
-        "--",
-        source,
-        str(mount_target(source)),
-    ]
-
-
-def mount_nfs(source, subfolder, authorize=False):
-    """Create a transient systemd automount for one locally approved source."""
-    if subfolder and not all(label(p) for p in subfolder.split("/")):
-        raise ValueError("Invalid project folder.")
-    command = mount_command(source)
-    target = mount_target(source)
-    if target.is_symlink():
-        raise ValueError("Unexpected mount target.")
-    mounted = subprocess.run(
-        ["findmnt", "-rn", "--mountpoint", str(target), "-o", "FSTYPE"],
-        capture_output=True,
-        timeout=5,
-        text=True,
-    )
-    if mounted.returncode != 0:
-        if not authorize:
-            raise ValueError(
-                "Connect this share to enable automatic mounting for this boot."
-            )
-        if not any(
-            Path(d, "mount.nfs").is_file() for d in ("/usr/sbin", "/sbin", "/usr/bin")
-        ):
-            raise ValueError("Install the NFS client (nfs-utils or nfs-common) first.")
-        if not all(Path(p).is_file() for p in command[:2]):
-            raise ValueError(
-                "Install systemd-mount and polkit or choose an existing mount."
-            )
-        result = subprocess.run(command, capture_output=True, timeout=120, text=True)
-        if result.returncode:
-            raise ValueError(
-                "Mount was not approved or failed. " + result.stderr.strip()[:250]
-            )
-    item = network_root(target)
-    if item["source"] != source or item["mount"] != str(target):
-        raise ValueError("Unexpected mount source. Check the NAS export and VPN route.")
-    folder = target
-    for part in subfolder.split("/") if subfolder else []:
-        folder = folder / part
-        if folder.is_symlink() or not folder.is_dir():
-            raise ValueError("The configured project subfolder is unavailable.")
-    item["root"] = str(folder)
-    return item
-
-
-def export_setting(item):
-    source, folder = source_plan(item)
-    return {"name": item["name"], "source": source, "folder": folder}
-
-
 def approve_task(project, name, executable, args):
     import shlex
 
@@ -453,3 +290,328 @@ def start_worker(cfg, stop, notify):
         serve(cfg, stop=stop, notify=notify)
     except Exception as exc:
         notify(str(exc))
+
+
+# Folder transport is intentionally independent of the NAS protocol and address.
+def tools_dir():
+    return Path.home() / ".local/share/allmachine/transport"
+
+
+def websocket_client():
+    import importlib.metadata
+
+    folder = (
+        tools_dir()
+        / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    )
+    if folder.is_dir() and str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+    try:
+        version = int(importlib.metadata.version("websockets").split(".")[0])
+        if version not in (15, 16):
+            return None
+        from websockets.sync.client import connect
+
+        return connect
+    except (ImportError, ValueError):
+        return None
+
+
+def requirements():
+    missing = []
+    for tool in ("sshfs", "fusermount3", "findmnt", "xdg-open"):
+        if not shutil.which(tool):
+            missing.append(tool)
+    if websocket_client() is None:
+        missing.append("websockets")
+    return missing
+
+
+def packages(missing, exists=os.path.isfile):
+    # No server-provided package names, options or commands.
+    for manager, options, sshfs, fuse, python in [
+        ("apt-get", ["install", "-y"], "sshfs", "fuse3", "python3-venv"),
+        ("dnf", ["install", "-y"], "fuse-sshfs", "fuse3", "python3-pip"),
+        ("pacman", ["-S", "--needed", "--noconfirm"], "sshfs", "fuse3", "python-pip"),
+        ("zypper", ["--non-interactive", "install"], "sshfs", "fuse3", "python3-pip"),
+        ("apk", ["add"], "sshfs", "fuse3", "py3-pip"),
+    ]:
+        program = "/usr/bin/" + manager if manager != "apk" else "/sbin/apk"
+        if exists(program):
+            mapping = {
+                "sshfs": sshfs,
+                "fusermount3": fuse,
+                "findmnt": "util-linux",
+                "xdg-open": "xdg-utils",
+                "venv": python,
+            }
+            names = [name for key, name in mapping.items() if key in missing]
+            return [program, *options, *names] if names else []
+    if any(tool != "websockets" for tool in missing):
+        raise ValueError(
+            "Install missing system packages with this distribution’s software manager: "
+            + ", ".join(missing)
+        )
+    return []
+
+
+def setup_tools(missing, terminal=False):
+    def install(command):
+        if not command:
+            return
+        if os.getuid() != 0:
+            auth = (
+                "/usr/bin/sudo"
+                if terminal and os.path.isfile("/usr/bin/sudo")
+                else "/usr/bin/pkexec"
+            )
+            if not os.path.isfile(auth):
+                raise ValueError(
+                    "Install these packages locally as administrator: "
+                    + " ".join(command)
+                )
+            command = [auth, *command]
+        if subprocess.run(command, cwd="/", timeout=600).returncode:
+            raise ValueError(
+                "Package setup was cancelled or failed. Check your Linux software manager."
+            )
+
+    install(packages(missing))
+    if "websockets" in missing:
+        try:
+            import venv
+
+            venv.create(tools_dir(), with_pip=True)
+        except (ImportError, OSError, subprocess.CalledProcessError):
+            install(packages(["venv"]))
+            import venv
+
+            venv.create(tools_dir(), with_pip=True)
+        subprocess.run(
+            [
+                str(tools_dir() / "bin/python"),
+                "-m",
+                "pip",
+                "install",
+                "--disable-pip-version-check",
+                "websockets==15.0.1",
+            ],
+            check=True,
+            timeout=240,
+        )
+        importlib.invalidate_caches()
+    remaining = requirements()
+    if remaining:
+        raise ValueError("Still missing " + ", ".join(remaining))
+
+
+def share_socket(portal, profile, identity, mode):
+    """Use a fresh one-use grant per attempt. Never send the dashboard cookie over WSS."""
+    connect = websocket_client()
+    if not connect:
+        raise ValueError("Run connection setup to install WebSockets.")
+    nearby = mode != "remote" and reachable(profile)
+    first = route(profile, portal.url, mode, nearby)
+    targets = [first]
+    if first != portal.url and mode == "auto":
+        targets.append(portal.url)
+    for origin in targets:
+        try:
+            target = urlsplit(address(origin))
+            pem = portal.certificate if origin == portal.url else profile["certificate"]
+            context = trusted_context(pem) if pem else ssl.create_default_context()
+            ticket = portal.call("share-ticket", dict(origin=origin, share=identity))[
+                "ticket"
+            ]
+            ws = connect(
+                "wss://" + target.netloc + "/api/share",
+                origin=origin,
+                proxy=None,
+                ssl=context,
+                compression=None,
+                open_timeout=8,
+                close_timeout=2,
+                ping_interval=15,
+                ping_timeout=15,
+                max_size=65536,
+                user_agent_header="Allmachine-Launcher/" + VERSION + " (Linux)",
+            )
+            try:
+                if (
+                    not isinstance(ws.socket, ssl.SSLSocket)
+                    or ws.socket.server_hostname != target.hostname
+                    or ws.request.headers["Host"] != target.netloc
+                    or ws.request.path != "/api/share"
+                ):
+                    raise ValueError("Unexpected folder tunnel destination.")
+                ws.send(ticket)
+                if ws.recv(timeout=12) != "ready":
+                    raise ValueError("Server could not open this folder.")
+                return ws, origin
+            except BaseException:
+                ws.close()
+                raise
+        except PermissionError:
+            raise
+        except Exception as exc:
+            if origin == targets[-1]:
+                raise ValueError(
+                    "Cannot connect to the folder. Check server storage, permissions and WebSocket support."
+                ) from exc
+
+
+def mount_info(path):
+    # Reading mountinfo doesn't trigger a lookup on a dead FUSE connection.
+    with open("/proc/self/mountinfo") as mounts:
+        for line in mounts:
+            fields, _, fs = line.partition(" - ")
+            if fields.split()[4].replace(r"\040", " ") == str(path):
+                return tuple(fs.split()[:2])
+    return None
+
+
+class Share:
+    """One foreground SSHFS process and one authenticated socket per connected folder."""
+
+    def __init__(self, server, identity, user):
+        digest = hashlib.sha256(
+            json.dumps([server, user, identity]).encode()
+        ).hexdigest()[:20]
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        if (
+            not runtime.is_absolute()
+            or not runtime.is_dir()
+            or runtime.is_symlink()
+            or runtime.stat().st_uid != os.getuid()
+            or runtime.stat().st_mode & 0o077
+        ):
+            raise ValueError("A private Linux desktop runtime directory is required.")
+        self.target = runtime / ("allmachine-" + digest)
+        self.source = "allmachine-" + digest
+        self.identity = identity
+        self.closed = threading.Event()
+        self.stopped = threading.Event()
+        self.cleanup_lock = threading.Lock()
+        self.error = ""
+        self.proc = self.ws = None
+        self.origin = None
+
+    def place(self):
+        return dict(
+            kind="share",
+            root=str(self.target),
+            mount=str(self.target),
+            source=self.source,
+        )
+
+    def alive(self):
+        return (
+            not self.closed.is_set()
+            and self.proc
+            and self.proc.poll() is None
+            and mount_info(self.target) == ("fuse.sshfs", self.source)
+        )
+
+    def start(self, portal, profile, mode):
+        if not os.access("/dev/fuse", os.R_OK | os.W_OK):
+            raise ValueError(
+                "Linux FUSE is unavailable. Enable /dev/fuse for this desktop session."
+            )
+        if mount_info(self.target) or self.target.is_symlink():
+            raise ValueError(
+                "This mount point is still in use. Close any open project files and retry."
+            )
+        self.target.mkdir(mode=0o700, exist_ok=True)
+        if self.target.stat().st_uid != os.getuid() or any(self.target.iterdir()):
+            raise ValueError("The folder mount point must be private and empty.")
+        try:
+            self.ws, self.origin = share_socket(portal, profile, self.identity, mode)
+            if self.closed.is_set():
+                raise ValueError("Connection cancelled.")
+            options = (
+                "passive,auto_unmount,dir_cache=no,sshfs_sync,nosuid,nodev,"
+                f"uid={os.getuid()},gid={os.getgid()},fsname={self.source}"
+            )
+            self.proc = subprocess.Popen(
+                ["sshfs", "-f", "-o", options, ":/", str(self.target)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+            )
+            threading.Thread(target=self.upload, daemon=True).start()
+            threading.Thread(target=self.download, daemon=True).start()
+            for _ in range(150):
+                if self.alive():
+                    return self.place()
+                if self.closed.wait(0.08) or self.proc.poll() is not None:
+                    break
+            self.stop()
+            self.cleanup()
+            raise ValueError("Linux could not mount the shared folder. " + self.error)
+        except BaseException:
+            self.stop()
+            self.cleanup()
+            raise
+
+    def upload(self):
+        try:
+            while not self.closed.is_set() and (data := self.proc.stdout.read(65536)):
+                self.ws.send(data)
+        except Exception:
+            pass
+        finally:
+            self.stop()
+            self.ws.close()
+
+    def download(self):
+        try:
+            for data in self.ws:
+                if self.closed.is_set() or not isinstance(data, bytes):
+                    break
+                while data:
+                    written = self.proc.stdin.write(data)
+                    if not written:
+                        return
+                    data = data[written:]
+        except Exception:
+            pass
+        finally:
+            self.stop()
+            self.cleanup()
+
+    def stop(self):
+        self.closed.set()
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def cleanup(self):
+        with self.cleanup_lock:
+            if not self.stopped.is_set():
+                try:
+                    self._release()
+                finally:
+                    self.stopped.set()
+
+    def _release(self):
+        if self.ws:
+            self.ws.close()
+        if self.proc:
+            try:
+                self.proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.error = self.proc.stderr.read(240).decode(errors="replace").strip()
+            for pipe in (self.proc.stderr, self.proc.stdin, self.proc.stdout):
+                pipe.close()
+            if mount_info(self.target) == ("fuse.sshfs", self.source):
+                subprocess.run(
+                    ["fusermount3", "-u", "-z", str(self.target)],
+                    timeout=6,
+                    capture_output=True,
+                )
+        try:
+            self.target.rmdir()
+        except OSError:
+            pass

@@ -16,6 +16,7 @@ from . import registry
 from .accounts import Accounts, transaction
 from .common import label, web_url
 from .download import client_zip, launcher_update
+from .shares import Shares
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
@@ -231,6 +232,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         config.get("lan_port", 8791) if cert else None,
     )
     storage = Storage(db_path, config)
+    shares = Shares(sites, storage, accounts)
     queue = Queue(db_path, machines, storage, sites)
     stream = (
         Desktop(accounts, sites, config["desktop_key"])
@@ -302,10 +304,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                                 "count",
                             )
                         }
-                        if record["filesystem"] in ("nfs", "nfs4"):
-                            item.update(
-                                source=record["source"], folder=record["folder"]
-                            )
+                        if shares.permitted(user):
+                            item["share"] = shares.identity(record)
                         locations.append(item)
                 return JSONResponse(
                     dict(
@@ -468,6 +468,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 site.cookie, secure=site.secure, httponly=True, samesite="strict"
             )
             return response
+        if action == "share-ticket" and not demo:
+            return JSONResponse(shares.ticket(site, user, sid, body))
         if action == "jobs":
             if not sites.permits("task_access", user):
                 raise HTTPException(403, "Task access required.")
@@ -518,6 +520,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         return FileResponse(ASSETS / name)
 
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]
+    if not demo:
+        routes.append(WebSocketRoute("/api/share", shares.tunnel))
     if stream:
         routes.extend(
             [

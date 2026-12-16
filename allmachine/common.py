@@ -87,7 +87,12 @@ def projects(config, *, demo=False):
         )
         fs = json.loads(result.stdout)["filesystems"][0]
         if (
-            fs["fstype"] not in ("nfs", "nfs4", "cifs", "smb3")
+            fs["fstype"]
+            not in (
+                ("fuse.sshfs",)
+                if config.get("kind") == "share"
+                else ("nfs", "nfs4", "cifs", "smb3")
+            )
             or fs["target"] != config.get("mount", str(root))
             or fs["source"] != config["source"]
         ):

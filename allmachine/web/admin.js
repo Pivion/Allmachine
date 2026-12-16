@@ -56,7 +56,7 @@ function handleForm(selector,action){
     try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
   };
 }
-for(const key of ["desktop_access","task_access","client_access"]){
+for(const key of ["desktop_access","task_access","client_access","share_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
     if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));

@@ -68,6 +68,7 @@ DEFAULTS = dict(
     desktop_access="operator",
     task_access="operator",
     client_access="viewer",
+    share_access="admin",
     client_address="current",
     history_limit=25,
     offline_seconds=20,
@@ -87,7 +88,7 @@ def validate_general(data):
             raise HTTPException(
                 400, f"Choose {key.replace('_', ' ')} from {low} to {high}."
             )
-    for key in ("desktop_access", "task_access", "client_access"):
+    for key in ("desktop_access", "task_access", "client_access", "share_access"):
         roles = ("operator", "admin", "off")
         if data[key] not in roles and not (
             key == "client_access" and data[key] == "viewer"

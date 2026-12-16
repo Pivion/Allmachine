@@ -148,8 +148,8 @@ class Window(W.QWidget if W else object):
         self.list_id = 0
         self.paths = {}
         self.connections = {}
-        self.mounting = set()
-        self.mount_lock = threading.Lock()
+        self.tunnels = {}
+        self.setting_up = False
         self.registering = False
         self.pending = SimpleQueue()
         self.sampler = Resources()
@@ -333,7 +333,7 @@ class Window(W.QWidget if W else object):
         p.addStretch()
         p.addWidget(
             text(
-                "When away from home, use the public dashboard. Direct NAS access also requires a private route to your NAS, such as a VPN.",
+                "Sign in with the public HTTPS address for automatic access at home and away. Shared folders connect through Allmachine.",
                 "subtle",
             )
         )
@@ -407,10 +407,20 @@ class Window(W.QWidget if W else object):
 
         self.background(connect, connected, fail)
 
-    def sign_out(self):
+    def sign_out(self, expired=False):
         if self.running():
             self.report("Stop the worker before signing out.", True)
             return
+        if (
+            self.tunnels
+            and not expired
+            and not choose(
+                "Sign out",
+                "Close any open project files first. Sign out and disconnect shared folders?",
+            )
+        ):
+            return
+        self.close_shares()
         self.generation += 1
         portal = self.portal
         self.portal = None
@@ -431,9 +441,7 @@ class Window(W.QWidget if W else object):
         self.refresh_places()
         self.worker_controls()
         self.go("Connection")
-        self.report(
-            "Signed out. Browser sessions and existing filesystem mounts remain separate."
-        )
+        self.report("Signed out. Allmachine folder connections closed.")
 
     def refresh_route(self):
         mode = self.cfg["route"]
@@ -441,7 +449,7 @@ class Window(W.QWidget if W else object):
         self.route_label.setText(
             "  "
             + (
-                "Direct LAN / VPN"
+                "Direct LAN"
                 if direct
                 else "LAN unavailable"
                 if mode == "direct"
@@ -493,7 +501,7 @@ class Window(W.QWidget if W else object):
     def projects_page(self, p):
         p.addWidget(
             text(
-                "Choose a shared location, an existing mount or a folder on this PC.",
+                "Connect a server folder once. Allmachine reconnects it when you sign in.",
                 "subtle",
             )
         )
@@ -501,15 +509,15 @@ class Window(W.QWidget if W else object):
         self.locations.currentIndexChanged.connect(self.scan)
         p.addLayout(row((self.locations, 1), button("Refresh", self.refresh_all)))
         self.source_text = text("", "subtle")
-        self.connect_button = button("Connect NFS", self.connect_nfs, True)
+        self.connect_button = button(
+            "Connect folder", lambda: self.connect_share(), True
+        )
         self.remove = button("Forget", self.forget)
-        self.local_btn = button("Add local folder", lambda: self.add_folder(False))
-        self.mounted_btn = button("Use existing mount", lambda: self.add_folder(True))
+        self.local_btn = button("Add local folder", self.add_folder)
         p.addWidget(self.source_text)
         p.addLayout(
             row(
                 self.local_btn,
-                self.mounted_btn,
                 self.connect_button,
                 self.remove,
                 None,
@@ -555,7 +563,7 @@ class Window(W.QWidget if W else object):
         self.scan()
         self.worker_roots()
 
-    def add_folder(self, network):
+    def add_folder(self):
         folder = W.QFileDialog.getExistingDirectory(
             self, "Select the folder containing your projects"
         )
@@ -563,13 +571,13 @@ class Window(W.QWidget if W else object):
             return
 
         def inspect():
-            if network:
-                return client.network_root(folder)
             fs = subprocess.check_output(
                 ["findmnt", "-nr", "-T", folder, "-o", "FSTYPE"], timeout=6, text=True
             ).strip()
-            if fs in ("nfs", "nfs4", "smb3", "cifs"):
-                raise ValueError("Select Use existing mount for a network folder.")
+            if fs in ("nfs", "nfs4", "smb3", "cifs", "fuse.sshfs"):
+                raise ValueError(
+                    "Choose a local folder, or connect a share listed by your server."
+                )
             return dict(root=folder, kind="local")
 
         def add(item):
@@ -597,20 +605,22 @@ class Window(W.QWidget if W else object):
         self.open_file_btn.setEnabled(False)
         self.open_editor_btn.setEnabled(False)
         browser = bool(self.portal and self.cfg["mode"] == "browser")
-        self.connect_button.setVisible(
-            bool(item and item.get("remote") and item.get("source"))
+        approved = self.approval(item)
+        self.connect_button.setVisible(bool(approved and not self.effective(item)))
+        self.connect_button.setEnabled(
+            bool(
+                approved
+                and item.get("available")
+                and item["name"] not in self.tunnels
+                and not self.setting_up
+            )
         )
-        try:
-            approved = self.approval(item) if item else None
-        except ValueError:
-            approved = None
         self.remove.setEnabled(
-            bool(item and (not item.get("remote") or approved in self.cfg["approved"]))
+            bool(item and (not item.get("remote") or approved in self.cfg["shares"]))
             and not self.running()
         )
         self.locations.setEnabled(not browser)
         self.local_btn.setEnabled(not browser)
-        self.mounted_btn.setEnabled(not browser)
         if not item:
             self.source_text.setText(
                 "Browser-only mode. Open the dashboard or desktop from the sidebar."
@@ -620,20 +630,15 @@ class Window(W.QWidget if W else object):
             return
         place = self.effective(item)
         if not place:
-            if item.get("source"):
-                self.source_text.setText(
-                    item["source"]
-                    + (" / " + item["folder"] if item.get("folder") else "")
-                    + " · Connect this export or select its existing mount."
-                )
-            elif item["kind"].startswith("nas"):
-                self.source_text.setText(
-                    "This NAS uses SMB. Mount it with Linux and choose Use existing mount."
-                )
+            if not item.get("available"):
+                msg = "Storage is offline. Check the folder in dashboard settings."
+            elif not approved:
+                msg = "Folder access is unavailable. Check Settings → General on the server."
+            elif item["name"] in self.tunnels:
+                msg = "Connecting through Allmachine…"
             else:
-                self.source_text.setText(
-                    "This folder lives on the server. Open Agent desktop to use it."
-                )
+                msg = "Connect to work on the server’s files with your local apps. Changes save directly to the shared folder."
+            self.source_text.setText(msg)
             return
         self.source_text.setText("Checking " + place["root"] + "…")
 
@@ -641,8 +646,23 @@ class Window(W.QWidget if W else object):
             if seq != self.list_id:
                 return
             self.paths = found
+            tunnel = self.tunnels.get(item["name"]) if item.get("remote") else None
+            route = (
+                (
+                    "Direct LAN"
+                    if tunnel.origin == self.profile.get("lan")
+                    else "Server HTTPS"
+                )
+                + " · "
+                if tunnel
+                else ""
+            )
             self.source_text.setText(
-                str(place["root"]) + " · " + str(len(found)) + " project folders"
+                route
+                + str(place["root"])
+                + " · "
+                + str(len(found))
+                + " project folders"
             )
             self.files.addItems(list(found))
             if found:
@@ -675,9 +695,21 @@ class Window(W.QWidget if W else object):
         self.background(launch, lambda _: self.report("Opened " + name + "."))
 
     def approval(self, item):
-        if not item.get("source") or not item.get("remote"):
+        if not item or not item.get("share") or not self.portal:
             return None
-        return dict(server=self.cfg["server"], **client.export_setting(item))
+        return dict(
+            server=self.portal.url, user=self.profile["me"]["name"], share=item["share"]
+        )
+
+    def drop_share(self, name):
+        tunnel = self.tunnels.pop(name, None)
+        self.connections.pop(name, None)
+        if tunnel:
+            tunnel.stop()
+
+    def close_shares(self):
+        for name in list(self.tunnels):
+            self.drop_share(name)
 
     def forget(self):
         item = self.locations.currentData()
@@ -685,88 +717,117 @@ class Window(W.QWidget if W else object):
             return
         if not choose(
             "Forget location",
-            "Remove this local mapping? No files will be deleted. A busy NFS mount will stay mounted.",
+            "Close files first. Disconnect and forget this folder on this computer? Your project files will stay on the server."
+            if item.get("remote")
+            else "Forget this local folder? No files will be deleted.",
         ):
             return
         if item.get("remote"):
-            self.cfg["approved"].remove(self.approval(item))
-            self.connections.pop(item["name"], None)
+            approved = self.approval(item)
+            if approved in self.cfg["shares"]:
+                self.cfg["shares"].remove(approved)
+            self.drop_share(item["name"])
         else:
             self.cfg["places"].remove(item)
         self.save()
         self.refresh_places()
 
     def auto_mount(self):
-        if not self.portal or self.cfg["mode"] == "browser":
+        if not self.portal or self.cfg["mode"] == "browser" or self.setting_up:
             return
         for item in self.profile.get("locations", []):
-            if not item.get("source") or item["name"] in self.connections:
-                continue
-            try:
-                if self.approval(dict(item, remote=True)) in self.cfg["approved"]:
-                    self.connect_nfs(item, False)
-            except ValueError as exc:
-                self.failed(exc)
+            if (
+                item.get("available")
+                and self.approval(item) in self.cfg["shares"]
+                and item["name"] not in self.tunnels
+            ):
+                self.connect_share(item)
 
-    def connect_nfs(self, item=None, manual=True):
-        item = item or self.locations.currentData()
-        if not item or not self.portal or item["name"] in self.mounting:
+    def setup_connection(self, after=None):
+        if self.setting_up:
             return
-        try:
-            approved = self.approval(dict(item, remote=True))
-        except ValueError as exc:
-            self.failed(exc)
+        missing = client.requirements()
+        if not missing:
+            self.report("Folder connection components are installed.")
+            if after:
+                after()
             return
-        if not approved:
-            return
-        source, folder = approved["source"], approved["folder"]
-        if manual and not choose(
-            "Connect private NFS",
-            f"Mount {source} on demand for this computer? Linux may request administrator approval. Allmachine will remember this location. The mount expires after five minutes idle.",
+        if not choose(
+            "Set up folder access",
+            "Install the missing components on this PC? Linux may request administrator approval for system packages. Python dependencies install for your user.\n\n"
+            + ", ".join(missing),
         ):
             return
-        self.mounting.add(item["name"])
-        profile = self.profile
-        interface = self.cfg.get("vpn", "")
-        generation = self.generation
-        self.report("Checking the private route to " + item["name"] + "…")
+        self.setting_up = True
+        self.report("Installing folder connection components…")
+        self.scan()
 
-        def connect():
-            resolved = client.private_source(
-                source, profile.get("lan"), client.reachable(profile), interface
-            )
-            if generation != self.generation:
-                raise ValueError("Connection cancelled.")
-            with self.mount_lock:
-                if generation != self.generation:
-                    raise ValueError("Connection cancelled.")
-                return client.mount_nfs(resolved, folder, authorize=True)
+        def done(_):
+            self.setting_up = False
+            self.scan()
+            self.report("Folder access is ready.")
+            if after:
+                after()
+
+        def failed(exc):
+            self.setting_up = False
+            self.scan()
+            self.failed(exc)
+
+        self.background(lambda: client.setup_tools(missing), done, failed)
+
+    def connect_share(self, item=None):
+        manual = item is None
+        item = item or self.locations.currentData()
+        approval = self.approval(item)
+        if not approval or self.setting_up or item["name"] in self.tunnels:
+            return
+        portal = self.portal
+        profile = self.profile
+        name = item["name"]
+        if client.requirements():
+            if manual:
+
+                def retry():
+                    if (
+                        self.portal is portal
+                        and self.approval(self.locations.currentData()) == approval
+                    ):
+                        self.connect_share()
+
+                self.setup_connection(retry)
+            else:
+                self.report(
+                    "Choose Connect folder to install missing components on this PC."
+                )
+            return
+        tunnel = client.Share(portal.url, item["share"], approval["user"])
+        self.tunnels[name] = tunnel
+        self.report("Connecting to " + name + "…")
+        self.scan()
+        mode = self.cfg["route"]
 
         def connected(place):
-            self.mounting.discard(item["name"])
-            if generation != self.generation or not any(
-                x["name"] == item["name"]
-                and x.get("source") == item.get("source")
-                and x.get("folder") == item.get("folder")
-                for x in self.profile.get("locations", [])
-            ):
+            if self.tunnels.get(name) is not tunnel or self.portal is not portal:
+                tunnel.stop()
                 return
-            if approved not in self.cfg["approved"]:
-                self.cfg["approved"].append(approved)
+            if approval not in self.cfg["shares"]:
+                self.cfg["shares"].append(approval)
                 self.save()
-            self.connections[item["name"]] = dict(place, name=item["name"])
+            self.connections[name] = dict(place, name=name)
             self.report(
-                "Connected " + item["name"] + ". Linux will mount it on demand."
+                "Connected to " + name + ". This folder will reconnect after sign-in."
             )
             self.refresh_places()
             self.maybe_start()
 
         def failed(exc):
-            self.mounting.discard(item["name"])
-            if generation == self.generation:
+            if self.tunnels.get(name) is tunnel:
+                self.drop_share(name)
+                self.scan()
                 self.failed(exc)
 
-        self.background(connect, connected, failed)
+        self.background(lambda: tunnel.start(portal, profile, mode), connected, failed)
 
     def machines_page(self, p):
         p.addWidget(text("This computer", "section"))
@@ -806,6 +867,16 @@ class Window(W.QWidget if W else object):
         for key, (bar, caption) in self.bars.items():
             bar.setValue(data.get(key, 0))
             caption.setText(str(data[key]) + "%" if key in data else "—")
+        for name, tunnel in list(self.tunnels.items()):
+            if name in self.connections and not tunnel.alive():
+                self.drop_share(name)
+                self.refresh_places()
+                self.report(
+                    "Lost connection to "
+                    + name
+                    + ". Reconnecting… Reopen files after a disconnect.",
+                    True,
+                )
         if self.portal and time.monotonic() - self.last_sync >= 9:
             self.sync()
         self.worker_controls()
@@ -829,29 +900,32 @@ class Window(W.QWidget if W else object):
 
             def roots(data):
                 return [
-                    (item["name"], item["kind"], item.get("source"), item.get("folder"))
+                    (
+                        item["name"],
+                        item["kind"],
+                        item.get("share"),
+                        item.get("available"),
+                    )
                     for item in data["locations"]
                 ]
 
             changed = roots(profile) != roots(self.profile)
-            arrived = nearby and not self.nearby
             self.nearby = nearby
             if changed:
                 for old in self.profile.get("locations", []):
                     if not any(
                         all(
                             old.get(k) == new.get(k)
-                            for k in ("name", "kind", "source", "folder")
+                            for k in ("name", "kind", "share", "available")
                         )
                         for new in profile["locations"]
                     ):
-                        self.connections.pop(old["name"], None)
+                        self.drop_share(old["name"])
             self.profile = profile
             self.refresh_route()
             if changed:
                 self.refresh_places()
-            if changed or arrived:
-                self.auto_mount()
+            self.auto_mount()
             self.server_list.clear()
             for item in machines:
                 values = item.get("metrics", {})
@@ -876,7 +950,7 @@ class Window(W.QWidget if W else object):
                 self.server_list.clear()
                 self.route_label.setText("  Reconnecting…")
                 if isinstance(exc, PermissionError) and not self.running():
-                    self.sign_out()
+                    self.sign_out(expired=True)
                 self.failed(exc)
 
         self.background(fetch, display, failed)
@@ -904,7 +978,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.worker_note)
         self.worker_source = W.QComboBox()
         self.worker_source.currentIndexChanged.connect(self.render_tasks)
-        p.addWidget(text("Approved NAS folder"))
+        p.addWidget(text("Approved shared folder"))
         p.addWidget(self.worker_source)
         self.tasks = W.QListWidget()
         self.tasks.setMinimumHeight(78)
@@ -1063,7 +1137,7 @@ class Window(W.QWidget if W else object):
         self.worker_source.clear()
         self.worker_source.addItem("Monitoring only · no task execution", None)
         for item in self.cfg["places"] + list(self.connections.values()):
-            if item["kind"] == "nas":
+            if item["kind"] in ("share", "nas"):
                 self.worker_source.addItem(item["name"] + " · " + item["root"], item)
                 if self.cfg.get("worker_root") == item:
                     self.worker_source.setCurrentIndex(self.worker_source.count() - 1)
@@ -1243,8 +1317,8 @@ class Window(W.QWidget if W else object):
         p.addWidget(text("Connection route", "section"))
         self.mode_route = W.QComboBox()
         for title, mode in [
-            ("Automatic · LAN or VPN first, then the server address", "auto"),
-            ("Direct LAN or VPN only", "direct"),
+            ("Automatic · LAN first, then the server address", "auto"),
+            ("Direct LAN only", "direct"),
             ("Use the configured server address", "remote"),
         ]:
             self.mode_route.addItem(title, mode)
@@ -1258,23 +1332,15 @@ class Window(W.QWidget if W else object):
                 "subtle",
             )
         )
-        p.addWidget(text("Trusted VPN interface for NFS (optional)", "section"))
-        self.vpn = W.QComboBox()
-        self.vpn.setEditable(True)
-        self.vpn.addItem("")
-        for _, name in socket.if_nameindex():
-            if name.startswith(
-                ("wg", "tun", "tailscale", "zt", "vpn", "proton", "mullvad", "nordlynx")
-            ):
-                self.vpn.addItem(name)
-        self.vpn.setCurrentText(self.cfg.get("vpn", ""))
-        self.vpn.lineEdit().setPlaceholderText("For example, tailscale0 or wg0")
-        p.addWidget(self.vpn)
+        p.addWidget(text("Shared folders", "section"))
         p.addWidget(
             text(
-                "Use an existing VPN with a private route to the NAS. Only enter the interface of a VPN you trust. This app does not set up a VPN.",
+                "Allmachine checks for missing connection tools on this computer. Linux may ask you to approve package installation.",
                 "subtle",
             )
+        )
+        p.addLayout(
+            row(button("Check connection tools", lambda: self.setup_connection()), None)
         )
         p.addWidget(text("Project editor", "section"))
         self.editor = line("Optional · select an executable")
@@ -1310,7 +1376,6 @@ class Window(W.QWidget if W else object):
 
     def save_prefs(self):
         editor = self.editor.text().strip()
-        vpn = self.vpn.currentText().strip()
         if editor and (
             not Path(editor).is_absolute()
             or not os.access(editor, os.X_OK)
@@ -1318,13 +1383,9 @@ class Window(W.QWidget if W else object):
         ):
             self.report("Choose an executable on this PC.", True)
             return
-        if vpn and (not re.fullmatch(r"[a-zA-Z0-9._-]{1,15}", vpn) or vpn == "lo"):
-            self.report("Enter a VPN interface such as wg0 or tailscale0.", True)
-            return
         self.cfg.update(
             editor=[editor] if editor else [],
             route=self.mode_route.currentData(),
-            vpn=vpn,
             check_updates=self.startup_check.isChecked(),
             tray=self.to_tray.isChecked(),
         )
@@ -1379,7 +1440,7 @@ class Window(W.QWidget if W else object):
             + self.info["version"]
             + " from "
             + self.update_origin()
-            + " and restart?",
+            + " and restart? Close open files first. Shared folders will disconnect.",
         ):
             return
         self.installing = True
@@ -1387,6 +1448,7 @@ class Window(W.QWidget if W else object):
         self.start_btn.setEnabled(False)
 
         def restart(_):
+            self.close_shares()
             self.lock.unlock()
             os.execv(sys.executable, [sys.executable, str(self.base / "run.py")])
 
@@ -1465,6 +1527,12 @@ class Window(W.QWidget if W else object):
             self.report("Waiting for the worker to stop…")
             C.QTimer.singleShot(500, self.quit)
             return
+        if self.tunnels and not choose(
+            "Disconnect folders",
+            "Close any open project files first. Disconnect shared folders and quit?",
+        ):
+            return
+        self.close_shares()
         self.closing = True
         self.tray.hide()
         W.QApplication.quit()

@@ -60,17 +60,39 @@ def client_zip(origin, desktop, updates_url=None):
             """#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-python3 -c 'import tomllib' || { echo "Install Python 3.11+ first."; exit 1; }
+# Installation is per user. Only system packages require OS approval.
+install_os() {
+    if [ "$(id -u)" = 0 ]; then "$@"
+    elif command -v sudo >/dev/null; then sudo "$@"
+    else pkexec "$@"
+    fi
+}
+python_support() {
+    if [ -x /usr/bin/apt-get ]; then install_os /usr/bin/apt-get install -y python3 python3-venv
+    elif [ -x /usr/bin/dnf ]; then install_os /usr/bin/dnf install -y python3 python3-pip
+    elif [ -x /usr/bin/pacman ]; then install_os /usr/bin/pacman -S --needed --noconfirm python python-pip
+    elif [ -x /usr/bin/zypper ]; then install_os /usr/bin/zypper --non-interactive install python3 python3-pip
+    elif [ -x /sbin/apk ]; then install_os /sbin/apk add python3 py3-pip
+    else echo "Your distribution needs Python 3.11+ with venv and pip."; exit 1
+    fi
+}
+if ! command -v python3 >/dev/null; then python_support; fi
+python3 -c 'import tomllib' || { echo "Install Python 3.11 or newer."; exit 1; }
 d="$HOME/.local/share/allmachine"
 mkdir -p "$d" "$HOME/.local/share/applications"
 py="$(command -v python3)"
 if ! "$py" -c 'from PySide6 import QtWidgets' 2>/dev/null; then
     echo "Setting up Qt for Python in a private environment."
-    "$py" -m venv "$d/venv" || { echo "Install python3-venv or your distribution's PySide6 package."; exit 1; }
+    "$py" -m venv "$d/venv" || { python_support; "$py" -m venv "$d/venv"; }
     py="$d/venv/bin/python"
-    "$py" -m pip install --disable-pip-version-check 'PySide6-Essentials>=6.6,<7'
+    "$py" -m pip install --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1'
     "$py" -c 'from PySide6 import QtWidgets'
 fi
+"$py" -c 'from allmachine.client import requirements, setup_tools
+missing = requirements()
+if missing:
+    print("Setting up shared folders with " + ", ".join(missing), flush=True)
+    setup_tools(missing, terminal=True)' || echo "Folder setup is incomplete. You can retry from Preferences."
 cp -R allmachine site.json run.py run-worker.py "$d/"
 cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 [Desktop Entry]
@@ -89,25 +111,23 @@ echo "Installed Allmachine in your application menu."
             """Allmachine for Linux
 
 Extract the ZIP and run "sh install.sh" from the Allmachine directory.
-This adds a per-user menu entry. The installer uses your system PySide6
-or installs PySide6 Essentials in a private Python environment using pip.
-Python 3.11+, venv, xdg-utils and util-linux are required. If PySide6 is
-already installed you can run "python3 run.py" directly.
+This adds a per-user application menu entry. The installer checks Python,
+Qt, SSHFS, FUSE, WebSockets and desktop utilities. Linux may ask for
+permission to install missing packages. Use Preferences → Check connection
+tools to retry. Python 3.11+ and a desktop with FUSE support are required.
 
-Sign in with your dashboard account over HTTPS. For a private IP with
-a self-signed certificate, select the verified certificate from Settings
-→ This browser. A browser sign-in is separate from the launcher login.
+Sign in with the public HTTPS address for automatic access at home and
+away. The app checks the LAN certificate and uses a direct connection when
+available. If signing in to a private IP, select the verified certificate
+from Settings → This browser. The browser has a separate sign-in.
 
-Projects lists your configured storage. Choose Connect NFS to approve
-an export on systemd Linux with polkit, iproute2 and nfs-utils/nfs-common.
-Linux may request authorization after reboot. Use an existing mount for
-SMB. Server-only folders open on the agent desktop. No files are synced.
-On the road, connect your VPN first. Use Preferences to select a trusted
-VPN interface if only the NAS is routed. Never expose NFS publicly.
-Disconnect open files before leaving your private network.
+Choose Projects → Connect folder once per location. Allmachine remembers
+your choices and reconnects after sign-in. Files stay on the server.
+Keep the app running and close files before signing out. After a network
+interruption, reopen affected files and verify unsaved changes.
 
 Register a worker using an admin login or import a private worker config
-from the dashboard. Select monitoring only or choose a mounted NAS and
+from the dashboard. Select monitoring only or choose a connected folder and
 approve individual tasks here. Commands from imported files are ignored.
 The tray keeps the app active until Quit. Stop the worker before updating.
 

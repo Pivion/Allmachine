@@ -87,11 +87,16 @@ class AgentJobs:
         locations = {
             item["name"]: queue.share_id(item) for item in queue.storage.locations
         }
-        return {
+        result = {
             name: dict(share=locations[loc["name"]], folder=path.name)
             for name, (path, loc) in queue.storage.directories.items()
             if locations.get(loc["name"]) in self.shares[machine]
         }
+
+        for key, item in queue.project_catalog().items():
+            if item.get("identity") in self.shares[machine]:
+                result[key] = dict(share=item["identity"], folder=item["project"])
+        return result
 
     def observe(self, machine, value, shares=None):
         if isinstance(value, str) and 24 <= len(value) <= 96 and value.isalnum():
@@ -144,6 +149,20 @@ class AgentJobs:
         for job in state["jobs"]:
             job.pop("log", None)
         settings = queue.sites.general
+        catalog = queue.project_catalog()
+        mounted = [
+            dict(
+                name=p.title,
+                machine=p.machine,
+                kind="machine",
+                filesystem="sshfs",
+                available=p.mounted,
+                projects=len(p.projects),
+                default=False,
+                path="/opt/allmachine/machine-folders/" + p.title,
+            )
+            for p in queue.publications.listings(desktop=True)
+        ]
         return dict(
             **state,
             preferred_machine=self.preferred(queue),
@@ -169,11 +188,17 @@ class AgentJobs:
                     path=str(Path("/home/ubuntu/Storage") / record["name"]),
                 )
                 for i, record in enumerate(queue.storage.describe())
-            ],
+            ]
+            + mounted,
             project_locations={
-                name: item["name"]
-                for name, (_, item) in queue.storage.directories.items()
+                k: (
+                    item["folder"] + " · " + item["machine"]
+                    if item["kind"] == "machine"
+                    else item["folder"]
+                )
+                for k, item in catalog.items()
             },
+            project_folders={k: item["project"] for k, item in catalog.items()},
         )
 
     def request(self, queue, body):

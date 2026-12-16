@@ -419,7 +419,7 @@ def packages(missing, exists=os.path.isfile):
             )
             names = [name for key, name in mapping.items() if key in missing]
             return [program, *options, *names] if names else []
-    if any(tool != "websockets" for tool in missing):
+    if any(tool not in ("websockets", "paramiko") for tool in missing):
         raise ValueError(
             "Install missing system packages with this distribution’s software manager: "
             + ", ".join(missing)
@@ -455,7 +455,7 @@ def setup_tools(missing, terminal=False, screen=False):
                 "Install secret-tool with your Linux software manager to remember passwords."
             )
         return
-    if "websockets" in missing:
+    if "websockets" in missing or "paramiko" in missing:
         try:
             import venv
 
@@ -473,11 +473,14 @@ def setup_tools(missing, terminal=False, screen=False):
                 "install",
                 "--disable-pip-version-check",
                 "websockets==15.0.1",
+                *(["paramiko==5.1.0"] if "paramiko" in missing else []),
             ],
             check=True,
             timeout=240,
         )
         importlib.invalidate_caches()
+    if "paramiko" in missing and not publisher_python():
+        raise ValueError("Folder sharing tools are unavailable.")
     remaining = (
         (["websockets"] if not websocket_client() else []) if screen else requirements()
     )
@@ -497,33 +500,12 @@ def share_socket(portal, profile, identity, mode):
         targets.append(portal.url)
     for origin in targets:
         try:
-            target = urlsplit(address(origin))
             pem = portal.certificate if origin == portal.url else profile["certificate"]
-            context = trusted_context(pem) if pem else ssl.create_default_context()
             ticket = portal.call("share-ticket", dict(origin=origin, share=identity))[
                 "ticket"
             ]
-            ws = connect(
-                "wss://" + target.netloc + "/api/share",
-                origin=origin,
-                proxy=None,
-                ssl=context,
-                compression=None,
-                open_timeout=8,
-                close_timeout=2,
-                ping_interval=15,
-                ping_timeout=15,
-                max_size=65536,
-                user_agent_header="Allmachine-Launcher/" + VERSION + " (Linux)",
-            )
+            ws = folder_connection(origin, pem, "/api/share")
             try:
-                if (
-                    not isinstance(ws.socket, ssl.SSLSocket)
-                    or ws.socket.server_hostname != target.hostname
-                    or ws.request.headers["Host"] != target.netloc
-                    or ws.request.path != "/api/share"
-                ):
-                    raise ValueError("Unexpected folder tunnel destination.")
                 ws.send(ticket)
                 if ws.recv(timeout=12) != "ready":
                     raise ValueError("Server could not open this folder.")
@@ -538,6 +520,325 @@ def share_socket(portal, profile, identity, mode):
                 raise ValueError(
                     "Cannot connect to the folder. Check server storage, permissions and WebSocket support."
                 ) from exc
+
+
+def publisher_python():
+    """Probe the isolated interpreter that will run the folder helper."""
+    for python in (tools_dir() / "bin/python", Path(sys.executable)):
+        if (
+            python.is_file()
+            and subprocess.run(
+                [str(python), "-I", "-c", "import paramiko"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+            ).returncode
+            == 0
+        ):
+            return str(python)
+    return None
+
+
+def local_folder(root):
+    path = Path(root)
+    if (
+        not path.is_absolute()
+        or path.resolve(strict=True) != path
+        or path.parent == path
+        or path == Path.home()
+        or not label(path.name)
+        or len(path.name) > 72
+        or len(path.name.encode()) > 160
+    ):
+        raise ValueError(
+            "Select a specific local folder with a short name. The whole home folder cannot be shared."
+        )
+    if any(
+        path.is_relative_to(base)
+        for base in (
+            Path.home() / ".config/allmachine",
+            Path.home() / ".local/share/allmachine",
+            Path.home() / ".ssh",
+            Path.home() / ".gnupg",
+            Path.home() / "allmachine-mounts",
+            Path("/proc"),
+            Path("/sys"),
+            Path("/dev"),
+        )
+    ):
+        raise ValueError(
+            "Choose a local data folder outside system, key and mount directories."
+        )
+    if any(
+        (Path.home() / private).is_relative_to(path)
+        for private in (
+            ".config/allmachine",
+            ".local/share/allmachine",
+            ".ssh",
+            ".gnupg",
+        )
+    ):
+        raise ValueError(
+            "Choose a subfolder that does not contain your settings or keys."
+        )
+    if subprocess.check_output(
+        ["findmnt", "-nr", "-T", str(path), "-o", "FSTYPE"], timeout=6, text=True
+    ).strip() in ("nfs", "nfs4", "smb3", "cifs", "fuse.sshfs"):
+        raise ValueError("Choose a local folder, not a network mount.")
+    info = path.stat(follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Choose a local directory.")
+    return [info.st_dev, info.st_ino]
+
+
+def folder_connection(origin, pem, endpoint):
+    connect = websocket_client()
+    if not connect:
+        raise ValueError("Check folder tools to install WebSockets.")
+    # Let the opening request finish before the reader starts consuming TLS
+    # session tickets. Concurrent SSL reads and the first write can otherwise
+    # stall a WebSocket handshake on fast loopback/LAN links.
+    from websockets.sync.client import ClientConnection
+
+    class FolderConnection(ClientConnection):
+        def __init__(self, *args, **kwargs):
+            self.request_sent = threading.Event()
+            super().__init__(*args, **kwargs)
+
+        def send_data(self):
+            try:
+                super().send_data()
+            finally:
+                self.request_sent.set()
+
+        def recv_events(self):
+            self.request_sent.wait(8)
+            super().recv_events()
+
+    target = urlsplit(address(origin))
+    ws = connect(
+        "wss://" + target.netloc + endpoint,
+        create_connection=FolderConnection,
+        origin=origin,
+        proxy=None,
+        ssl=trusted_context(pem) if pem else ssl.create_default_context(),
+        compression=None,
+        open_timeout=8,
+        close_timeout=2,
+        ping_interval=15,
+        ping_timeout=15,
+        max_size=65536,
+        user_agent_header="Allmachine-Launcher/" + VERSION + " (Linux)",
+    )
+    if (
+        not isinstance(ws.socket, ssl.SSLSocket)
+        or ws.socket.server_hostname != target.hostname
+        or ws.request.headers["Host"] != target.netloc
+        or ws.request.path != endpoint
+    ):
+        ws.close()
+        raise ValueError("Unexpected folder tunnel destination.")
+    return ws
+
+
+class FolderPublisher:
+    """One local opt-in, one pinned directory, one outbound connection per reader."""
+
+    def __init__(self, item, machine):
+        self.item = item
+        self.machine = machine
+        self.stopped = threading.Event()
+        self.processes = set()
+        self.lock = threading.Lock()
+
+    def stop(self):
+        self.stopped.set()
+        with self.lock:
+            for proc in self.processes:
+                if proc.poll() is None:
+                    proc.terminate()
+
+    def serve(self, portal, profile, mode, notify):
+        item = self.item
+        opt = item["publication"]
+        if (
+            self.machine["server"] != portal.url
+            or self.machine["machine"] != opt["machine"]
+            or opt["server"] != portal.url
+            or opt["user"] != profile["me"]["name"]
+            or not profile.get("can_publish")
+        ):
+            raise ValueError("Sign in with the account that shared this folder.")
+        root = Path(item["root"])
+        if local_folder(root) != opt["directory"]:
+            raise ValueError(
+                "The local folder changed. Stop sharing and select it again."
+            )
+        python = publisher_python()
+        if not python or not websocket_client():
+            raise ValueError("Open Folders to install sharing tools.")
+        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            info = os.fstat(fd)
+            if [info.st_dev, info.st_ino] != opt["directory"]:
+                raise ValueError("The selected folder has changed.")
+            fallback = False
+            while not self.stopped.is_set():
+                try:
+                    origin = route(
+                        profile,
+                        portal.url,
+                        mode,
+                        not fallback and mode != "remote" and reachable(profile),
+                    )
+                    pem = (
+                        portal.certificate
+                        if origin == portal.url
+                        else profile["certificate"]
+                    )
+                    ticket = portal.call(
+                        "publish-folder",
+                        dict(
+                            origin=origin,
+                            machine=opt["machine"],
+                            key=self.machine["token"],
+                            name=root.name,
+                            id=opt["id"],
+                            desktop=opt["desktop"],
+                        ),
+                    )["ticket"]
+                    with folder_connection(origin, pem, "/api/share") as ws:
+                        ws.send(ticket)
+                        if ws.recv(timeout=10) != "ready":
+                            raise ValueError("The server did not accept the folder.")
+                        notify("Shared through Allmachine")
+                        self.listen(ws, origin, pem, fd, python, notify)
+                except (PermissionError, ValueError, FileNotFoundError):
+                    raise
+                except Exception:
+                    if not self.stopped.is_set():
+                        notify("Reconnecting folder…")
+                        fallback = mode == "auto" and not fallback
+                        self.stopped.wait(4)
+        finally:
+            self.stop()
+            os.close(fd)
+
+    def listen(self, ws, origin, pem, fd, python, notify):
+        import time
+
+        deadline = 0
+        previous = None
+        ended = threading.Event()
+        try:
+            while not self.stopped.is_set():
+                if time.monotonic() >= deadline:
+                    if not os.path.samestat(
+                        os.fstat(fd), os.stat(self.item["root"], follow_symlinks=False)
+                    ):
+                        raise ValueError("The shared directory has moved.")
+                    with os.scandir(fd) as entries:
+                        names = sorted(
+                            e.name
+                            for e in entries
+                            if label(e.name) and e.is_dir(follow_symlinks=False)
+                        )
+                    payload = json.dumps(names, ensure_ascii=False)
+                    if len(names) > 1024 or len(payload.encode()) > 65536:
+                        raise ValueError(
+                            "Choose a folder with fewer project directories."
+                        )
+                    if payload != previous:
+                        ws.send(payload)
+                        previous = payload
+                    deadline = time.monotonic() + 4
+                try:
+                    key = ws.recv(timeout=0.5)
+                except TimeoutError:
+                    continue
+                if isinstance(key, str) and 32 <= len(key) <= 64:
+                    with self.lock:
+                        if len(self.processes) >= 8 or self.stopped.is_set():
+                            continue
+                        proc = self.open_service(python, fd)
+                        self.processes.add(proc)
+                    threading.Thread(
+                        target=self.stream,
+                        args=(proc, origin, pem, key, ended, notify),
+                        daemon=True,
+                    ).start()
+        finally:
+            ended.set()
+            with self.lock:
+                for proc in self.processes:
+                    if proc.poll() is None:
+                        proc.terminate()
+
+    @staticmethod
+    def open_service(python, fd):
+        helper = Path(__file__).with_name("share_fs.py")
+        if not helper.is_file():
+            # The six-file launcher package embeds the same subsystem at its entry point.
+            helper = helper.with_name("__init__.py")
+        return subprocess.Popen(
+            [python, "-I", str(helper), str(fd), "personal"],
+            pass_fds=(fd,),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            umask=0o077,
+        )
+
+    def stream(self, proc, origin, pem, key, ended, notify):
+        try:
+            if proc.stdout.readline() != b"ready\n":
+                raise ValueError("Folder helper failed to start.")
+            with folder_connection(origin, pem, "/api/folder-stream") as ws:
+                if ended.is_set() or self.stopped.is_set():
+                    return
+                ws.send(key)
+
+                def upload():
+                    try:
+                        while data := proc.stdout.read1(65536):
+                            ws.send(data)
+                    except Exception:
+                        pass
+                    finally:
+                        ws.close()
+
+                thread = threading.Thread(target=upload, daemon=True)
+                thread.start()
+                try:
+                    while not ended.is_set() and not self.stopped.is_set():
+                        try:
+                            data = ws.recv(timeout=0.5)
+                        except TimeoutError:
+                            continue
+                        if not data or not isinstance(data, bytes):
+                            break
+                        proc.stdin.write(data)
+                        proc.stdin.flush()
+                finally:
+                    proc.terminate()
+                    thread.join(3)
+        except Exception:
+            if (
+                not self.stopped.is_set()
+                and not ended.is_set()
+                and proc.poll() not in (0, None)
+            ):
+                notify("A folder connection stopped. Check sharing tools.")
+        finally:
+            with self.lock:
+                self.processes.discard(proc)
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
 
 
 def mount_info(path):

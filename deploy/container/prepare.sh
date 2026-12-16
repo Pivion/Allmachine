@@ -4,6 +4,7 @@ cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p .local/share/applications .cache/allmachine Desktop .local/share/allmachine
 if [ ! -e Projects ] && [ ! -L Projects ]; then ln -s /mnt/projects Projects; fi
+if [ "${MACHINE_FOLDERS:-}" = 1 ] && [ ! -e "Machine folders" ] && [ ! -L "Machine folders" ]; then ln -s /opt/allmachine/machine-folders "Machine folders"; fi
 if [ ! -e Storage ] && [ ! -L Storage ]; then ln -s /opt/allmachine/workspace/locations Storage; fi
 # All three apps discover user skills in their own persistent home directories.
 roots=(.agents)

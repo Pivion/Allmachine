@@ -51,12 +51,27 @@ function resourceSummary(machine){
 }
 function draw() {
   const {machines,jobs,demo,desktop}=current;
-  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>j.project && ["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
+  const sources=current.project_sources||{};
+  const sourceFor=name=>Object.hasOwn(sources,name)?sources[name]:null;
+  const sourceLabel=name=>{
+    const location=sourceFor(name);
+    if(location){
+      const on=location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server";
+      return on+" · "+location.folder;
+    }
+    const hosts=machines.filter(m=>Object.hasOwn(m.projects,name)).map(m=>m.name);
+    return hosts.length?hosts.join(", "):"Storage offline";
+  };
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources),jobs.filter(j=>j.project && ["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
   if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
-  const ready=m=>m.online && m.mounted && Object.hasOwn(m.projects,project);
+  const storage=sourceFor(project);
+  const ready=m=>m.online && ((m.id==="vm" && storage?.kind==="machine" && storage.mounted) || (m.mounted && Object.hasOwn(m.projects,project)));
   const usable=m=>ready(m)||!!(m.online&&m.work&&m.on_demand?.includes(project));
   function machineStatus(m){
+    const sharing=current.machine_folders?.some(f=>f.machine===m.id);
+    if(sharing && !m.online) return m.remote?"Files and desktop online · Worker off":"Sharing folders · Worker off";
     if(!m.online) return m.remote?"Desktop online · Worker stopped":"Offline";
+    if(m.id==="vm" && storage?.kind==="machine")return storage.mounted?"Mounted on agent desktop":storage.desktop?"Connecting to source PC":"Linux clients only";
     if(!ready(m)&&usable(m)) return "Work enabled · Mounts on demand";
     if(m.monitoring) return m.work?"Work enabled · Home directory":"Online · Monitoring only";
     if(!m.mounted) return m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable";
@@ -85,18 +100,28 @@ function draw() {
     $("#directDesktop").href=direct?desktop:local||desktop;
   }
   $("#list").replaceChildren(...names.map(name=>{
-    const button=el("button",name);
+    const button=el("button");
+    const content=el("span",sourceFor(name)?.project||name);
+    content.append(el("small",sourceLabel(name)));
+    button.append(content);
+    button.title=name+" · "+sourceLabel(name);
     button.setAttribute("aria-pressed",name===project);
     button.onclick=()=>choose(name,target);
     return button;
   }));
-  $("#kicker").textContent=demo?"Sample project":current.storage==="local"?"Local projects":current.storage==="nas"?"NAS projects":"Projects";
-  $("#project").textContent=project || "Waiting for projects";
+  $("#kicker").textContent=demo?"Sample project":project?sourceLabel(project):"Projects";
+  $("#project").textContent=storage?.project||project||"Waiting for projects";
+  const detail=$("#sourceDetail");
+  detail.hidden=storage?.kind!=="machine";
+  detail.textContent=detail.hidden?"":storage.mounted?"Agent desktop · ~/Machine folders/"+storage.folder+" · "+storage.machine:storage.desktop?"Waiting for desktop mount":"Shared with Linux clients only";
   $("#count").textContent=project?machines.filter(usable).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.";
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
     text.append(el("small",machineStatus(m)));
+    for(const folder of current.machine_folders||[]){
+      if(folder.machine===m.id)text.append(el("small","Sharing · "+folder.name));
+    }
     const usage=resourceSummary(m);
     if(usage)text.append(el("small",usage,"usage"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);

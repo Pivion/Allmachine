@@ -136,7 +136,12 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
                     "The requested project share is not available on this PC."
                 )
             place = config["mount_share"](location["share"])
-            cwd = projects(place)[location["folder"]]
+            if place.get("kind") == "local":
+                from .client import local_folder
+
+                if local_folder(place["root"]) != place["publication"]["directory"]:
+                    raise ValueError("The local project folder has changed.")
+            cwd = projects(place, demo=place.get("kind") == "local")[location["folder"]]
         else:
             cwd = (
                 projects(config, demo=demo)[job["project"]]

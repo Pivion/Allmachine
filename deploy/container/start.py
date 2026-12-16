@@ -79,6 +79,21 @@ def stop(*args):
 signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGINT, stop)
 try:
+    if os.environ.get("MACHINE_FOLDERS") == "1":
+        if not Path("/dev/fuse").is_char_device():
+            raise SystemExit(
+                "Enable the machine folders Compose override to provide /dev/fuse."
+            )
+        children.append(
+            subprocess.Popen(
+                ["/usr/bin/python3", "-m", "container.mounts"],
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "PYTHONUNBUFFERED": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
+            )
+        )
     children.append(
         subprocess.Popen(
             ["/opt/allmachine/venv/bin/python", "-m", "allmachine.hosted"],
@@ -110,7 +125,7 @@ try:
     while not stopping and all(c.poll() is None for c in children):
         extras.poll()
         time.sleep(1)
-    if not stopping and children[0].poll() != 0:
+    if not stopping and any(c.poll() not in (0, None) for c in children):
         raise SystemExit("Allmachine service exited unexpectedly")
 finally:
     for child in children:

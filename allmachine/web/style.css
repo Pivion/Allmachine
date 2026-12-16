@@ -153,3 +153,34 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 .viewer #screen canvas{outline:0}
 .viewer header button{padding:7px 12px}
 @media(max-width:680px){.viewer header{gap:7px;padding:8px}.viewer header .brand{display:none}}
+#theme{width:auto;max-width:118px;font-size:14px;padding:10px 12px}
+#list button{min-width:0;max-width:100%}
+#list button span{min-width:0;line-height:1.35}
+#list small{display:block;font-size:12px;margin-top:3px;overflow-wrap:anywhere}
+#list button[aria-pressed=true] small{color:inherit}
+#sourceDetail{display:block;font-size:13px;margin:6px 0;color:var(--quiet);overflow-wrap:anywhere}
+#kicker{overflow-wrap:anywhere}
+@media(max-width:640px){#theme{padding:8px;font-size:13px}}
+:root[data-theme=dark]{color-scheme:dark;background:#101b1a;color:#e3efeb;--line:#314941;--quiet:#aac3bb;--accent:#8be3c2;--panel:#192a27;--field:#1e3330;--active:#204b40}
+[data-theme=dark] :is(header,.pane,form,.job,dialog){background:var(--panel);color:inherit}
+[data-theme=dark] :is(button,input,select,textarea,a,.disk,code){background:var(--field);border-color:#3c5851;color:inherit}
+[data-theme=dark] nav button{background:transparent}
+[data-theme=dark] :is(button:hover,a:hover){background:#2b423d}
+[data-theme=dark] :is(.primary,#sections button[aria-pressed=true]){background:#176a52;color:#f2fffa;border-color:#319678}
+[data-theme=dark] .primary:hover{background:#217d62}
+[data-theme=dark] .desktop-links,[data-theme=dark] .viewer #connection{color:#d5eee4}
+[data-theme=dark] .desktop-links a{color:var(--accent);background:#19362f;border-color:#3c6056}
+[data-theme=dark] .desktop-links a:hover,[data-theme=dark] #list button[aria-pressed=true]{color:#b7f5de;background:var(--active)}
+[data-theme=dark] .hero{background:#193a32}
+[data-theme=dark] .hero svg{opacity:.76}
+[data-theme=dark] .hero #wash stop{stop-color:#193a32}
+[data-theme=dark] .machine[aria-pressed=true]{background:#193a32;box-shadow:0 0 0 1px #60bd9a;border-color:#60bd9a}
+[data-theme=dark] .machine[aria-pressed=true]:after{border-color:#193a32}
+[data-theme=dark] .empty{border-color:#48685f}
+[data-theme=dark] #mode,[data-theme=dark] .status,[data-theme=dark] #lanNotice{color:#ffdba3;background:#493a22}
+[data-theme=dark] :is(#notice,.success){background:#21483b;color:#b1f5ce}
+[data-theme=dark] :is(.running,.queued){background:#233e51;color:#b4dcff}
+[data-theme=dark] :is(#error,.failed,.unavailable,.interrupted,#notice.failed){background:#522d2a;color:#ffc8b8}
+[data-theme=dark] .remove{color:#ffb6a7}
+[data-theme=dark] .viewer header{background:var(--panel)}
+[data-theme=dark] :focus-visible{outline:2px solid #8cebc4;outline-offset:2px}

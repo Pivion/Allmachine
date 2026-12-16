@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import platform
+import textwrap
 from functools import lru_cache
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -24,6 +25,19 @@ def wayland_helper():
     ), payload
 
 
+def launcher_source(name):
+    root = Path(__file__).parent
+    data = (root / name).read_bytes()
+    if name == "__init__.py":
+        # Previously installed launchers accept exactly six filenames. Keep their
+        # update contract, with lazy imports for the optional SFTP subprocess.
+        data += (
+            b"\nif __name__ == '__main__':\n"
+            + textwrap.indent((root / "share_fs.py").read_text(), "    ").encode()
+        )
+    return data
+
+
 @lru_cache(maxsize=1)
 def launcher_update():
     data = io.BytesIO()
@@ -31,7 +45,7 @@ def launcher_update():
         for name in MODULES:
             archive.writestr(
                 ZipInfo(name),
-                Path(__file__).with_name(name).read_bytes(),
+                launcher_source(name),
                 compress_type=ZIP_DEFLATED,
             )
     payload = data.getvalue()
@@ -39,7 +53,6 @@ def launcher_update():
 
 
 def client_zip(origin, desktop, updates_url=None):
-    root = Path(__file__).parent
     if desktop and desktop.startswith("/"):
         desktop = origin + desktop
     data = io.BytesIO()
@@ -49,7 +62,7 @@ def client_zip(origin, desktop, updates_url=None):
             z.writestr("Allmachine/" + name, content)
 
         for part in MODULES:
-            add("allmachine/" + part, (root / part).read_bytes())
+            add("allmachine/" + part, launcher_source(part))
         add(
             "site.json",
             json.dumps(
@@ -141,7 +154,12 @@ from Settings → This browser. The browser has a separate sign-in.
 
 Choose Folders → Connect folder once per location. Allmachine remembers
 your choices and reconnects after sign-in. Find connected folders under
-~/allmachine-mounts/ on this PC. Files stay on the server.
+~/allmachine-mounts/ on this PC. Files stay on their source machine.
+To share a local folder, register this PC in Machines, then choose Folders
+→ Add local folder → Share folder. People with folder access can edit or
+delete these files. Only check the desktop option if everyone on the server
+desktop should have that access. Stay signed in while sharing. Choose Stop
+sharing to disconnect others and keep the folder private.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
@@ -163,6 +181,7 @@ Check for updates at any time. Stop work and screen sharing before installation.
 
 The launcher checks the original HTTPS server for newer versions. Use
 Preferences to update or disable checks. Your settings are preserved.
+Set System, Light or Dark under Preferences → Launcher → Appearance.
 The standalone run-worker.py still accepts a reviewed local worker.toml.
 This archive contains no user passwords, enrollment tokens or worker keys.
 """,

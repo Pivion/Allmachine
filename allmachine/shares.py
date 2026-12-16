@@ -14,15 +14,17 @@ from starlette.exceptions import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
 from .common import label
+from .machine_folders import CLOSED, Publication, Publications
 
 DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
 
 class Shares:
-    def __init__(self, sites, storage, accounts):
+    def __init__(self, sites, storage, accounts, machines):
         self.sites = sites
         self.storage = storage
         self.accounts = accounts
+        self.publications = Publications(self, machines)
         self.pending = {}
         self.active = 0
 
@@ -43,7 +45,7 @@ class Shares:
             (x for x in self.storage.locations if self.identity(x) == identity), None
         )
 
-    def ticket(self, site, user, sid, body):
+    def ticket(self, site, user, sid, body, *, publish=False):
         if not site.secure or not self.permitted(user):
             raise HTTPException(
                 403, "Folder access requires an approved account over HTTPS."
@@ -52,9 +54,16 @@ class Shares:
         allowed = [site.origin]
         if self.sites.direct and self.sites.network["lan_enabled"]:
             allowed.append(self.sites.direct.origin)
-        identity = body.get("share")
-        if target not in allowed or not self.location(identity):
-            raise HTTPException(403, "Refresh the list of shared folders.")
+        if target not in allowed:
+            raise HTTPException(403, "Unexpected folder destination.")
+        if publish:
+            identity = self.publications.grant(user, body)
+        else:
+            identity = body.get("share")
+            if not isinstance(identity, str) or not (
+                self.location(identity) or identity in self.publications.online
+            ):
+                raise HTTPException(403, "Refresh the list of shared folders.")
         now = time.monotonic()
         self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
         if len(self.pending) >= 128:
@@ -106,16 +115,42 @@ class Shares:
             if expires <= time.monotonic() or origin != site.origin:
                 return
 
+            if isinstance(identity, Publication):
+
+                async def authorized():
+                    user = await run_in_threadpool(self.accounts.user, sid)
+                    return (
+                        self.permitted(user)
+                        and self.sites.resolve(ws) == site
+                        and self.publications.registered(identity)
+                        and (
+                            not identity.desktop
+                            or self.sites.permits("desktop_access", user)
+                        )
+                    )
+
+                if await authorized():
+                    await self.publications.publish(ws, identity, authorized)
+                return
+            pub = self.publications.online.get(identity)
+
             async def allowed():
                 user = await run_in_threadpool(self.accounts.user, sid)
                 return (
                     self.permitted(user)
                     and self.sites.resolve(ws) == site
-                    and self.location(identity)
+                    and (
+                        pub
+                        if pub and pub in self.publications.listings()
+                        else self.location(identity)
+                    )
                 )
 
             item = await allowed()
             if not item:
+                return
+            if pub:
+                await self.publications.relay(pub, ws, allowed)
                 return
             root = await run_in_threadpool(self.open_root, item)
             try:
@@ -161,7 +196,7 @@ class Shares:
 
             tasks = [asyncio.create_task(fn()) for fn in (upload, download, check)]
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        except (HTTPException, OSError, ValueError, WebSocketDisconnect, TimeoutError):
+        except (HTTPException, *CLOSED, KeyError, RecursionError):
             pass
         finally:
             self.active -= 1

@@ -30,7 +30,7 @@ COPY deploy/container/wayland/ ./
 RUN sh build.sh
 FROM ${DESKTOP_PROFILE} AS runtime
 RUN set -eu; \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt sshfs; \
     apt-get clean; \
     python3 -m venv /opt/allmachine/venv; \
     mkdir -p /storage/local /storage/nas /var/lib/allmachine; \

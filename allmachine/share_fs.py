@@ -24,6 +24,17 @@ from paramiko.sftp import (
 
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 LIMIT = 256 * 1024
+PERSONAL = __name__ == "__main__" and sys.argv[2:] == ["personal"]
+
+
+def mount_id(fd):
+    with open(f"/proc/self/fdinfo/{fd}") as info:
+        return next(line for line in info if line.startswith("mnt_id:"))
+
+
+def within_folder(parent, child):
+    if PERSONAL and mount_id(parent) != mount_id(child):
+        raise PermissionError(errno.EACCES, "Nested mount")
 
 
 def operation(fn):
@@ -39,7 +50,9 @@ def operation(fn):
 
 
 def permitted(info):
-    return stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
+    return stat.S_ISDIR(info.st_mode) or (
+        stat.S_ISREG(info.st_mode) and (not PERSONAL or info.st_nlink == 1)
+    )
 
 
 def attributes(info, name=None):
@@ -54,7 +67,7 @@ def update(fd, attr):
     if attr.st_size is not None:
         os.ftruncate(fd, attr.st_size)
     if attr.st_mode is not None:
-        os.fchmod(fd, attr.st_mode & 0o777)
+        os.fchmod(fd, attr.st_mode & (0o700 if PERSONAL else 0o777))
     if attr.st_atime is not None:
         os.utime(fd, (attr.st_atime, attr.st_mtime))
 
@@ -103,6 +116,11 @@ class Folder(SFTPServerInterface):
         try:
             for part in parts[:-1]:
                 child = os.open(part, DIRECTORY, dir_fd=fd)
+                try:
+                    within_folder(fd, child)
+                except BaseException:
+                    os.close(child)
+                    raise
                 os.close(fd)
                 fd = child
             yield fd, parts[-1] if parts else "."
@@ -114,6 +132,7 @@ class Folder(SFTPServerInterface):
         with self.parent(path) as (parent, name):
             fd = os.open(name, DIRECTORY, dir_fd=parent)
         try:
+            within_folder(self.root, fd)
             result = []
             with os.scandir(fd) as entries:
                 for entry in entries:
@@ -137,6 +156,9 @@ class Folder(SFTPServerInterface):
 
     @staticmethod
     def created(parent, fd, mode):
+        if PERSONAL:
+            os.fchmod(fd, mode & 0o700)
+            return
         # Keep new project files editable by the desktop's shared project group.
         gid = os.fstat(parent).st_gid
         if gid in os.getgroups() and os.fstat(fd).st_gid != gid:
@@ -161,10 +183,14 @@ class Folder(SFTPServerInterface):
                     os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
                 ):
                     raise PermissionError(errno.EACCES, "Unsupported file")
-                fd = os.open(name, flags & ~os.O_CREAT, dir_fd=parent)
+                fd = os.open(name, flags & ~(os.O_CREAT | os.O_TRUNC), dir_fd=parent)
             try:
+                within_folder(parent, fd)
+                attributes(os.fstat(fd))
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise PermissionError(errno.EACCES, "Unsupported file")
+                if not new and flags & os.O_TRUNC:
+                    os.ftruncate(fd, 0)
                 if new:
                     self.created(
                         parent, fd, mode | (0o020 if mode & 0o240 == 0o240 else 0)
@@ -184,6 +210,7 @@ class Folder(SFTPServerInterface):
                 name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=parent
             )
             try:
+                within_folder(parent, fd)
                 attributes(os.fstat(fd))
                 return update(fd, attr)
             finally:
@@ -192,6 +219,8 @@ class Folder(SFTPServerInterface):
     @operation
     def remove(self, path):
         with self.parent(path) as (parent, name):
+            if PERSONAL:
+                attributes(os.stat(name, dir_fd=parent, follow_symlinks=False))
             os.unlink(name, dir_fd=parent)
 
     @operation
@@ -206,6 +235,7 @@ class Folder(SFTPServerInterface):
             fd = os.open(name, DIRECTORY, dir_fd=parent)
             try:
                 mode = attr.st_mode if attr.st_mode is not None else 0o775
+                within_folder(parent, fd)
                 self.created(parent, fd, mode | (0o020 if mode & 0o250 == 0o250 else 0))
             finally:
                 os.close(fd)
@@ -213,6 +243,13 @@ class Folder(SFTPServerInterface):
     @operation
     def rename(self, old, new, replace=False):
         with self.parent(old) as (src, a), self.parent(new) as (dst, b):
+            if PERSONAL:
+                attributes(os.stat(a, dir_fd=src, follow_symlinks=False))
+                if replace:
+                    try:
+                        attributes(os.stat(b, dir_fd=dst, follow_symlinks=False))
+                    except FileNotFoundError:
+                        pass
             if not replace:
                 try:
                     os.stat(b, dir_fd=dst, follow_symlinks=False)

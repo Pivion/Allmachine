@@ -34,11 +34,19 @@ Open **Settings → Graphics** to select a mapped GPU and control desktop render
 | Machines | Register this PC, import a registration, or check resource usage. |
 | Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
 | Worker | Report machine status and optionally allow agents to run commands. |
-| Preferences | Set the server address, route, usage mode, editor, tray behavior and updates. |
+| Preferences | Set the server address, route, usage mode, appearance, editor, tray behavior and updates. |
+
+Choose **System**, **Light** or **Dark** in the dashboard header or **Preferences → Launcher → Appearance** on Linux. Each browser site and Linux installation remembers its own choice. System follows the device theme.
 
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
-Allmachine serves both NAS and server-local folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
+Allmachine serves NAS, server-local and opted-in Linux machine folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
+
+### Share a folder from this PC
+
+Register the source PC in **Machines**. Open **Folders → Add local folder** and choose **Share folder**. Accounts with folder access can connect and edit the files while the source launcher stays signed in. **Keep private** and **Stop sharing** leave the folder on this PC. Existing local folders stay private until you share them.
+
+The dashboard lists the storage location under each project. To make a machine folder available to everyone on the shared desktop, [enable desktop mounts](deploy/README.md#mount-on-the-shared-agent-desktop) and check **Also mount on the shared agent desktop** when sharing. The desktop mount option is off by default.
 
 ## Using another machine
 

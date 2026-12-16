@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Allmachine</title>
 <link rel="icon" href="/icon.svg">
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 <script defer src="/admin.js"></script>
@@ -17,6 +18,9 @@
   <span class="space"></span>
   <a hidden id="download" href="/api/client" download>↓ Download Linux client</a>
   <button id="settings" hidden>Settings</button>
+  <select id="theme" aria-label="Appearance" title="Appearance on this browser">
+    <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+  </select>
   <button id="logout" hidden>Sign out</button>
 </header>
 <div id="lanNotice" hidden>Unencrypted LAN connection. Use HTTPS for private sign-ins and agent sessions.</div>
@@ -75,7 +79,7 @@
       <label>Agent command access<select name="command_access"></select></label>
       <label>Download Linux client<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
-      <small class="wide">Grants read and write access to every configured storage folder through the Linux app. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
+      <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
@@ -230,6 +234,7 @@
       <div>
         <span id="kicker"></span>
         <h1 id="project">Workspace</h1>
+        <span id="sourceDetail" hidden></span>
         <span id="count"></span>
       </div>
       <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">

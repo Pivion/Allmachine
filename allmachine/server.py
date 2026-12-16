@@ -1,6 +1,7 @@
 """Authenticated dashboard and pull queue. Run one server process per database."""
 
 import asyncio
+import hashlib
 import hmac
 import json
 import time
@@ -62,6 +63,42 @@ class Queue:
             offered, ok = self.storage.refresh()
             self.live["vm"] = (int(time.time()), offered, ok)
             self.metrics["vm"] = self.local_resources.read()
+
+    def project_catalog(self, *, include_private=False):
+        result = {}
+        for name, (path, location) in self.storage.directories.items():
+            result[name] = dict(
+                kind=location["kind"].split("/")[0],
+                folder=location["name"],
+                machine="vm",
+                project=path.name,
+                mounted=True,
+            )
+        for pub in sorted(
+            self.publications.listings(desktop=not include_private),
+            key=lambda p: p.title,
+        ):
+            for folder in pub.projects:
+                suffix = " · " + pub.title
+                key = folder[: 128 - len(suffix)].rstrip() + suffix
+                if key in result:
+                    key = (
+                        key[:110]
+                        + " · "
+                        + hashlib.sha256((pub.identity + folder).encode()).hexdigest()[
+                            :12
+                        ]
+                    )
+                result[key] = dict(
+                    kind="machine",
+                    machine=pub.machine,
+                    folder=pub.name,
+                    project=folder,
+                    mounted=pub.mounted,
+                    desktop=pub.desktop,
+                    identity=pub.identity,
+                )
+        return result
 
     def snapshot(self):
         self.update_local()
@@ -252,8 +289,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     )
     graphics = config.get("graphics")
     storage = Storage(db_path, config)
-    shares = Shares(sites, storage, accounts)
     queue = Queue(db_path, machines, storage, sites)
+    shares = Shares(sites, storage, accounts, queue.machines)
+    queue.publications = shares.publications
     desktops = Desktops(accounts, sites, queue)
     queue.screens = desktops.online
     queue.share_id = shares.identity
@@ -342,10 +380,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if shares.permitted(user):
                             item["share"] = shares.identity(record)
                         locations.append(item)
+                if shares.permitted(user):
+                    locations.extend(
+                        pub.location() for pub in queue.publications.listings()
+                    )
                 return JSONResponse(
                     dict(
                         me=user,
                         locations=locations,
+                        can_publish=shares.permitted(user),
+                        desktop_mounts=queue.publications.desktop_enabled(),
                         desktop=desktop
                         if sites.permits("desktop_access", user)
                         else None,
@@ -361,7 +405,32 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             if action == "state":
                 state = await run_in_threadpool(queue.snapshot)
+                can_mount = site.secure and shares.permitted(user)
+                catalog = queue.project_catalog(include_private=can_mount)
+                if not can_mount:
+                    catalog = {
+                        key: info
+                        for key, info in catalog.items()
+                        if info["kind"] != "machine"
+                    }
+                for info in catalog.values():
+                    info.pop("identity", None)
+                state["project_sources"] = catalog
+                if can_mount:
+                    state["machine_folders"] = [
+                        dict(
+                            name=p.name,
+                            machine=p.machine,
+                            desktop=p.desktop,
+                            mounted=p.mounted,
+                        )
+                        for p in queue.publications.listings()
+                    ]
                 for machine in state["machines"]:
+                    if not can_mount:
+                        machine["on_demand"] = [
+                            name for name in machine["on_demand"] if name in catalog
+                        ]
                     screen = desktops.online.get(machine["id"])
                     if screen and site.secure and sites.permits("remote_access", user):
                         machine["remote"] = "busy" if screen.viewing else "ready"
@@ -513,8 +582,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 site.cookie, secure=site.secure, httponly=True, samesite="strict"
             )
             return response
-        if action == "share-ticket" and not demo:
-            return JSONResponse(shares.ticket(site, user, sid, body))
+        if action in ("share-ticket", "publish-folder") and not demo:
+            return JSONResponse(
+                shares.ticket(site, user, sid, body, publish=action == "publish-folder")
+            )
         if action == "work-target" and not demo:
             if (
                 not site.secure
@@ -566,6 +637,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if name not in (
             "index.html",
             "app.js",
+            "theme.js",
             "remote.html",
             "remote.js",
             "style.css",
@@ -579,6 +651,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]
     if not demo:
         routes.append(WebSocketRoute("/api/share", shares.tunnel))
+        routes.append(WebSocketRoute("/api/folder-stream", queue.publications.stream))
         routes.append(WebSocketRoute("/api/screen", desktops.host))
         routes.append(WebSocketRoute("/api/remote/{machine}", desktops.view))
         novnc = Path(config.get("novnc", "/opt/allmachine/novnc"))

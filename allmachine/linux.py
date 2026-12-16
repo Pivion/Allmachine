@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -55,6 +56,30 @@ QToolTip{color:#173c35;background:white}
 """
 
 
+DARK_STYLE = """
+QWidget{background:#101b1a;color:#e3efeb}
+QFrame#sidebar,QFrame#sidebar QWidget{background:#0b302b}
+QFrame#sidebar QPushButton:checked,QFrame#sidebar QPushButton:hover{background:#25584e}
+QLabel#subtle,QTabBar::tab{color:#abc3bc}
+QLabel#notice{color:#a5edd4;background:#193d34}
+QLabel#warning{background:#4b3023;color:#ffca9d}
+QPushButton,QLineEdit,QComboBox,QSpinBox,QListWidget,QPlainTextEdit,QToolTip{background:#192c29;border-color:#39564e;color:#e6f4ee;selection-background-color:#307c65;selection-color:white}
+QPushButton:hover{background:#28433c}
+QPushButton:disabled,QPushButton#primary:disabled{background:#1b302c;color:#8da8a0;border-color:#304b44}
+QPushButton#primary{background:#197355;border-color:#238264}
+QPushButton#primary:hover{background:#218366}
+QComboBox QAbstractItemView{background:#192c29;color:#e6f4ee;selection-background-color:#215746;selection-color:white}
+QListWidget::item:selected{color:#bcf5dc;background:#205343}
+QProgressBar{background:#29433c}
+QProgressBar::chunk{background:#60caa7}
+QTabWidget::pane{border-color:#39564e}
+QTabBar::tab:selected{color:#8ee4c5;border-color:#72d3ae}
+QCheckBox::indicator:unchecked{width:12px;height:12px;border:1px solid #87a79c;border-radius:3px;background:#1a302b}
+QCheckBox::indicator:checked{width:12px;height:12px;border:1px solid #85e2bc;border-radius:3px;background:#51ca98}
+QCheckBox:disabled{color:#91aba3}
+"""
+
+
 def text(value="", style=""):
     w = W.QLabel(value)
     w.setTextFormat(C.Qt.PlainText)
@@ -100,7 +125,7 @@ def checkbox(title, value=False):
 def choose(title, question):
     return (
         W.QMessageBox.question(
-            None,
+            W.QApplication.activeWindow(),
             title,
             question,
             W.QMessageBox.Yes | W.QMessageBox.No,
@@ -151,6 +176,8 @@ class Window(W.QWidget if W else object):
         self.paths = {}
         self.connections = {}
         self.tunnels = {}
+        self.publishers = {}
+        self.publish_status = {}
         self.mount_links = client.MountLinks(config_dir, Path.home())
         self.shortcuts = {}
         self.setting_up = False
@@ -166,7 +193,10 @@ class Window(W.QWidget if W else object):
         self.setWindowIcon(app_icon())
         self.resize(920, 740)
         self.setMinimumSize(780, 600)
-        self.setStyleSheet(STYLE)
+        self.apply_theme()
+        hints = G.QGuiApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self.apply_theme)
         box = W.QHBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
@@ -573,6 +603,7 @@ class Window(W.QWidget if W else object):
             self.auto_mount()
             self.maybe_start()
             self.resume_desktop()
+            self.resume_publications()
 
         def fail(exc):
             for field in self.auth_fields:
@@ -588,7 +619,7 @@ class Window(W.QWidget if W else object):
             self.report("Stop the worker before signing out.", True)
             return
         if (
-            self.tunnels
+            (self.tunnels or self.publishers)
             and not expired
             and not choose(
                 "Sign out",
@@ -701,7 +732,7 @@ class Window(W.QWidget if W else object):
     def folders_page(self, p):
         p.addWidget(
             text(
-                "Shared folders reconnect at sign-in. Edits save directly on the server. Local folders stay on this PC.",
+                "Connect a folder from another machine or add one from this PC. Edits save directly where the files live.",
                 "subtle",
             )
         )
@@ -717,11 +748,16 @@ class Window(W.QWidget if W else object):
         )
         self.remove = button("Forget", self.forget)
         self.local_btn = button("Add local folder", self.add_folder)
+        self.publish_btn = button("Share folder", self.change_publication)
+        self.publish_note = text("", "subtle")
+        self.open_root = button("Open location", self.open_location)
+        p.addWidget(self.publish_note)
         p.addWidget(self.source_text)
         p.addLayout(
             row(
                 self.local_btn,
                 self.connect_button,
+                self.publish_btn,
                 self.remove,
                 None,
             )
@@ -740,7 +776,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.files, 1)
         self.open_file_btn = button("Open folder", lambda: self.open_file(False), True)
         self.open_editor_btn = button("Open editor", lambda: self.open_file(True))
-        p.addLayout(row(self.open_file_btn, self.open_editor_btn, None))
+        p.addLayout(row(self.open_file_btn, self.open_editor_btn, None, self.open_root))
         p.addSpacing(6)
         p.addWidget(text("Shared folder tools", "section"))
         self.folder_tools = button(
@@ -770,6 +806,14 @@ class Window(W.QWidget if W else object):
         self.locations.clear()
         if not self.portal or self.cfg["mode"] != "browser":
             for item in self.profile.get("locations", []):
+                if item["kind"] == "machine":
+                    if self.own_folder(item):
+                        continue
+                    self.locations.addItem(
+                        item["machine"] + "   /   " + item["folder"],
+                        dict(item, remote=True),
+                    )
+                    continue
                 title = (
                     ("NAS" if item["kind"].startswith("nas") else "Server")
                     + "   /   "
@@ -778,7 +822,13 @@ class Window(W.QWidget if W else object):
                 self.locations.addItem(title, dict(item, remote=True))
             for item in self.cfg["places"]:
                 self.locations.addItem(
-                    ("Mounted" if item["kind"] == "nas" else "Local")
+                    (
+                        "Mounted"
+                        if item["kind"] == "nas"
+                        else "Shared here"
+                        if item.get("publication")
+                        else "Local"
+                    )
                     + "   /   "
                     + item["name"],
                     item,
@@ -811,12 +861,282 @@ class Window(W.QWidget if W else object):
             if any(x["root"] == folder for x in self.cfg["places"]):
                 raise ValueError("This folder is already listed.")
             item["name"] = Path(folder).name or folder
-            self.cfg["places"].append(item)
-            self.save()
-            self.refresh_places()
-            self.locations.setCurrentIndex(self.locations.count() - 1)
+            if self.can_publish():
+                self.offer_folder(item, adding=True)
+            else:
+                self.save_local(item, adding=True)
+                self.report(
+                    "Added privately. To share, sign in with folder access and register this PC in Machines."
+                )
 
         self.background(inspect, add)
+
+    def can_publish(self):
+        return bool(
+            self.portal
+            and self.profile.get("can_publish")
+            and self.machine.get("server") == self.portal.url
+            and self.cfg.get("mode") != "browser"
+        )
+
+    def own_folder(self, item):
+        if not self.can_publish() or item.get("machine") != self.machine.get("machine"):
+            return None
+        return next(
+            (
+                place
+                for place in self.cfg["places"]
+                if place["name"] == item.get("folder")
+                and place["root"] in self.publishers
+                and self.publication_matches(place)
+            ),
+            None,
+        )
+
+    def publication_matches(self, item):
+        opt = item.get("publication", {})
+        return (
+            self.can_publish()
+            and opt.get("server") == self.portal.url
+            and opt.get("user") == self.profile["me"]["name"]
+            and opt.get("machine") == self.machine["machine"]
+        )
+
+    def save_local(self, item, adding=False):
+        if adding:
+            self.cfg["places"].append(item)
+        self.save()
+        self.refresh_places()
+        for index in range(self.locations.count()):
+            if self.locations.itemData(index).get("root") == item["root"]:
+                self.locations.setCurrentIndex(index)
+                break
+
+    def change_publication(self):
+        selected = self.locations.currentData()
+        if not selected or selected.get("remote") or selected.get("kind") != "local":
+            return
+        item = next(x for x in self.cfg["places"] if x["root"] == selected["root"])
+        if item.get("publication"):
+            if not choose(
+                "Stop sharing?",
+                "Disconnect everyone using this folder and keep it private on this PC? Close open files first.",
+            ):
+                return
+            self.stop_publication(item)
+            item.pop("publication")
+            self.save_local(item)
+            self.report("Folder is private on this PC.")
+        elif self.can_publish():
+            self.offer_folder(item)
+        else:
+            self.report(
+                "Sign in with folder access and register this PC in Machines to share this folder.",
+                True,
+            )
+
+    def offer_folder(self, item, adding=False):
+        portal = self.portal
+        machine = dict(self.machine)
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Add local folder" if adding else "Share folder")
+        dialog.setMinimumWidth(435)
+        p = W.QVBoxLayout(dialog)
+        p.setSpacing(14)
+        p.setContentsMargins(22, 22, 22, 22)
+        p.addWidget(text(item["root"], "section"))
+        p.addWidget(
+            text(
+                "Share through "
+                + portal.url
+                + " as "
+                + machine["machine"]
+                + "? Accounts with folder access can read, change and delete files in this folder. Sharing resumes when you sign in again on this PC."
+            )
+        )
+        desktop = checkbox("Also mount on the shared agent desktop")
+        desktop.setEnabled(
+            bool(self.profile.get("desktop_mounts") and self.profile.get("desktop"))
+        )
+        p.addWidget(desktop)
+        p.addWidget(
+            text(
+                "Everyone using the agent desktop can read, edit and delete these files, including users without folder access."
+                if desktop.isEnabled()
+                else "Desktop mounts require server setup and desktop access.",
+                "subtle",
+            )
+        )
+        buttons = row(button("Cancel", dialog.reject), None)
+        if adding:
+            buttons.addWidget(button("Keep private", lambda: dialog.done(2)))
+        buttons.addWidget(button("Share folder", dialog.accept, True))
+        p.addLayout(buttons)
+        decision = dialog.exec()
+        if decision == 2 and adding:
+            self.save_local(item, adding=True)
+            return
+        if (
+            decision != 1
+            or portal is not self.portal
+            or machine != self.machine
+            or not self.can_publish()
+        ):
+            return
+
+        def ready(result):
+            if (
+                self.portal is not portal
+                or machine != self.machine
+                or not self.can_publish()
+                or (not adding and item not in self.cfg["places"])
+            ):
+                return
+            directory, missing = result
+
+            def start():
+                if (
+                    self.portal is not portal
+                    or machine != self.machine
+                    or not self.can_publish()
+                    or (not adding and item not in self.cfg["places"])
+                ):
+                    return
+                item["publication"] = dict(
+                    id=secrets.token_hex(16),
+                    directory=directory,
+                    machine=machine["machine"],
+                    server=portal.url,
+                    user=self.profile["me"]["name"],
+                    desktop=desktop.isChecked(),
+                )
+                self.save_local(item, adding)
+                self.start_publication(item)
+
+            if not missing:
+                start()
+                return
+            if self.setting_up or not choose(
+                "Install sharing tools?",
+                "Install "
+                + ", ".join(missing)
+                + " in your user environment to serve this folder? Linux may request approval for Python support.",
+            ):
+                return
+            self.setting_up = True
+            self.refresh_controls()
+            self.report("Installing sharing tools…")
+
+            def complete(error):
+                self.setting_up = False
+                self.refresh_controls()
+                if error:
+                    self.failed(error)
+                else:
+                    start()
+
+            self.background(
+                lambda: client.setup_tools(missing, screen=True), complete, complete
+            )
+
+        def inspect():
+            missing = []
+            if not client.publisher_python():
+                missing.append("paramiko")
+            if not client.websocket_client():
+                missing.append("websockets")
+            return client.local_folder(item["root"]), missing
+
+        self.background(inspect, ready)
+
+    def stop_publication(self, item):
+        publisher = self.publishers.pop(item["root"], None)
+        self.publish_status.pop(item["root"], None)
+        if publisher:
+            publisher.stop()
+
+    def resume_publications(self):
+        for item in self.cfg["places"]:
+            if self.publication_matches(item):
+                self.start_publication(item)
+
+    def start_publication(self, item):
+        root = item["root"]
+        if root in self.publishers or not self.publication_matches(item):
+            return
+        publisher = client.FolderPublisher(dict(item), dict(self.machine))
+        portal, profile, route = self.portal, self.profile, self.cfg["route"]
+        self.publishers[root] = publisher
+
+        def status(message):
+            if self.publishers.get(root) is publisher:
+                self.publish_status[root] = str(message)
+                self.publication_note(self.locations.currentData())
+                self.report(
+                    item["name"] + " · " + str(message), isinstance(message, Exception)
+                )
+
+        def notify(message):
+            self.pending.put((status, message))
+
+        def finished(error):
+            if self.publishers.get(root) is publisher:
+                status(error or "Stopped")
+                self.publishers.pop(root)
+
+        status("Starting folder sharing…")
+        self.background(
+            lambda: publisher.serve(portal, profile, route, notify), finished, finished
+        )
+
+    def publication_note(self, item):
+        local = bool(item and not item.get("remote") and item["kind"] == "local")
+        opt = item.get("publication") if local else None
+        self.publish_btn.setVisible(local)
+        self.publish_btn.setText("Stop sharing" if opt else "Share folder")
+        self.publish_btn.setEnabled(
+            bool(opt or (self.can_publish() and not self.setting_up))
+        )
+        self.publish_note.setVisible(local)
+        if local:
+            message = (
+                "Private · Sign in and register this PC to share."
+                if not self.can_publish()
+                else "Private · Only on this PC"
+            )
+            if opt:
+                message = self.publish_status.get(
+                    item["root"], "Paused · Sign in with the sharing account."
+                )
+                if opt["desktop"]:
+                    match = next(
+                        (
+                            x
+                            for x in self.profile.get("locations", [])
+                            if x.get("machine") == opt["machine"]
+                            and x.get("folder") == item["name"]
+                        ),
+                        {},
+                    )
+                    message += (
+                        "  ·  Desktop mounted"
+                        if match.get("mounted")
+                        else "  ·  Desktop requested"
+                    )
+            self.publish_note.setText(message)
+
+    def open_location(self):
+        item = self.locations.currentData()
+        place = self.effective(item)
+        if place:
+
+            def launch():
+                projects(place, demo=place["kind"] == "local")
+                subprocess.Popen(
+                    ["/usr/bin/xdg-open", place["root"]], start_new_session=True
+                )
+
+            self.background(launch, lambda _: None)
 
     def effective(self, item):
         if not item:
@@ -832,6 +1152,8 @@ class Window(W.QWidget if W else object):
         )
         self.paths = {}
         item = self.locations.currentData()
+        self.publication_note(item)
+        self.open_root.setEnabled(bool(self.effective(item)))
         self.open_file_btn.setEnabled(False)
         self.open_editor_btn.setEnabled(False)
         browser = bool(self.portal and self.cfg["mode"] == "browser")
@@ -869,7 +1191,7 @@ class Window(W.QWidget if W else object):
             elif item["name"] in self.tunnels:
                 msg = "Connecting through Allmachine…"
             else:
-                msg = "Connect to work on the server’s files with your local apps. Changes save directly to the shared folder."
+                msg = "Connect to edit files directly on the source machine. Keep that machine online."
             self.source_text.setText(msg)
             self.folder_empty.setText(
                 "Projects appear here once this folder is connected."
@@ -955,6 +1277,8 @@ class Window(W.QWidget if W else object):
                 self.report(f"Could not remove the shortcut for {name}. {exc}", True)
 
     def close_shares(self):
+        for item in self.cfg["places"]:
+            self.stop_publication(item)
         for name in list(self.tunnels):
             self.drop_share(name)
 
@@ -964,9 +1288,9 @@ class Window(W.QWidget if W else object):
             return
         if not choose(
             "Forget location",
-            "Close files first. Disconnect and forget this folder on this computer? Your project files will stay on the server."
+            "Close files first. Disconnect and forget this folder on this computer? Files stay on the source machine."
             if item.get("remote")
-            else "Forget this local folder? No files will be deleted.",
+            else "Stop any sharing and forget this local folder? No files will be deleted.",
         ):
             return
         if item.get("remote"):
@@ -975,6 +1299,7 @@ class Window(W.QWidget if W else object):
                 self.cfg["shares"].remove(approved)
             self.drop_share(item["name"])
         else:
+            self.stop_publication(item)
             self.cfg["places"].remove(item)
         self.save()
         self.refresh_places()
@@ -985,6 +1310,7 @@ class Window(W.QWidget if W else object):
         for item in self.profile.get("locations", []):
             if (
                 item.get("available")
+                and not self.own_folder(item)
                 and self.approval(item) in self.cfg["shares"]
                 and item["name"] not in self.tunnels
             ):
@@ -1209,6 +1535,10 @@ class Window(W.QWidget if W else object):
                     ):
                         self.drop_share(old["name"])
             self.profile = profile
+            for place in self.cfg["places"]:
+                if not self.publication_matches(place):
+                    self.stop_publication(place)
+            self.publication_note(self.locations.currentData())
             if self.screen and not self.desktop_allowed():
                 self.disable_desktop()
             self.refresh_controls()
@@ -1245,6 +1575,8 @@ class Window(W.QWidget if W else object):
                 self.server_list.clear()
                 self.route_label.setText("  Reconnecting…")
                 if isinstance(exc, PermissionError):
+                    for place in self.cfg["places"]:
+                        self.stop_publication(place)
                     if self.screen:
                         self.screen.stop()
                     if not self.running():
@@ -1728,6 +2060,7 @@ class Window(W.QWidget if W else object):
         item = dict(server=url, machine=machine, name=name, token=key)
         client.private_json(self.key_path, item)
         self.machine = item
+        self.refresh_places()
         self.refresh_controls()
         self.report(
             "Registered. You can now configure Remote desktop and Worker independently."
@@ -1749,7 +2082,11 @@ class Window(W.QWidget if W else object):
             except (OSError, ValueError) as exc:
                 self.failed(exc)
                 return
+            for place in self.cfg["places"]:
+                self.stop_publication(place)
+                place.pop("publication", None)
             self.machine = {}
+            self.refresh_places()
             self.agent_work.setChecked(False)
             self.cfg.pop("tasks", None)
             self.cfg.pop("worker_root", None)
@@ -1807,6 +2144,11 @@ class Window(W.QWidget if W else object):
                 None,
             )
             if not item:
+                done.set()
+                return
+            own = self.own_folder(item)
+            if own:
+                result.append(dict(own))
                 done.set()
                 return
             name = item["name"]
@@ -1911,7 +2253,31 @@ class Window(W.QWidget if W else object):
         p.addLayout(row(None, self.install_btn))
         p.addStretch()
 
+    def apply_theme(self):
+        value = self.cfg.get("theme", "system")
+        hint = G.QGuiApplication.styleHints()
+        dark = value == "dark" or (
+            value == "system"
+            and hasattr(hint, "colorScheme")
+            and hint.colorScheme() == C.Qt.ColorScheme.Dark
+        )
+        self.setStyleSheet(STYLE + (DARK_STYLE if dark else ""))
+
+    def theme_changed(self):
+        self.cfg["theme"] = self.theme.currentData()
+        self.apply_theme()
+        self.save()
+
     def launcher_settings(self, p):
+        p.addWidget(text("Appearance", "section"))
+        self.theme = W.QComboBox()
+        for value in ("System", "Light", "Dark"):
+            self.theme.addItem(value, value.lower())
+        self.theme.setCurrentIndex(
+            max(0, self.theme.findData(self.cfg.get("theme", "system")))
+        )
+        self.theme.currentIndexChanged.connect(self.theme_changed)
+        p.addWidget(self.theme)
         p.addWidget(text("Project editor", "section"))
         self.editor = line("Optional · select an executable")
         self.editor.setText((self.cfg.get("editor") or [""])[0])
@@ -2114,7 +2480,7 @@ class Window(W.QWidget if W else object):
             self.report("Waiting for the worker to stop…")
             C.QTimer.singleShot(500, self.quit)
             return
-        if self.tunnels and not choose(
+        if (self.tunnels or self.publishers) and not choose(
             "Disconnect folders",
             "Close any open project files first. Disconnect shared folders and quit?",
         ):

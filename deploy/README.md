@@ -135,14 +135,34 @@ Under **Login**, sign in with your dashboard account. Optionally choose **Rememb
 
 1. Configure each NAS or Docker-host location under **Settings → Storage**. Keep the NAS on the server network. The dashboard service account and the desktop both need read and write permissions on the project data.
 2. **Settings → General → Mount folders through Allmachine** defaults to admins. You can enable operators or disable mounting. The account must also have client access. The permission grants read and write access to all configured storage locations, subject to server filesystem permissions. Only enable it for people you trust with those files. Removing a location or revoking access disconnects affected sessions.
-3. On each Linux machine choose **Folders → Connect folder** for each desired location. Setup offers to install any missing tools. To retry, open **Folders → Check connection tools**. Newly connected folders are remembered per account, server and location. **Forget** closes the connection and clears that choice. Local folders added from this PC remain private to this computer.
+3. On each Linux machine choose **Folders → Connect folder** for each desired location. Setup offers to install any missing tools. To retry, open **Folders → Check connection tools**. Newly connected folders are remembered per account, server and location. **Forget** closes the connection and clears that choice. Your own local folders remain private unless you choose to share them.
 4. Save changes directly in the mounted folder. Keep the launcher running. The app reconnects remembered locations after sign-in and retries a lost connection while the session is valid. Close files before signing out, updating or quitting. After a network interruption, reopen affected files and verify unsaved changes. An interrupted write may have failed. There is no offline copy. Symlinks and special files inside shared storage are excluded. For symlink-heavy builds, use the server desktop.
 
 Each connected server location has a shortcut under `~/allmachine-mounts/` on that computer. For example, open `~/allmachine-mounts/Projects` in your file manager to work directly on a location called **Projects**. This works for manual connections, remembered locations and agent requests. If a name is taken, the launcher uses a numbered name such as `Projects (2)`. Disconnecting removes the launcher’s shortcut and leaves the files on the server.
 
+### Share from a Linux PC
+
+Use **Machines** to register the source PC, then choose **Folders → Add local folder** and select a dedicated project parent directory. Choose **Share folder** and approve any missing tools. To share an existing entry, select it under **Folders** and choose **Share folder**. **Keep private** adds a local bookmark only. You can use these features with the worker and remote desktop turned off.
+
+- Another signed-in client with folder permission can select the machine and folder under **Folders** and use **Connect folder**. Everyone with this permission can read, change and delete the contents, including hidden files. Share only directories intended for collaborators. Symlinks, hard-linked files, nested mounts and special files are excluded from machine shares.
+- The dashboard shows immediate project directories and their storage source. For example, a project under a shared `Games` folder on `laptop` shows **laptop · Games**. Files live on that PC. Keep it online and the launcher signed in. Signing out disconnects viewers and mounts. Sharing resumes on the same account, server and registered PC after signing in.
+- Close open files before selecting **Stop sharing**. To change the desktop choice, stop sharing and share again. Other PCs must connect to the newly shared folder again. A moved or replaced directory requires a new selection.
+
+### Mount on the shared agent desktop
+
+Linux clients can share through the standard container. For optional mounts **on the server desktop**, enable the extra Compose settings on a Linux host with `/dev/fuse`. This still runs one container. Run the following in the repository, including `-f compose.override.yaml` before the folders file if you already use an override. Keep the same files on subsequent Compose commands.
+
+```sh
+docker compose -f compose.yaml -f deploy/compose.folders.yaml up -d --build
+```
+
+You can instead merge the entries in [compose.folders.yaml](compose.folders.yaml) into your own `compose.override.yaml`. Keep your existing devices, security options and environment entries. The extra settings expose `/dev/fuse`, grant `SYS_ADMIN` and disable the container's AppArmor profile. This broadens the container's privileges. Enable this only on a trusted host. A dedicated helper handles mounting. The dashboard, SSHFS and desktop run as non-root users. No host service is required.
+
+The source account needs folder and desktop access. When choosing **Share folder**, separately check **Also mount on the shared agent desktop**. Everyone on the desktop can then read, change and delete files, even without client folder permission. Locate the share under `~/Machine folders/<folder> · <machine>`. The server desktop can use these projects for agent work while the source launcher is connected. Keep this option off for client-only sharing.
+
 ### How the connection works
 
-The same transport handles local, NFS and SMB storage. The Linux client runs [SSHFS in passive mode](https://man7.org/linux/man-pages/man1/sshfs.1.html) in the user session. Allmachine serves SFTP inside a secure WebSocket at `/api/share` on the existing dashboard hostname. The server grants a short-lived, single-use ticket for one configured folder and destination. The file service runs without root privileges. Clients need no SSH account, NFS client, matching NAS group or VPN.
+The same transport handles local, machine, NFS and SMB storage. Source PCs open outbound WebSockets to the server at `/api/share` and `/api/folder-stream`. No incoming port is needed on client machines. The Linux client runs [SSHFS in passive mode](https://man7.org/linux/man-pages/man1/sshfs.1.html) in the user session. Allmachine serves SFTP inside a secure WebSocket at `/api/share` on the existing dashboard hostname. The server grants a short-lived, single-use ticket for one configured folder and destination. The file service runs without root privileges. Clients need no SSH account, NFS client, matching NAS group or VPN.
 
 Automatic mode verifies the advertised LAN TLS certificate and prefers the direct server for new connections. If that path is unavailable, the launcher uses its sign-in address. An active connection stays on its current route until it disconnects. The account session and ticket requests use the sign-in address. A private-only address requires LAN access.
 

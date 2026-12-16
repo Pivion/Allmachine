@@ -1,0 +1,11 @@
+# Optional. Enables real mounts on the shared desktop without a host service.
+services:
+  allmachine:
+    environment:
+      MACHINE_FOLDERS: "1"
+    devices:
+      - /dev/fuse:/dev/fuse:rw
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor=unconfined

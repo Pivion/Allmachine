@@ -529,6 +529,74 @@ class ClientTests(unittest.TestCase):
     "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
 )
 class NativeWorkflowTest(unittest.TestCase):
+    def test_theme_and_local_sharing_consent(self):
+        gui = linux.W.QApplication.instance() or linux.W.QApplication([])
+        url = "https://work.example.org"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            root = Path(tmp)
+            client.private_json(
+                root / "preferences.json", dict(check_updates=False, mode="files")
+            )
+            win = linux.Window(root, root, dict(url=url))
+            self.assertEqual(win.theme.currentData(), "system")
+            win.theme.setCurrentText("Dark")
+            self.assertIn(linux.DARK_STYLE, win.styleSheet())
+            self.assertEqual(json.loads(win.path.read_text())["theme"], "dark")
+            win.closing = True
+            win.close()
+            win = linux.Window(root, root, dict(url=url))
+            self.assertEqual(win.theme.currentData(), "dark")
+            win.theme.setCurrentText("Light")
+            self.assertNotIn(linux.DARK_STYLE, win.styleSheet())
+            win.portal = client.Portal(url)
+            win.machine = dict(server=url, machine="pc")
+            win.profile = dict(
+                me=dict(name="alice", role="admin"),
+                can_publish=True,
+                desktop_mounts=True,
+                desktop="/desktop/",
+                locations=[],
+            )
+            win.background = lambda fn, cb, fail=None: cb(fn())
+
+            def local(name):
+                (root / name).mkdir()
+                return dict(root=str(root / name), kind="local", name=name)
+
+            decisions = iter([2, 1, 1])
+            checks = []
+
+            def respond(dialog):
+                box = dialog.findChild(linux.W.QCheckBox)
+                checks.append((box.isEnabled(), box.isChecked()))
+                if len(checks) == 3:
+                    box.setChecked(True)
+                return next(decisions)
+
+            with (
+                patch.object(linux.W.QDialog, "exec", respond),
+                patch.object(win, "start_publication") as start,
+                patch.object(client, "publisher_python", return_value="/bin/python"),
+                patch.object(client, "websocket_client", return_value=True),
+            ):
+                first, second, third = map(local, ["Private", "Client", "Desktop"])
+                win.offer_folder(first, adding=True)
+                start.assert_not_called()
+                self.assertNotIn("publication", first)
+                win.offer_folder(second, adding=True)
+                self.assertFalse(second["publication"]["desktop"])
+                win.offer_folder(third, adding=True)
+                self.assertTrue(third["publication"]["desktop"])
+                self.assertEqual(start.call_count, 2)
+                self.assertEqual(checks, [(True, False)] * 3)
+            win.portal = None
+            win.closing = True
+            win.close()
+            gui.processEvents()
+
     def test_password_survives_restart_and_can_be_forgotten(self):
         gui = linux.W.QApplication.instance() or linux.W.QApplication([])
         url = "https://work.example.org"

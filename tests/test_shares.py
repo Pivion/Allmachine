@@ -61,6 +61,26 @@ class ShareTests(unittest.TestCase):
             setup_token=TOKEN,
         )
 
+    def test_publisher_in_launcher_update(self):
+        import io
+        import sys
+        from zipfile import ZipFile
+
+        from allmachine.download import launcher_update
+
+        package = self.root / "package"
+        with ZipFile(io.BytesIO(launcher_update()[1])) as archive:
+            archive.extractall(package)
+        with patch.object(client, "__file__", str(package / "client.py")):
+            fd = os.open(self.folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with client.FolderPublisher.open_service(sys.executable, fd) as helper:
+                    output, _ = helper.communicate(timeout=10)
+                    self.assertEqual(output, b"ready\n")
+                    self.assertEqual(helper.returncode, 0)
+            finally:
+                os.close(fd)
+
     def test_requirements(self):
         for tool, expected in [
             ("apt-get", "sshfs"),
@@ -286,6 +306,165 @@ class ShareTests(unittest.TestCase):
                         stdout=subprocess.DEVNULL,
                     )
             self.portal.logout()
+            self.assertTrue(share.stopped.wait(10))
+            self.assertIsNone(client.mount_info(share.target))
+        finally:
+            share.stop()
+            share.stopped.wait(5)
+
+    def publishing(self, desktop=False):
+        self.online()
+        self.source = self.root / "Laptop"
+        (self.source / "Game").mkdir(parents=True)
+        record = self.portal.call(
+            "machine", dict(op="create", id="laptop", name="Rare laptop")
+        )
+        self.machine = dict(server=self.url, machine="laptop", token=record["key"])
+        self.export = dict(
+            root=str(self.source),
+            name="Laptop",
+            kind="local",
+            publication=dict(
+                machine="laptop",
+                id="a" * 32,
+                user=USER["name"],
+                server=self.url,
+                directory=client.local_folder(self.source),
+                desktop=desktop,
+            ),
+        )
+        self.pub = client.FolderPublisher(self.export, self.machine)
+        self.messages = []
+
+        def run():
+            try:
+                self.pub.serve(self.portal, self.profile, "auto", self.messages.append)
+            except Exception as exc:
+                self.messages.append(str(exc))
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 4)
+        self.addCleanup(self.pub.stop)
+        self.second = client.Portal(self.url)
+        self.second.sign_in(**USER)
+        for _ in range(90):
+            self.other = self.second.call("client-info")
+            items = [
+                entry
+                for entry in self.other["locations"]
+                if entry["kind"] == "machine" and entry["count"]
+            ]
+            if items:
+                self.published = items[0]
+                return
+            time.sleep(0.1)
+        self.fail(str(self.messages))
+
+    def test_published_folder_permissions_and_duplex(self):
+        from websockets.exceptions import ConnectionClosed
+
+        self.publishing()
+        locations = self.other["locations"]
+        self.assertNotIn(str(self.root), str(locations))
+        self.assertEqual(self.published["machine"], "laptop")
+        self.assertFalse(self.published["desktop"])
+        state = self.second.call("state")
+        self.assertNotIn(self.machine["token"], str(state))
+        self.assertEqual(state["project_sources"]["Game"]["kind"], "local")
+        self.assertEqual(
+            state["project_sources"]["Game · Laptop · laptop"]["machine"], "laptop"
+        )
+        self.assertNotIn(str(self.root), str(state))
+        self.portal.call(
+            "manage",
+            dict(op="create", role="operator", name="other", password=USER["password"]),
+        )
+        restricted = client.Portal(self.url)
+        info = restricted.sign_in("other", USER["password"])
+        self.assertFalse(info["can_publish"])
+        self.assertNotIn(self.published["share"], str(info))
+        self.assertNotIn(
+            "Game · Laptop · laptop", restricted.call("state")["project_sources"]
+        )
+        with self.assertRaises(ValueError):
+            restricted.call(
+                "share-ticket", dict(origin=self.url, share=self.published["share"])
+            )
+        with self.assertRaises(ValueError):
+            self.portal.call(
+                "publish-folder",
+                dict(
+                    origin=self.url,
+                    machine="laptop",
+                    key="wrong",
+                    id="0" * 32,
+                    name="Test",
+                ),
+            )
+        (self.source / "Outside").symlink_to(self.folder)
+        (self.root / "secret").write_text("private")
+        (self.source / "hardlink").hardlink_to(self.root / "secret")
+        streams = []
+        for _ in range(2):
+            sock, _ = client.share_socket(
+                self.second, self.other, self.published["share"], "auto"
+            )
+            self.addCleanup(sock.close)
+            streams.append((sock, paramiko.SFTPClient(Wire(sock))))
+        first, second = [pair[1] for pair in streams]
+        self.assertEqual(first.listdir("/"), ["Game"])
+        for path in ("/../secret", "/Outside/test", "/hardlink"):
+            with self.assertRaises(OSError):
+                first.open(path, "w")
+        with self.assertRaises(OSError):
+            first.remove("/hardlink")
+        with self.assertRaises(OSError):
+            first.rename("/Outside", "/Link")
+        self.assertEqual((self.root / "secret").read_text(), "private")
+        with first.open("Game/readme", "wb") as file:
+            file.write(b"hello world")
+        with second.open("Game/readme", "rb") as file:
+            self.assertEqual(file.read(), b"hello world")
+        second.rename("Game/readme", "Game/hello")
+        self.assertEqual((self.source / "Game/hello").read_text(), "hello world")
+        self.assertFalse((self.folder / "Game/hello").exists())
+        self.portal.call("machine", dict(op="rotate", id="laptop"))
+        for sock, _ in streams:
+            with self.assertRaises(ConnectionClosed):
+                sock.recv(timeout=7)
+        self.assertNotIn(self.published["share"], str(self.second.call("client-info")))
+
+    def test_published_folder_stops_and_pins_directory(self):
+        self.publishing()
+        self.pub.stop()
+        for _ in range(50):
+            if self.published["share"] not in str(self.second.call("client-info")):
+                break
+            time.sleep(0.1)
+        with self.assertRaises(ValueError):
+            self.second.call(
+                "share-ticket", dict(origin=self.url, share=self.published["share"])
+            )
+        self.source.rename(self.root / "Previous")
+        self.source.mkdir()
+        with self.assertRaisesRegex(ValueError, "changed"):
+            client.FolderPublisher(self.export, self.machine).serve(
+                self.portal, self.profile, "auto", self.messages.append
+            )
+
+    @unittest.skipUnless(
+        os.environ.get("TEST_FUSE") == "1", "requires a Linux desktop FUSE session"
+    )
+    def test_mount_from_another_machine(self):
+        self.publishing()
+        share = client.Share(self.url, self.published["share"], USER["name"])
+        try:
+            place = share.start(self.second, self.other, "auto")
+            path = Path(place["root"]) / "Game" / "save.txt"
+            path.write_text("test")
+            self.assertEqual((self.source / "Game/save.txt").read_text(), "test")
+            self.pub.stop()
             self.assertTrue(share.stopped.wait(10))
             self.assertIsNone(client.mount_info(share.target))
         finally:

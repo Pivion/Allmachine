@@ -128,8 +128,9 @@ Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
 Register the computer under Worker or import a private registration.
-Use Share desktop to make your open Linux session available from the
-dashboard. Linux may ask to install TigerVNC or approve screen access.
+Use Preferences → Install VNC tools to prepare this computer for desktop
+sharing. Worker → Share desktop also offers setup on first use. Sharing
+requires a separate confirmation and may request Linux screen access.
 
 Enable work allows anyone on the server desktop to run any command as
 your user, including outside project folders. Only enable it on a trusted

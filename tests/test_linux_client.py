@@ -104,6 +104,44 @@ class MountLinkTests(unittest.TestCase):
 
 
 class ClientTests(unittest.TestCase):
+    def test_native_x11_binary_preferred_to_package_wrapper(self):
+        with (
+            patch.object(client, "wayland", return_value=False),
+            patch.object(
+                client.shutil, "which", side_effect=lambda name: "/usr/bin/" + name
+            ),
+        ):
+            binary = client.screen_server()
+            self.assertEqual(binary, "/usr/bin/X0tigervnc")
+            args = client.screen_command(binary, Path("/tmp/desktop"))
+            self.assertIn("-SendCutText=0", args)
+            self.assertIn("-AcceptCutText=0", args)
+            self.assertEqual(args[args.index("-rfbport") + 1], "-1")
+
+    def test_vnc_install_only_missing_tools_for_session(self):
+        for wayland, tool, package in (
+            (True, "wayland_vnc", "tigervnc-wayland-server"),
+            (False, "x11_vnc", "tigervnc-x11-server"),
+        ):
+            with (
+                patch.object(client, "wayland", return_value=wayland),
+                patch.object(client, "screen_server", side_effect=[None, "vnc"]),
+                patch.object(client, "websocket_client", return_value=None),
+                patch.object(client, "setup_tools") as install,
+            ):
+                client.setup_screen()
+                install.assert_called_once_with([tool, "websockets"], screen=True)
+                self.assertEqual(
+                    client.packages([tool], lambda p: p == "/usr/bin/dnf")[-1], package
+                )
+        with (
+            patch.object(client, "screen_server", return_value="vnc"),
+            patch.object(client, "websocket_client", return_value=object()),
+            patch.object(client, "setup_tools") as install,
+        ):
+            client.setup_screen()
+            install.assert_not_called()
+
     def test_existing_install(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "preferences.json"
@@ -287,6 +325,33 @@ class NativeWorkflowTest(unittest.TestCase):
                     ),
                 ):
                     wait(lambda: server.started)
+                    with (
+                        patch.object(
+                            client, "screen_requirements", return_value=["wayland_vnc"]
+                        ),
+                        patch.object(
+                            client,
+                            "packages",
+                            return_value=[
+                                "/usr/bin/dnf",
+                                "install",
+                                "tigervnc-wayland-server",
+                            ],
+                        ),
+                        patch.object(
+                            client, "setup_screen", return_value=None
+                        ) as install,
+                        patch.object(client, "ScreenShare") as share,
+                        patch("allmachine.linux.choose", side_effect=[False, True]),
+                    ):
+                        win.vnc_btn.click()
+                        install.assert_not_called()
+                        win.vnc_btn.click()
+                        wait(lambda: not win.setting_up)
+                        install.assert_called_once()
+                        share.assert_not_called()
+                        self.assertFalse(win.sharing())
+                        self.assertIn("ready", win.notice.text())
                     owner = client.Portal(url)
                     owner.call("setup", {**USER, "token": TOKEN})
                     owner.call(

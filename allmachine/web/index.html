@@ -44,6 +44,7 @@
     <button data-panel="machinePane">Machines</button>
     <button data-panel="users">Users</button>
     <button data-panel="devicePane">This browser</button>
+    <button data-panel="graphicsPane">Graphics</button>
     <button data-panel="hostPane">Docker</button>
     <button data-panel="myAccount">My account</button>
   </nav>
@@ -107,6 +108,32 @@
       <label class="wide">Remote screen URL (optional)<input name="screen" placeholder="https://desktop.example.com"></label>
       <button class="primary" id="saveWorker">Add machine</button><button type="button" id="cancelWorker" hidden>Cancel</button>
     </form>
+  </section>
+  <section class="pane" id="graphicsPane" hidden>
+    <h2>Server graphics</h2>
+    <p>These settings control the shared Selkies desktop. Connected Linux machines use their own graphics hardware.</p>
+    <form id="graphicsForm" class="fields">
+      <label class="wide">GPU device<select name="node" required></select></label>
+      <label class="check wide"><input name="render" type="checkbox">Accelerate desktop rendering</label>
+      <small id="rendererStatus" class="wide"></small>
+      <label class="check wide"><input name="encode" type="checkbox">Use hardware video encoding</label>
+      <small id="encoderStatus" class="wide"></small>
+      <small class="wide">Applying changes restarts Allmachine, closes the shared desktop and briefly disconnects mounted folders. Save your work first.</small>
+      <button class="primary">Apply and restart</button>
+      <button type="button" id="refreshGraphics">Refresh status</button>
+    </form>
+    <div id="noGraphics" hidden>
+      <h3>Software rendering and encoding</h3>
+      <p>Docker has no GPU attached. For an Intel or AMD GPU, check the render node on the Docker host with <code>ls /dev/dri/renderD*</code>.</p>
+    </div>
+    <details id="gpuMapping">
+      <summary>Attach a GPU in Docker</summary>
+      <form class="fields" id="mapGraphics">
+        <label class="wide">Host render node<input name="device" required value="/dev/dri/renderD128" pattern="/dev/dri/renderD[0-9]{3}"></label>
+        <small class="wide">Merge the device mapping into compose.override.yaml, keeping any existing storage mappings. Run <code>docker compose up -d</code> on the host. The first mapped GPU is used automatically on a new installation.</small>
+        <button>Download GPU mapping</button>
+      </form>
+    </details>
   </section>
   <section class="pane" id="hostPane" hidden>
     <h2>Docker host</h2>

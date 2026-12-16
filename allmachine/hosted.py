@@ -1,6 +1,7 @@
 """Single-container production entry point."""
 
 import asyncio
+import json
 import os
 import signal
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ import uvicorn
 
 from . import agent
 from .common import load
+from .graphics import Graphics
 from .local_tls import certificate
 from .server import create_app
 
@@ -59,6 +61,11 @@ def main():
     config = dict(
         url=os.environ["PUBLIC_URL"],
         local=True,
+        graphics=Graphics(
+            state / "graphics.json",
+            **json.loads(os.environ["GRAPHICS"]),
+            restart=lambda: os.kill(os.getpid(), signal.SIGTERM),
+        ),
         desktop_profile=os.environ.get("DESKTOP_PROFILE", "clean"),
         apt_packages=os.environ.get("APT_PACKAGES", ""),
         lan_ip=lan_ip,

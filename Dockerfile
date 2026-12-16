@@ -54,4 +54,4 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8790
 HEALTHCHECK --interval=20s --timeout=6s --start-period=45s --retries=4 CMD ["python3","/opt/allmachine/container/health.py"]
-ENTRYPOINT ["/usr/bin/python3","/opt/allmachine/container/start.py"]
+ENTRYPOINT ["/usr/bin/python3","-m","container.start"]

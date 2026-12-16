@@ -1,11 +1,15 @@
 """Keep server credentials outside of the desktop user and supervise both services."""
 
+import json
 import os
 import secrets
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
+
+from allmachine import graphics
 
 state = Path("/var/lib/allmachine")
 link = Path("/opt/allmachine/workspace")
@@ -38,10 +42,28 @@ desktop_env = dict(
     SELKIES_ALLOWED_ORIGINS=url,
     SELKIES_ENABLE_INTERNAL_TURN="false",
 )
+nodes = graphics.devices()
+active = graphics.read_settings(state / "graphics.json", nodes)
+graphics.REPORT.unlink(missing_ok=True)
+groups = {5, 29, 44, 992, 996, 1000, gid}
+if active["node"] and (active["render"] or active["encode"]):
+    render_gid = nodes[active["node"]]
+    if render_gid:
+        groups.add(render_gid)
+for key in (
+    "SELKIES_RENDER_DRI",
+    "SELKIES_ENCODE_DRI",
+    "SELKIES_GPU_ID",
+    "DRI_NODE",
+    "DRINODE",
+):
+    desktop_env.pop(key, None)
+desktop_env.update(graphics.environment(active))
+print("Allmachine graphics", active)
 desk = dict(
     user=1000,
     group=1000,
-    extra_groups=sorted({5, 29, 44, 992, 996, 1000, gid}),
+    extra_groups=sorted(groups),
     cwd=home,
     env=desktop_env,
 )
@@ -74,6 +96,7 @@ try:
                 "BIND_ADDRESS": os.environ.get("BIND_ADDRESS", "127.0.0.1"),
                 "PROJECT_GID": str(gid),
                 "DESKTOP_KEY": internal,
+                "GRAPHICS": json.dumps({"active": active, "nodes": list(nodes)}),
                 "PATH": "/usr/bin:/bin",
                 "PYTHONUNBUFFERED": "1",
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -82,10 +105,12 @@ try:
     )
     children.append(subprocess.Popen(["/etc/container-entrypoint.sh"], **desk))
     extras = subprocess.Popen(["bash", "/opt/allmachine/container/prepare.sh"], **desk)
+    probe = dict(desk, env=dict(desktop_env, DISPLAY=":20", LC_ALL="C"))
+    threading.Thread(target=graphics.measure, args=(active, probe), daemon=True).start()
     while not stopping and all(c.poll() is None for c in children):
         extras.poll()
         time.sleep(1)
-    if not stopping:
+    if not stopping and children[0].poll() != 0:
         raise SystemExit("Allmachine service exited unexpectedly")
 finally:
     for child in children:

@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from starlette.testclient import TestClient
 
-from allmachine import updates
+from allmachine import graphics, updates
 from allmachine.download import client_zip, launcher_update
 from allmachine.local_tls import certificate
 from allmachine.server import create_app
@@ -36,6 +36,13 @@ class AdminTest(unittest.TestCase):
             desktop_key="internal-only",
             lan_cert=dict(pem="public", fingerprint="abcd"),
         )
+        node = "/dev/dri/renderD128"
+        self.cfg["graphics"] = graphics.Graphics(
+            self.base / "graphics.json",
+            dict(node=node, render=True, encode=True),
+            [node],
+            lambda: None,
+        )
         self.app = self.open()
         self.c = self.client(URL)
         self.assertNotIn("storage", self.c.get("/api/bootstrap").json())
@@ -62,6 +69,55 @@ class AdminTest(unittest.TestCase):
 
     def settings(self):
         return self.c.get("/api/settings").json()
+
+    def test_graphics_persistence_validation_and_job_guard(self):
+        gpu = self.cfg["graphics"]
+        initial = self.settings()["graphics"]
+        self.assertEqual(initial["active"], gpu.active)
+        self.assertEqual(initial["nodes"], gpu.nodes)
+        self.assertFalse(
+            self.post("graphics", dict(values=gpu.active, restart=True)).json()[
+                "restarting"
+            ]
+        )
+        values = dict(gpu.active, render=False)
+        self.post("graphics", dict(values=values), 400)
+        for changes in (
+            dict(node="/tmp/not-a-gpu"),
+            dict(render=1),
+            dict(encode="yes"),
+            dict(extra=1),
+        ):
+            self.post(
+                "graphics", dict(values=dict(values, **changes), restart=True), 400
+            )
+        from allmachine.accounts import transaction
+
+        with transaction(self.base / "jobs.sqlite") as db:
+            db.execute("INSERT INTO jobs (status) VALUES ('running')")
+        body = dict(values=values, restart=True)
+        self.post("graphics", body, 409)
+        self.assertFalse(gpu.path.exists())
+        with transaction(self.base / "jobs.sqlite") as db:
+            db.execute("UPDATE jobs SET status='success'")
+        self.assertTrue(self.post("graphics", body).json()["restarting"])
+        self.assertEqual(graphics.read_settings(gpu.path, gpu.nodes), values)
+        self.assertEqual(gpu.path.stat().st_mode & 0o777, 0o600)
+        self.post("graphics", body, 409)
+
+    def test_graphics_modes(self):
+        gpu = self.cfg["graphics"]
+        cpu = graphics.read_settings(gpu.path, [])
+        self.assertFalse(cpu["render"] or cpu["encode"])
+        self.assertEqual(graphics.read_settings(gpu.path, gpu.nodes), gpu.active)
+        for render in (True, False):
+            for encode in (True, False):
+                env = graphics.environment(
+                    dict(gpu.active, render=render, encode=encode)
+                )
+                self.assertEqual("SELKIES_RENDER_DRI" in env, render)
+                self.assertEqual("SELKIES_ENCODE_DRI" in env, encode)
+                self.assertEqual(env.get("SELKIES_GPU_ID") == "-1", not encode)
 
     def test_new_hostname_persists_without_lockout(self):
         new = "https://next.example.com"
@@ -156,7 +212,8 @@ class AdminTest(unittest.TestCase):
         other = self.client(URL)
         self.post("login", {**ADMIN, "name": "reader"}, client=other)
         self.assertIsNone(other.get("/api/settings").json()["configuration"])
-        for action in ("machine", "configure", "browse"):
+        self.assertIsNone(other.get("/api/settings").json()["graphics"])
+        for action in ("machine", "configure", "browse", "graphics"):
             self.post(action, {}, 403, other)
         general = self.settings()["configuration"]["general"]
         general.update(

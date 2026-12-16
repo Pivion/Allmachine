@@ -82,7 +82,7 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length);
+    link.hidden=id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
@@ -100,6 +100,7 @@ function renderAdmin(data){
   }));
   loadValues("#generalForm",config.general);
   loadValues("#hostForm",data.container);
+  if(data.graphics)renderGraphics(data.graphics);
   editLocation(null);
   $("#locationList").replaceChildren(...data.locations.map((loc,i)=>{
     const row=el("div",undefined,"member");
@@ -189,6 +190,46 @@ handleForm("#workerConfig",values=>{
   const text=Object.entries(data).map(([k,v])=>k+" = "+JSON.stringify(v)).join("\n");
   downloadFile("worker-"+data.machine+".toml",text+'\n\n# Define approved commands locally under [tasks."Project name"].\n[tasks]\n');
   $("#workerDialog").close();
+});
+function renderGraphics(data){
+  const attached=data.nodes.length>0;
+  $("#graphicsForm").hidden=!attached;
+  $("#noGraphics").hidden=attached;
+  $("#gpuMapping").open=!attached;
+  if(!attached)return;
+  const {active,probe}=data;
+  controls("#graphicsForm","node").replaceChildren(...data.nodes.map(node=>new Option(node,node)));
+  loadValues("#graphicsForm",active);
+  const render=$("#rendererStatus"),encode=$("#encoderStatus");
+  render.textContent=probe?(probe.accelerated?"GPU":"Software")+" · "+probe.renderer:"Checking OpenGL. Refresh after the desktop starts.";
+  if(probe && !probe.renderer)render.textContent="The display did not respond. Try turning off desktop acceleration and applying the change.";
+  encode.textContent=!active.encode?"Software encoding selected.":!probe?"Checking hardware support…":probe.vaapi?"VA-API H.264 available. Selkies uses software if the selected codec is unsupported.":"Hardware H.264 unavailable. Selkies can fall back to software.";
+}
+$("#refreshGraphics").onclick=()=>settings();
+handleForm("#mapGraphics",v=>{
+  if(!/^\/dev\/dri\/renderD[0-9]{3}$/.test(v.device))throw new Error("Choose a DRM render node.");
+  downloadMapping({services:{allmachine:{devices:[v.device+":"+v.device+":rw"]}}});
+});
+handleForm("#graphicsForm",async values=>{
+  const matches=data=>Object.entries(values).every(([key,value])=>data.active[key]===value);
+  if(matches(adminData.graphics))return status("These graphics settings are already active.");
+  if(!confirm("Restart Allmachine now? This closes the shared desktop and temporarily disconnects all mounted folders. Save your work first."))return;
+  busy=true;
+  try{
+    const reply=await request("graphics",{values,restart:true});
+    if(!reply.restarting)return await settings("Graphics settings are already active.");
+    status("Restarting Allmachine. Waiting for the desktop…");
+    for(let i=0;i<45;i++){
+      await new Promise(resolve=>setTimeout(resolve,2000));
+      let data;
+      try{data=await request("settings");}catch{continue;}
+      if(data.graphics && matches(data.graphics) && data.graphics.probe){
+        await refresh();
+        return await settings("Allmachine restarted. Graphics settings applied.");
+      }
+    }
+    throw new Error("Settings saved. Check Docker status and refresh when the desktop is ready.");
+  }finally{busy=false;}
 });
 function ipv4(value){
   const parts=value.split(".");

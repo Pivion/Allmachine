@@ -759,18 +759,25 @@ def screen_server():
     prefix = "w0" if wayland() else "x0"
     local = Path.home() / ".local/share/allmachine/tools" / (prefix + "vncserver")
     return (
-        shutil.which(prefix + "vncserver")
+        # Debian and Ubuntu wrap the X11 server in a script that rejects raw RFB options.
+        shutil.which(prefix.upper() + "tigervnc")
+        or shutil.which(prefix + "vncserver")
         or shutil.which(prefix + "tigervncserver")
         or (str(local) if local.is_file() and os.access(local, os.X_OK) else None)
     )
 
 
-def setup_screen():
+def screen_requirements():
     missing = []
     if not screen_server():
         missing.append("wayland_vnc" if wayland() else "x11_vnc")
     if not websocket_client():
         missing.append("websockets")
+    return missing
+
+
+def setup_screen():
+    missing = screen_requirements()
     if missing:
         setup_tools(missing, screen=True)
     if not screen_server():
@@ -793,7 +800,7 @@ def screen_command(binary, path):
         "None",
         *(
             ["-SendCutText=0", "-AcceptCutText=0"]
-            if Path(binary).name.startswith("x0")
+            if Path(binary).name.lower().startswith("x0")
             else []
         ),
     ]

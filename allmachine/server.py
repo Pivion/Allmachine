@@ -1,5 +1,6 @@
 """Authenticated dashboard and pull queue. Run one server process per database."""
 
+import asyncio
 import hmac
 import json
 import time
@@ -301,6 +302,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         db_path,
         config.get("lan_port", 8791) if cert else None,
     )
+    graphics = config.get("graphics")
     storage = Storage(db_path, config)
     shares = Shares(sites, storage, accounts)
     queue = Queue(db_path, machines, storage, sites)
@@ -453,6 +455,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin
                         else [],
                         configuration=sites.describe() if admin else None,
+                        graphics=graphics.describe() if admin and graphics else None,
                         container=dict(
                             desktop_profile=config.get("desktop_profile", "clean"),
                             apt_packages=config.get("apt_packages", ""),
@@ -581,6 +584,12 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             return JSONResponse(
                 await run_in_threadpool(storage.browse, body.get("storage"))
             )
+        if action == "graphics" and graphics:
+            changed = await run_in_threadpool(graphics.save, body, db_path)
+            if changed:
+                # Finish the HTTP response before the supervisor stops this container.
+                asyncio.get_running_loop().call_later(1, graphics.restart)
+            return JSONResponse(dict(restarting=changed))
         if action == "configure":
             return JSONResponse(await run_in_threadpool(sites.save, body, site))
         if action == "machine":

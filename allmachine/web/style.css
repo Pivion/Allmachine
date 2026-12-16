@@ -106,6 +106,10 @@ dialog{border:none;border-radius:16px;padding:24px;min-width:min(360px,92vw);col
 dialog::backdrop{background:#182f2c70}
 @media(max-width:640px){header{gap:8px}header button,header a{padding:8px 10px}#download{order:6;width:100%;text-align:center}.pane{padding:14px}#changeStorage .disk{grid-template-columns:1fr}#login{margin:20px auto}}
 
+#gpuMapping{margin-top:24px;padding-top:16px;border-top:1px solid var(--line)}
+#gpuMapping summary{cursor:pointer;color:var(--accent);font-weight:550}
+#mapGraphics{margin-top:16px}
+#graphicsForm small{margin-top:-8px}
 .disk details{grid-column:1/-1}
 .disk summary{cursor:pointer;font-size:13px;font-weight:550;color:var(--accent)}
 .disk details>*:not(summary){display:block;margin-top:10px}

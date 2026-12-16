@@ -21,6 +21,10 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
 5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Existing installations can use the built-in updater.
 
+## GPU acceleration
+
+Open **Settings → Graphics** to select a mapped GPU and control desktop rendering and video encoding independently. New installations can run on the CPU. [Attach a GPU](deploy/README.md#gpu-acceleration) to enable acceleration for the shared server desktop.
+
 ## Linux desktop client
 
 | Section | What you can do |
@@ -29,7 +33,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 | Projects | Select a location and click **Connect folder**. Find connected locations under `~/allmachine-mounts/` and open projects in your file manager or editor. |
 | Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
 | Worker | Register a machine, choose a project folder, enable remote work or share the current desktop. |
-| Preferences | Choose the editor, LAN or public route, tray behavior and updates. Check or install connection tools. |
+| Preferences | Choose the editor, LAN or public route, tray behavior and updates. Install folder or VNC tools on demand. |
 
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 

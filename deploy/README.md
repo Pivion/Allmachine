@@ -102,6 +102,25 @@ Select **Storage → NAS share → Attach a new NFS share**. Enter a unique loca
 
 Docker mounts new exports. The application has no host mount privileges or Docker socket. For authenticated SMB or custom NFS options use a host mount.
 
+## GPU acceleration
+
+In **Settings → Graphics** an administrator can enable GPU rendering for the server desktop and hardware video encoding for Selkies independently. The panel reports the OpenGL renderer and checks for H.264 support through VA-API. Connected Linux clients continue using their own graphics devices.
+
+1. For an Intel or AMD GPU, check `ls -l /dev/dri/renderD*` on the Docker host. In a VM, pass the GPU through to the VM first and check that its driver has loaded.
+2. Select **Attach a GPU in Docker**, enter the render node and download the mapping. Merge it into `compose.override.yaml` alongside your existing storage entries. For example, a single GPU may use this mapping.
+
+```yaml
+services:
+  allmachine:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128:rw
+```
+
+3. Save your work and run `docker compose up -d`. Docker grants access to the selected render node. Allmachine detects the render node’s group ID and adds it to the desktop session. Both options default to enabled with a mapped GPU. For a CPU-only deployment, omit the device mapping.
+4. Use **Apply and restart** to change the settings. This closes the shared desktop and briefly disconnects mounts. Wait for jobs to finish first. The settings persist in the dashboard data volume. Keep the Compose restart policy so the container starts again automatically.
+
+Hardware support varies by driver and codec. With a browser stream open, use `docker compose logs allmachine | grep -F '[X11] Encoder:' | tail -1` to check the encoder in use. A software fallback can still appear when the GPU cannot encode the requested format. To detach a GPU, remove its device mapping on the Docker host and recreate the container.
+
 ## Linux client and additional machines
 
 ### Install and sign in
@@ -160,7 +179,7 @@ A command with no project runs in the client's home. Executables and arguments a
 
 ### Open a client desktop
 
-In **Worker** on the registered Linux computer, select **Share desktop**. The client can install missing TigerVNC components on supported distributions. X11 requires x0vncserver and Wayland requires w0vncserver with a compatible compositor or RemoteDesktop portal. Some releases lack Wayland packages. Grant any desktop permission prompt locally. The existing session must remain open. Sharing can run independently from the worker and stops on sign-out or quit.
+Use **Preferences → Install VNC tools** to check or install TigerVNC and WebSockets before signing in. The launcher asks before installing system packages. This step leaves screen sharing off. In **Worker** on the registered Linux computer, select **Share desktop**. If tools are missing the launcher offers setup first, then asks separately before sharing. X11 requires x0vncserver and Wayland requires w0vncserver with a compatible compositor or RemoteDesktop portal. Some releases lack Wayland packages. Grant any desktop permission prompt locally. The existing session must remain open. Sharing can run independently from the worker and stops on sign-out or quit.
 
 In the HTTPS dashboard, select the machine and choose **Open remote desktop**. Only one viewer connects at a time. Use **View only**, **Full screen** or **Disconnect** in the viewer. **Stop sharing** in the client or tray removes access. **Settings → General → Open client desktops** grants access to admins by default. All connections go through the Allmachine HTTPS endpoint. The Linux client runs [TigerVNC](https://github.com/TigerVNC/tigervnc) over a private Unix socket with TCP disabled and opens an outbound secure WebSocket. The browser uses [noVNC](https://github.com/novnc/noVNC) from the image. No VNC port or additional proxy configuration is needed when the existing proxy handles WebSockets. The server and TLS-terminating proxies are trusted with screen and input data.
 

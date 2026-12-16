@@ -1084,6 +1084,47 @@ class Window(W.QWidget if W else object):
     def sharing(self):
         return self.screen is not None
 
+    def setup_vnc(self, after=None):
+        if self.setting_up or self.installing or self.sharing():
+            return
+        missing = client.screen_requirements()
+        session = "Wayland" if client.wayland() else "X11"
+        if not missing:
+            self.report(f"TigerVNC and WebSockets are ready for {session}.")
+            if after:
+                after()
+            return
+        try:
+            command = client.packages(missing)
+        except ValueError as exc:
+            self.failed(exc)
+            return
+        components = [command[-1]] if command else []
+        if "websockets" in missing:
+            components.append("Python WebSockets")
+        if not choose(
+            "Install VNC tools?",
+            f"Install {', '.join(components)} for {session} on this computer? Linux may request administrator approval. Installing these tools leaves desktop sharing off.",
+        ):
+            return
+        self.setting_up = True
+        self.report("Installing VNC tools…")
+        self.worker_controls()
+        self.scan()
+
+        def finished(error):
+            self.setting_up = False
+            self.worker_controls()
+            self.scan()
+            if error:
+                self.failed(error)
+                return
+            self.report(f"TigerVNC and WebSockets are ready for {session}.")
+            if after:
+                after()
+
+        self.background(client.setup_screen, finished, finished)
+
     def toggle_screen(self):
         if self.screen:
             self.screen.stop()
@@ -1096,9 +1137,12 @@ class Window(W.QWidget if W else object):
         ):
             self.report("Sign in and register this computer under Worker first.", True)
             return
+        if client.screen_requirements():
+            self.setup_vnc(self.toggle_screen)
+            return
         if not choose(
             "Share this desktop?",
-            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. Allmachine will offer to install missing TigerVNC components. Approve the Linux screen-sharing prompt if shown.",
+            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. Approve the Linux screen-sharing prompt if shown.",
         ):
             return
         screen = client.ScreenShare()
@@ -1117,9 +1161,6 @@ class Window(W.QWidget if W else object):
             self.pending.put((update, message))
 
         def share():
-            if not client.screen_server() or not client.websocket_client():
-                notify("Installing missing desktop-sharing components…")
-                client.setup_screen()
             if not screen.stop_event.is_set():
                 screen.serve(machine, cert, notify)
 
@@ -1160,6 +1201,9 @@ class Window(W.QWidget if W else object):
         self.import_btn.setEnabled(
             not active and not registered and not self.registering
         )
+        self.vnc_btn.setEnabled(
+            not self.setting_up and not self.sharing() and not self.installing
+        )
         self.screen_btn.setText("Stop sharing" if self.sharing() else "Share desktop")
         self.screen_btn.setEnabled(
             self.sharing()
@@ -1167,6 +1211,7 @@ class Window(W.QWidget if W else object):
                 valid
                 and self.portal
                 and self.profile.get("can_share")
+                and not self.setting_up
                 and not self.installing
             )
         )
@@ -1197,6 +1242,7 @@ class Window(W.QWidget if W else object):
             not active
             and not self.sharing()
             and not self.installing
+            and not self.setting_up
             and not self.checking
         )
         self.install_btn.setToolTip(
@@ -1556,6 +1602,20 @@ class Window(W.QWidget if W else object):
         )
         p.addLayout(
             row(button("Check connection tools", lambda: self.setup_connection()), None)
+        )
+        p.addWidget(text("Remote desktop", "section"))
+        self.vnc_btn = button("Install VNC tools", lambda: self.setup_vnc())
+        p.addLayout(
+            row(
+                self.vnc_btn,
+                (
+                    text(
+                        "Check or install TigerVNC and WebSockets for this computer. Use Worker → Share desktop to start sharing.",
+                        "subtle",
+                    ),
+                    1,
+                ),
+            )
         )
         p.addWidget(text("Project editor", "section"))
         self.editor = line("Optional · select an executable")

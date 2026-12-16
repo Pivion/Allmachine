@@ -2,14 +2,70 @@
 
 import json
 import os
+import shutil
 import signal
+import ssl
 import subprocess
 import threading
+import time
 from collections import deque
 from pathlib import Path
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 
 from .common import label, projects, web_url
+
+
+class Resources:
+    """CPU, memory and system disk usage, as whole percentages."""
+
+    def __init__(self):
+        self.previous = None
+        self.last = 0
+        self.sample = {}
+
+    def read(self):
+        if time.monotonic() - self.last < 1:
+            return dict(self.sample)
+        data = {}
+        try:
+            values = list(
+                map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9])
+            )
+            total, idle = sum(values), sum(values[3:5])
+            if self.previous and total > self.previous[0]:
+                data["cpu"] = max(
+                    0,
+                    min(
+                        100,
+                        round(
+                            100
+                            * (
+                                1
+                                - (idle - self.previous[1]) / (total - self.previous[0])
+                            )
+                        ),
+                    ),
+                )
+            self.previous = total, idle
+            mem = {
+                line.split(":")[0]: int(line.split()[1])
+                for line in Path("/proc/meminfo").read_text().splitlines()
+                if line.startswith(("MemTotal:", "MemAvailable:"))
+            }
+            data["memory"] = round(100 * (1 - mem["MemAvailable"] / mem["MemTotal"]))
+            disk = shutil.disk_usage("/")
+            data["disk"] = round(100 * disk.used / disk.total)
+        except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError):
+            pass
+        self.last = time.monotonic()
+        self.sample = data
+        return dict(data)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -17,7 +73,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def tick(url, token, body):
+def tick(url, token, body, certificate=None):
     request = Request(
         url + "/api/worker",
         json.dumps(body, ensure_ascii=False).encode(),
@@ -27,7 +83,12 @@ def tick(url, token, body):
             "Authorization": "Bearer " + token,
         },
     )
-    with build_opener(NoRedirect()).open(request, timeout=8) as response:
+    handlers = [NoRedirect()]
+    if certificate:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=certificate)
+        handlers += [ProxyHandler({}), HTTPSHandler(context=context)]
+    with build_opener(*handlers).open(request, timeout=8) as response:
         return json.load(response)
 
 
@@ -91,7 +152,7 @@ def run_job(config, job, output, *, demo=False):
         return False
 
 
-def serve(config, *, demo=False, stop=None):
+def serve(config, *, demo=False, stop=None, notify=None):
     url = web_url(config["url"], origin=True, demo=demo)
     if not label(config["machine"]) or len(config["token"]) < 32:
         raise ValueError("Check worker ID and secret")
@@ -99,20 +160,41 @@ def serve(config, *, demo=False, stop=None):
         for t in tasks:
             command(config, p, t)
     stop = stop or threading.Event()
+    resources = Resources()
     job = None
     thread = None
     result = []
     output = deque(maxlen=32)
-    while not stop.is_set():
+
+    def publish(text):
+        if notify:
+            notify(text)
+
+    while not stop.is_set() or job:
         try:
-            names = projects(config, demo=demo)
+            names = projects(config, demo=demo) if config.get("root") else {}
+            if config.get("approved_only"):
+                names = {
+                    name: path
+                    for name, path in names.items()
+                    if name in config["tasks"]
+                }
             offered = {p: list(config["tasks"].get(p, {})) for p in names}
-            mounted = True
+            mounted = bool(config.get("root"))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             print("Storage unavailable:", exc, flush=True)
             offered = {}
             mounted = False
-        body = dict(machine=config["machine"], projects=offered, mounted=mounted)
+        if stop.is_set() and not job:
+            break
+        body = dict(
+            machine=config["machine"],
+            projects=offered,
+            mounted=mounted,
+            monitoring=not bool(config.get("root")),
+        )
+        if config.get("metrics", True):
+            body["metrics"] = resources.read()
         if job:
             status = (
                 "running" if thread.is_alive() else ("success" if result else "failed")
@@ -120,15 +202,41 @@ def serve(config, *, demo=False, stop=None):
             tail = b"".join(output.copy())[-8192:].decode(errors="replace")
             body["report"] = dict(id=job["id"], status=status, log=tail)
         try:
-            reply = tick(url, config["token"], body)
+            reply = tick(url, config["token"], body, config.get("certificate"))
         except (OSError, ValueError) as exc:
+            publish("Cannot connect · " + str(exc))
             print("Coordinator unavailable:", exc, flush=True)
+            if stop.is_set() and (not thread or not thread.is_alive()):
+                break
             stop.wait(0.5 if demo else 5)
             continue
+        publish(
+            "Connected · monitoring only"
+            if not config.get("root")
+            else ("Connected" if mounted else "Storage unavailable")
+        )
         if job and status != "running":
             job = None
         elif not job and reply.get("job"):
             job = reply["job"]
+            if stop.is_set():
+                try:
+                    tick(
+                        url,
+                        config["token"],
+                        dict(
+                            body,
+                            report=dict(
+                                id=job["id"],
+                                status="failed",
+                                log="Worker stopped before launch.",
+                            ),
+                        ),
+                        config.get("certificate"),
+                    )
+                except (OSError, ValueError):
+                    pass
+                break
             result.clear()
             output.clear()
 
@@ -138,4 +246,9 @@ def serve(config, *, demo=False, stop=None):
 
             thread = threading.Thread(target=execute)
             thread.start()
-        stop.wait(0.5 if demo else 3)
+        if job:
+            publish("Running " + job["project"] + " · " + job["task"])
+        if stop.is_set() and job:
+            thread.join(1)
+        else:
+            stop.wait(0.5 if demo else 3)

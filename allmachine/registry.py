@@ -101,4 +101,6 @@ def manage(queue, body):
             queue.machines[machine] = dict(name=name, screen=screen, key_hash=digest)
         if op != "update":
             queue.live.pop(machine, None)
+            queue.metrics.pop(machine, None)
+            queue.monitoring.discard(machine)
     return result

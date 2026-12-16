@@ -171,7 +171,7 @@ function renderWorkers(){
   const workers=current.machines.filter(m=>m.id!=="vm");
   $("#workerList").replaceChildren(...workers.map(m=>{
     const row=el("div",undefined,"member");
-    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?"Online":"Offline"),
+    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":"Offline"),
       actionButton("Edit",()=>editWorker(m)),
       actionButton("Rotate key",async()=>{
         if(confirm("Replace the worker key for "+m.name+"? Install the new file on this machine."))await workerAction({op:"rotate",id:m.id});

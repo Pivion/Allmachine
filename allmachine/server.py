@@ -19,6 +19,7 @@ from .download import client_zip, launcher_update
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
+from .worker import Resources
 
 ASSETS = Path(__file__).with_name("web")
 MAX_LOG = 8192
@@ -39,6 +40,9 @@ class Queue:
         self.machines = machines
         # A restart requires workers to announce their mounts again.
         self.live = {}
+        self.metrics = {}
+        self.monitoring = set()
+        self.local_resources = Resources()
         with transaction(path) as db:
             registry.load_registry(db, self.machines)
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
@@ -50,6 +54,7 @@ class Queue:
         if self.storage.roots:
             offered, ok = self.storage.refresh()
             self.live["vm"] = (int(time.time()), offered, ok)
+            self.metrics["vm"] = self.local_resources.read()
 
     def snapshot(self):
         self.update_local()
@@ -67,6 +72,10 @@ class Queue:
                         screen=info.get("screen"),
                         online=now - seen < self.sites.general["offline_seconds"],
                         mounted=mounted,
+                        monitoring=key in self.monitoring,
+                        metrics=self.metrics.get(key, {})
+                        if now - seen < self.sites.general["offline_seconds"]
+                        else {},
                         projects=projects,
                     )
                 )
@@ -131,10 +140,22 @@ class Queue:
         now = int(time.time())
         mounted = body.get("mounted") is True
         report = body.get("report")
+        metrics = body.get("metrics", {})
+        if not isinstance(metrics, dict) or any(
+            key not in ("cpu", "memory", "disk")
+            or type(value) is not int
+            or not 0 <= value <= 100
+            for key, value in metrics.items()
+        ):
+            raise HTTPException(400, "Invalid resource measurements.")
         with transaction(self.path) as db:
             if not registry.authorized(self.machines.get(machine), auth):
                 raise HTTPException(401, "Unknown worker")
             self.live[machine] = now, offered if mounted else {}, mounted
+            self.metrics[machine] = metrics
+            self.monitoring.discard(machine)
+            if not mounted and body.get("monitoring") is True:
+                self.monitoring.add(machine)
             if report is not None:
                 if (
                     not isinstance(report, dict)
@@ -264,11 +285,52 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         "Content-Disposition": 'attachment; filename="Allmachine-LAN.crt"'
                     },
                 )
+            if action == "client-info" and not demo:
+                if not site.secure or not sites.permits("client_access", user):
+                    raise HTTPException(403, "Use an approved account over HTTPS.")
+                direct = sites.direct and sites.network["lan_enabled"]
+                locations = []
+                if operator:
+                    for record in await run_in_threadpool(storage.describe):
+                        item = {
+                            k: record[k]
+                            for k in (
+                                "name",
+                                "kind",
+                                "filesystem",
+                                "available",
+                                "count",
+                            )
+                        }
+                        if record["filesystem"] in ("nfs", "nfs4"):
+                            item.update(
+                                source=record["source"], folder=record["folder"]
+                            )
+                        locations.append(item)
+                return JSONResponse(
+                    dict(
+                        me=user,
+                        locations=locations,
+                        desktop=desktop
+                        if sites.permits("desktop_access", user)
+                        else None,
+                        lan=sites.direct.origin if direct else None,
+                        certificate=cert["pem"] if direct else None,
+                        primary=sites.network["primary"],
+                        can_register=bool(
+                            admin and sites.network["primary"].startswith("https://")
+                        ),
+                    )
+                )
             if action == "state":
                 state = await run_in_threadpool(queue.snapshot)
                 if not operator:
                     for m in state["machines"]:
-                        m.update(screen=None, projects={k: [] for k in m["projects"]})
+                        m.update(
+                            screen=None,
+                            metrics={},
+                            projects={k: [] for k in m["projects"]},
+                        )
                     for job in state["jobs"]:
                         job["log"] = "Operator access required."
                 return JSONResponse(

@@ -45,6 +45,10 @@ function choose(next,host) {
   showError("");
   draw();
 }
+function resourceSummary(machine){
+  if(!machine.online||!machine.metrics)return "";
+  return [["cpu","CPU"],["memory","RAM"],["disk","Disk"]].filter(([key])=>Number.isInteger(machine.metrics[key])).map(([key,title])=>title+" "+machine.metrics[key]+"%").join(" · ");
+}
 function draw() {
   const {machines,jobs,demo,desktop}=current;
   const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
@@ -79,7 +83,9 @@ function draw() {
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
-    text.append(el("small",!m.online?"Offline":!m.mounted?(m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable"):!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage!=="nas"?"Ready · Storage connected":"Ready · NAS mounted"));
+    text.append(el("small",!m.online?"Offline":m.monitoring?"Online · Monitoring only":!m.mounted?(m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable"):!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage!=="nas"?"Ready · Storage connected":"Ready · NAS mounted"));
+    const usage=resourceSummary(m);
+    if(usage)text.append(el("small",usage,"usage"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
     button.setAttribute("aria-pressed",m.id===target);
     button.onclick=()=>choose(project,m.id);

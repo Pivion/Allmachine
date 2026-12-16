@@ -91,16 +91,38 @@ Docker mounts new exports. The application has no host mount privileges or Docke
 
 ## Linux client and additional machines
 
-Click **Download Linux client** and extract the ZIP on a Linux computer with Python 3.11+, Tk, util-linux and xdg-utils. Run `python3 run.py` from the extracted Allmachine directory. Run `sh install.sh` to add it to the application menu. **Preferences** lets you choose browser-only access, an existing local folder or a mounted NAS folder. The latter triggers a configured automount and verifies its source. Use the same share on each computer to see the same saved files. Keep build caches local when possible.
+### Install and sign in
 
-Launcher 0.2.1 and later check for updates over verified HTTPS. **Update** downloads a versioned package, checks its SHA-256 digest and expected file list, and restarts the launcher. Local preferences and the server address are preserved. Only install updates from a server you trust. In Preferences you can disable startup checks or check manually from the launcher. Admins can turn off the public, code-only update feed under **Settings → General**. The authenticated client ZIP also contains the configured address and installer. Worker credentials are delivered separately.
+Download the client from the dashboard, extract the ZIP, and run `sh install.sh` in the extracted Allmachine directory. Install Python 3.11+, xdg-utils, util-linux and either a distribution PySide6 package or Python venv and pip support. The installer uses system PySide6 when available. Otherwise, it installs PySide6 Essentials in a virtual environment under `~/.local/share/allmachine/venv`. With system PySide6 you can also run `python3 run.py` from the extracted directory.
 
-To run builds or tests on a stronger machine, configure a worker on that machine. The launcher alone opens files and the website. A worker polls the dashboard and runs only tasks defined in its own local config. Build scripts execute project code, so use trusted projects and an unprivileged account.
+Choose **Connection** and enter your HTTPS address, username and password. Sign-in uses a separate in-memory session. The client never saves the password. If using a self-signed private address, select the verified certificate from **Settings → This browser**. Opening the dashboard or desktop in a browser may require its own sign-in. Automatic mode checks the advertised LAN endpoint against the certificate received from your authenticated server before choosing a direct browser route. When unavailable it uses your configured server address. Use the public HTTPS address at sign-in to keep that fallback available.
 
-1. Set a primary HTTPS site in **Settings → Web access**. Register a machine under **Settings → Machines** and download its private worker file. Specify the project root on that machine and the exact mount source reported by `findmnt`. For a subdirectory, add `mount` with the actual mount point.
-2. Keep the worker file private. The key is issued only once. To replace it, rotate the key under Machines and install the new file on that worker. The optional screen address points to a separately secured remote display. Existing `workers.toml` entries are supported. Dashboard edits or removal override those entries.
-3. Adapt the task definitions in [worker.example.toml](worker.example.toml) locally. Use absolute executables with separate arguments. The downloaded config starts without runnable tasks.
-4. From the extracted client run `python3 run-worker.py /path/to/worker.toml`. Alternatively adapt the [user service](allmachine-worker.service) for a checkout. Only run one process per worker ID.
+### Connect storage
+
+Admins and operators can discover configured locations. Server-only local folders open in the agent desktop. To work on this PC, add one or more local folders and existing NAS mounts under **Projects**. Local folders are independent on each machine. Use the same NAS project parent on each computer to share saved files.
+
+For on-demand NFSv4 on systemd Linux, install polkit, iproute2 and the distribution’s NFS client (`nfs-utils` or `nfs-common`). Select the advertised NAS, then **Connect NFS**. Review the export and authorize the system mount locally. Each approved share gets a dedicated target under `/run`. A transient [systemd automount](https://man7.org/linux/man-pages/man1/systemd-mount.1.html) mounts on access and expires after five minutes idle. Approval is specific to the server and export. The client remembers the choice, but polkit may prompt again after a reboot. **Forget** clears the association and leaves active files and system mounts alone. The client never modifies fstab. Use **Use existing mount** for custom mount options, SMB, or a separately mounted parent export.
+
+File access follows NAS permissions. Ensure that each computer's user and group IDs have appropriate access to the project folders. Never grant a user broad permissions just to fix a single project's access. Verify writes on a scratch file before starting work.
+
+### Away from home
+
+Connect your existing VPN before opening the share. A routed VPN such as [Tailscale with a subnet router](https://tailscale.com/docs/features/subnet-routers) can provide access to private addresses. Limit access to the needed hosts and check the [TrueNAS allowed networks and hosts](https://www.truenas.com/docs/scale/shares/nfs/addingnfsshares/). Do not publish NFS through internet port forwarding. The dashboard HTTPS proxy only serves the app and remote desktop.
+
+The client accepts private IPv4 exports using an interface shared with the verified direct server, or the exact trusted VPN interface selected in **Preferences**. If your VPN only routes the NAS, enter the interface name (for example `wg0` or `tailscale0`) before connecting. Allmachine does not install or manage a VPN. The mount uses hard NFS semantics. Unreachable servers may block filesystem operations. Close files before disconnecting. For slow or unstable connections use the remote desktop so project I/O stays on the server LAN.
+
+### Run a worker
+
+1. On the powerful machine, sign in with an administrator account. Use **Worker → Register** to create a unique ID and display name. Alternatively, an admin can register the machine under **Settings → Machines** and supply a private worker file. **Import file** reads its identity and key only. Keep the primary server URL consistent across both devices.
+2. Start with **Monitoring only**, or choose a mounted NAS folder. **Add task** allows a project, task name, absolute executable and arguments. Only approve trusted tools and code. Use an unprivileged user. Arguments are passed directly without shell expansion.
+3. Choose whether to report CPU, memory and disk usage or start the worker after signing in. Click **Start worker**. Only approved projects and tasks are advertised. Start tasks from the dashboard on the laptop. Stop the worker to edit tasks. Stopping lets the current job finish.
+4. Supported desktops show a system tray icon. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
+
+The worker key lives in a user-private `~/.config/allmachine/machine.json`. Forgetting the registration removes that computer's local copy. Revoke or rotate it under **Settings → Machines**. Commands and mount choices live in `preferences.json`. Keep secrets out of task arguments and output. Existing workers can still use [worker.example.toml](worker.example.toml) with `python3 run-worker.py /path/to/worker.toml`, or adapt the [user service](allmachine-worker.service) for a checkout. Run one worker per ID.
+
+### Launcher updates
+
+**Preferences → Check for updates** contacts the original configured HTTPS update source. Stop the worker before installing an update. The installer checks the version, SHA-256 digest and expected package file list and preserves local settings. Only update from a trusted server. Administrators can disable the code-only feed under **Settings → General**. Existing version 0.2.1 clients can upgrade in place. If the Qt interface is unavailable following an upgrade, install PySide6 or run the latest ZIP installer once.
 
 By default the dashboard shows the latest 25 jobs with up to 8 KiB of output per job. Keep secrets out of task output. A worker goes offline after about 20 seconds without a heartbeat. A queued task waits for that host. Check the original machine for running processes after a disconnect. An idle worker marks its previous unfinished task interrupted.
 

@@ -1,107 +1,1501 @@
-"""First-run and preferences dialog for the downloadable Linux application."""
+"""Linux desktop frontend. Networking and filesystem probes run off the UI thread."""
 
 import json
+import os
+import re
+import shlex
+import socket
 import subprocess
+import sys
+import threading
+import time
+import webbrowser
 from pathlib import Path
-from tkinter import BooleanVar, StringVar, Tk, filedialog, messagebox, ttk
+from queue import Empty, SimpleQueue
 
-from .client import launch
+from . import client, updates
+from .common import load, projects
+from .worker import Resources
+
+try:
+    from PySide6 import QtCore as C
+    from PySide6 import QtGui as G
+    from PySide6 import QtWidgets as W
+except ImportError:
+    C = G = W = None
+
+
+STYLE = """
+QWidget{background:#f5f8f6;color:#173c35;font-size:14px;}
+QFrame#sidebar,QFrame#sidebar QWidget{background:#103f36;color:#d9f4e9}
+QFrame#sidebar QPushButton{text-align:left;padding:11px 15px;border:none;color:#c2e0d5;font-weight:600}
+QFrame#sidebar QPushButton:checked,QFrame#sidebar QPushButton:hover{background:#285e51;color:white}
+QFrame#sidebar QLabel#brand{color:#f2fff9;font-size:22px;font-weight:700}
+QFrame#sidebar QLabel#subtle{font-size:12px;color:#a6d8c6}
+QLabel#heading{font-size:26px;font-weight:700;letter-spacing:-0.8px}
+QLabel#section{font-size:16px;font-weight:650}
+QLabel#subtle{color:#536e65;font-size:13px}
+QLabel#notice{color:#185343;background:#e1f1ea;border-radius:8px;padding:10px}
+QLabel#warning{background:#ffeadc;color:#8e421f;border-radius:8px;padding:10px}
+QPushButton{border:1px solid #bfd4ca;background:white;border-radius:8px;padding:9px 14px;font-weight:550}
+QPushButton:hover{background:#e8f4ee} QPushButton:disabled{color:#869d94;background:#f1f5f4}
+QPushButton#primary{background:#14624f;color:white;border:1px solid #14624f}
+QPushButton#primary:hover{background:#0d493c} QPushButton#primary:disabled{background:#7d9d90;border-color:#7d9d90}
+QLineEdit,QComboBox,QSpinBox,QListWidget{padding:9px;border-radius:8px;border:1px solid #c8d9d2;background:white;selection-background-color:#175c4c;selection-color:white}
+QLineEdit:focus,QComboBox:focus,QListWidget:focus{border-color:#40826e}
+QComboBox QAbstractItemView{background:white;selection-background-color:#d6ede1;selection-color:#163c34}
+QListWidget{padding:6px;outline:none}
+QListWidget::item{padding:10px;border-radius:6px} QListWidget::item:selected{color:#125445;background:#d9efe5}
+QProgressBar{border:0;border-radius:4px;background:#dce7e1;max-height:8px}
+QProgressBar::chunk{background:#249174;border-radius:4px}
+QCheckBox{spacing:8px} QScrollArea{border:0}
+QToolTip{color:#173c35;background:white}
+"""
+
+
+def text(value="", style=""):
+    w = W.QLabel(value)
+    w.setTextFormat(C.Qt.PlainText)
+    w.setWordWrap(True)
+    w.setObjectName(style)
+    return w
+
+
+def button(name, callback, primary=False):
+    w = W.QPushButton(name)
+    if primary:
+        w.setObjectName("primary")
+    w.clicked.connect(lambda checked=False: callback())
+    return w
+
+
+def line(hint=""):
+    w = W.QLineEdit()
+    w.setPlaceholderText(hint)
+    w.setClearButtonEnabled(True)
+    return w
+
+
+def row(*items):
+    layout = W.QHBoxLayout()
+    layout.setSpacing(9)
+    for item in items:
+        if item is None:
+            layout.addStretch()
+        elif isinstance(item, tuple):
+            layout.addWidget(*item)
+        else:
+            layout.addWidget(item)
+    return layout
+
+
+def checkbox(title, value=False):
+    w = W.QCheckBox(title)
+    w.setChecked(value)
+    return w
+
+
+def choose(title, question):
+    return (
+        W.QMessageBox.question(
+            None,
+            title,
+            question,
+            W.QMessageBox.Yes | W.QMessageBox.No,
+            W.QMessageBox.No,
+        )
+        == W.QMessageBox.Yes
+    )
+
+
+def app_icon():
+    pix = G.QPixmap(64, 64)
+    pix.fill(C.Qt.transparent)
+    painter = G.QPainter(pix)
+    painter.setRenderHint(G.QPainter.Antialiasing)
+    painter.setPen(C.Qt.NoPen)
+    painter.setBrush(G.QColor("#155d4d"))
+    painter.drawRoundedRect(1, 1, 62, 62, 16, 16)
+    painter.setPen(
+        G.QPen(G.QColor("#9ae7c7"), 5, C.Qt.SolidLine, C.Qt.RoundCap, C.Qt.RoundJoin)
+    )
+    for y in (22, 34, 46):
+        painter.drawPolyline(
+            G.QPolygon([C.QPoint(13, y), C.QPoint(32, y - 10), C.QPoint(51, y)])
+        )
+    painter.end()
+    return G.QIcon(pix)
+
+
+class Window(W.QWidget if W else object):
+    def __init__(self, base, config_dir, site):
+        super().__init__()
+        self.base = base
+        self.site = site
+        self.path = config_dir / "preferences.json"
+        self.key_path = config_dir / "machine.json"
+        self.cfg = client.settings(self.path, site)
+        self.machine = (
+            json.loads(self.key_path.read_text()) if self.key_path.exists() else {}
+        )
+        self.portal = None
+        self.profile = {}
+        self.nearby = False
+        self.closing = False
+        self.polling = False
+        self.generation = 0
+        self.auto_pending = False
+        self.list_id = 0
+        self.paths = {}
+        self.connections = {}
+        self.mounting = set()
+        self.mount_lock = threading.Lock()
+        self.registering = False
+        self.pending = SimpleQueue()
+        self.sampler = Resources()
+        self.worker = None
+        self.stop_event = threading.Event()
+        self.info = None
+        self.installing = False
+        self.setWindowTitle("Allmachine")
+        self.setWindowIcon(app_icon())
+        self.resize(920, 740)
+        self.setMinimumSize(780, 600)
+        self.setStyleSheet(STYLE)
+        box = W.QHBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        sidebar = W.QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(204)
+        nav = W.QVBoxLayout(sidebar)
+        nav.setContentsMargins(16, 28, 16, 22)
+        nav.setSpacing(7)
+        nav.addWidget(text(" Allmachine", "brand"))
+        self.route_label = text("  Disconnected", "subtle")
+        nav.addWidget(self.route_label)
+        nav.addSpacing(22)
+        self.stack = W.QStackedWidget()
+        self.links = []
+        self.pages = {}
+        for name, make in (
+            ("Connection", self.connection_page),
+            ("Projects", self.projects_page),
+            ("Machines", self.machines_page),
+            ("Worker", self.worker_page),
+            ("Preferences", self.preferences_page),
+        ):
+            tab = button(name, lambda n=name: self.go(n))
+            tab.setCheckable(True)
+            nav.addWidget(tab)
+            self.links.append(tab)
+            page = W.QWidget()
+            layout = W.QVBoxLayout(page)
+            layout.setContentsMargins(30, 26, 30, 20)
+            layout.setSpacing(12)
+            layout.addWidget(text(name, "heading"))
+            make(layout)
+            scroll = W.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(page)
+            self.pages[name] = self.stack.addWidget(scroll)
+        nav.addStretch()
+        self.account = text("  Signed out", "subtle")
+        nav.addWidget(self.account)
+        self.web = button("Dashboard  ↗", self.open_dashboard)
+        self.desktop = button("Agent desktop  ↗", self.open_desktop)
+        nav.addWidget(self.web)
+        nav.addWidget(self.desktop)
+        nav.addWidget(text("  Launcher " + updates.VERSION, "subtle"))
+        box.addWidget(sidebar)
+        right = W.QVBoxLayout()
+        right.setSpacing(0)
+        right.addWidget(self.stack, 1)
+        self.notice = text(
+            "Sign in to discover projects and machines, or use local folders.", "notice"
+        )
+        self.notice.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
+        self.notice.setMaximumHeight(95)
+        notice_row = row(self.notice)
+        notice_row.setContentsMargins(28, 0, 28, 18)
+        right.addLayout(notice_row)
+        box.addLayout(right, 1)
+        self.init_tray()
+        self.timer = C.QTimer(self)
+        self.timer.timeout.connect(self.drain)
+        self.timer.start(90)
+        self.heartbeat = C.QTimer(self)
+        self.heartbeat.timeout.connect(self.monitor)
+        self.heartbeat.start(3000)
+        self.last_sync = 0
+        self.refresh_places()
+        self.worker_controls()
+        self.go("Connection")
+        self.monitor()
+        if self.cfg["check_updates"]:
+            self.check_update(True)
+
+    def go(self, name):
+        self.stack.setCurrentIndex(self.pages[name])
+        for item in self.links:
+            item.setChecked(item.text() == name)
+
+    def report(self, message, error=False):
+        self.notice.setText(str(message)[:350])
+        self.notice.setObjectName("warning" if error else "notice")
+        self.notice.style().polish(self.notice)
+
+    def background(self, job, ok, fail=None):
+        def work():
+            try:
+                result = job()
+                self.pending.put((ok, result))
+            except Exception as exc:
+                self.pending.put((fail or self.failed, exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def failed(self, exc):
+        self.report(str(exc), True)
+
+    def drain(self):
+        for _ in range(40):
+            try:
+                callback, value = self.pending.get_nowait()
+            except Empty:
+                break
+            try:
+                callback(value)
+            except Exception as exc:
+                self.failed(exc)
+        marker = self.path.parent / "show-window"
+        if marker.is_file():
+            marker.unlink(missing_ok=True)
+            self.restore()
+
+    def save(self):
+        client.private_json(self.path, self.cfg)
+
+    def connection_page(self, p):
+        p.addWidget(
+            text(
+                "Sign in with your dashboard account. Your password is never saved.",
+                "subtle",
+            )
+        )
+        self.server = line("https://work.example.com")
+        self.server.setText(self.cfg["server"])
+        self.username = line("Username")
+        self.username.setText(self.cfg.get("username", ""))
+        self.password = line("Password")
+        self.password.setEchoMode(W.QLineEdit.Password)
+        self.password.returnPressed.connect(self.sign_in)
+        self.cert_path = line("Optional · certificate for a private HTTPS address")
+        self.cert_path.setText(self.cfg.get("cert_path", ""))
+        self.mode = W.QComboBox()
+        for title, mode in [
+            ("Projects and desktop", "files"),
+            ("Browser access only", "browser"),
+            ("Projects, desktop and worker setup", "worker"),
+        ]:
+            self.mode.addItem(title, mode)
+        self.mode.setCurrentIndex(
+            max(0, self.mode.findData(self.cfg.get("mode", "files")))
+        )
+        self.login = button("Sign in", self.sign_in, True)
+        self.signout = button("Sign out", self.sign_out)
+        self.signout.hide()
+        self.auth_fields = [
+            self.server,
+            self.username,
+            self.password,
+            self.mode,
+            self.cert_path,
+        ]
+        for title, field in [
+            ("Server address", self.server),
+            ("Username", self.username),
+            ("Password", self.password),
+            ("Use this computer for", self.mode),
+        ]:
+            p.addWidget(text(title))
+            p.addWidget(field)
+        self.cert_button = button("Choose certificate", self.pick_cert)
+        p.addLayout(row((self.cert_path, 1), self.cert_button))
+        p.addLayout(
+            row(
+                self.login,
+                self.signout,
+                button("Local projects", lambda: self.go("Projects")),
+                None,
+            )
+        )
+        p.addStretch()
+        p.addWidget(
+            text(
+                "When away from home, use the public dashboard. Direct NAS access also requires a private route to your NAS, such as a VPN.",
+                "subtle",
+            )
+        )
+
+    def pick_cert(self):
+        filename, _ = W.QFileDialog.getOpenFileName(
+            self,
+            "Select the verified LAN certificate",
+            "",
+            "Certificates (*.crt *.pem)",
+        )
+        if filename:
+            self.cert_path.setText(filename)
+
+    def sign_in(self):
+        if self.portal or not self.login.isEnabled():
+            return
+        try:
+            url = client.address(self.server.text())
+            name = self.username.text().strip()
+            password = self.password.text()
+            self.password.clear()
+            cert_path = self.cert_path.text().strip()
+            if not name or not password:
+                raise ValueError("Enter your username and password.")
+            portal = client.Portal(
+                url, Path(cert_path).read_text() if cert_path else None
+            )
+        except (ValueError, OSError) as exc:
+            self.failed(exc)
+            return
+        self.login.setEnabled(False)
+        for field in [*self.auth_fields, self.cert_button]:
+            field.setEnabled(False)
+        self.report("Connecting to " + url + "…")
+        mode = self.mode.currentData()
+
+        def connect():
+            profile = portal.sign_in(name, password)
+            return profile, client.reachable(profile)
+
+        def connected(result):
+            self.generation += 1
+            self.portal = portal
+            self.profile, self.nearby = result
+            self.cfg.update(server=url, username=name, mode=mode, cert_path=cert_path)
+            self.save()
+            self.server.setText(url)
+            for field in [*self.auth_fields, self.cert_button]:
+                field.setEnabled(False)
+            self.login.hide()
+            self.signout.show()
+            self.account.setText(name + " · " + self.profile["me"]["role"])
+            self.refresh_route()
+            self.refresh_places()
+            self.worker_controls()
+            self.go("Worker" if mode == "worker" else "Projects")
+            self.auto_pending = mode != "browser" and self.auto_worker.isChecked()
+            self.report(
+                "Signed in. Choose a project location or open the agent desktop."
+            )
+            self.sync()
+            self.auto_mount()
+            self.maybe_start()
+
+        def fail(exc):
+            for field in [*self.auth_fields, self.cert_button]:
+                field.setEnabled(True)
+            self.login.setEnabled(True)
+            self.failed(exc)
+
+        self.background(connect, connected, fail)
+
+    def sign_out(self):
+        if self.running():
+            self.report("Stop the worker before signing out.", True)
+            return
+        self.generation += 1
+        portal = self.portal
+        self.portal = None
+        self.profile = {}
+        self.nearby = False
+        self.polling = False
+        self.connections.clear()
+        if portal:
+            self.background(portal.logout, lambda _: None, lambda _: None)
+        for field in [*self.auth_fields, self.cert_button]:
+            field.setEnabled(True)
+        self.login.show()
+        self.login.setEnabled(True)
+        self.signout.hide()
+        self.account.setText("  Signed out")
+        self.server_list.clear()
+        self.refresh_route()
+        self.refresh_places()
+        self.worker_controls()
+        self.go("Connection")
+        self.report(
+            "Signed out. Browser sessions and existing filesystem mounts remain separate."
+        )
+
+    def refresh_route(self):
+        mode = self.cfg["route"]
+        direct = self.nearby and mode != "remote"
+        self.route_label.setText(
+            "  "
+            + (
+                "Direct LAN / VPN"
+                if direct
+                else "LAN unavailable"
+                if mode == "direct"
+                else "Server address"
+            )
+            if self.portal
+            else "  Disconnected"
+        )
+        self.desktop.setEnabled(not self.portal or bool(self.profile.get("desktop")))
+
+    def open_site(self, desktop=False):
+        if desktop and self.portal and not self.profile.get("desktop"):
+            self.report("Desktop access is disabled for this account.", True)
+            return
+        try:
+            origin = (
+                self.portal.url
+                if self.portal
+                else client.web_url(
+                    self.cfg["server"], demo=True, lan=True, origin=True
+                )
+            )
+        except ValueError as exc:
+            return self.failed(exc)
+        profile = self.profile
+        mode = self.cfg["route"]
+
+        def open_address(nearby):
+            if self.profile is not profile:
+                return
+            self.nearby = nearby
+            self.refresh_route()
+            url = client.route(profile, origin, mode, nearby)
+            path = profile.get("desktop") or "/desktop/"
+            if desktop and path.startswith("https://"):
+                url = path
+            else:
+                url += path if desktop else "/"
+            webbrowser.open(url)
+
+        self.background(lambda: client.reachable(profile), open_address)
+
+    def open_dashboard(self):
+        self.open_site()
+
+    def open_desktop(self):
+        self.open_site(True)
+
+    def projects_page(self, p):
+        p.addWidget(
+            text(
+                "Choose a shared location, an existing mount or a folder on this PC.",
+                "subtle",
+            )
+        )
+        self.locations = W.QComboBox()
+        self.locations.currentIndexChanged.connect(self.scan)
+        p.addLayout(row((self.locations, 1), button("Refresh", self.refresh_all)))
+        self.source_text = text("", "subtle")
+        self.connect_button = button("Connect NFS", self.connect_nfs, True)
+        self.remove = button("Forget", self.forget)
+        self.local_btn = button("Add local folder", lambda: self.add_folder(False))
+        self.mounted_btn = button("Use existing mount", lambda: self.add_folder(True))
+        p.addWidget(self.source_text)
+        p.addLayout(
+            row(
+                self.local_btn,
+                self.mounted_btn,
+                self.connect_button,
+                self.remove,
+                None,
+            )
+        )
+        self.files = W.QListWidget()
+        self.files.setMinimumHeight(155)
+        self.files.itemDoubleClicked.connect(
+            lambda _item: self.open_file(bool(self.cfg.get("editor")))
+        )
+        p.addWidget(self.files, 1)
+        self.open_file_btn = button("Open folder", lambda: self.open_file(False), True)
+        self.open_editor_btn = button("Open editor", lambda: self.open_file(True))
+        p.addLayout(row(self.open_file_btn, self.open_editor_btn, None))
+
+    def refresh_all(self):
+        if self.portal:
+            self.sync()
+        self.scan()
+
+    def refresh_places(self):
+        selected = self.locations.currentText()
+        self.locations.blockSignals(True)
+        self.locations.clear()
+        if not self.portal or self.cfg["mode"] != "browser":
+            for item in self.profile.get("locations", []):
+                title = (
+                    ("NAS" if item["kind"].startswith("nas") else "Server")
+                    + "   /   "
+                    + item["name"]
+                )
+                self.locations.addItem(title, dict(item, remote=True))
+            for item in self.cfg["places"]:
+                self.locations.addItem(
+                    ("Mounted" if item["kind"] == "nas" else "Local")
+                    + "   /   "
+                    + item["name"],
+                    item,
+                )
+        if self.locations.findText(selected) >= 0:
+            self.locations.setCurrentText(selected)
+        self.locations.blockSignals(False)
+        self.scan()
+        self.worker_roots()
+
+    def add_folder(self, network):
+        folder = W.QFileDialog.getExistingDirectory(
+            self, "Select the folder containing your projects"
+        )
+        if not folder:
+            return
+
+        def inspect():
+            if network:
+                return client.network_root(folder)
+            fs = subprocess.check_output(
+                ["findmnt", "-nr", "-T", folder, "-o", "FSTYPE"], timeout=6, text=True
+            ).strip()
+            if fs in ("nfs", "nfs4", "smb3", "cifs"):
+                raise ValueError("Select Use existing mount for a network folder.")
+            return dict(root=folder, kind="local")
+
+        def add(item):
+            if any(x["root"] == folder for x in self.cfg["places"]):
+                raise ValueError("This folder is already listed.")
+            item["name"] = Path(folder).name or folder
+            self.cfg["places"].append(item)
+            self.save()
+            self.refresh_places()
+            self.locations.setCurrentIndex(self.locations.count() - 1)
+
+        self.background(inspect, add)
+
+    def effective(self, item):
+        if not item:
+            return None
+        return self.connections.get(item["name"]) if item.get("remote") else item
+
+    def scan(self, *_args):
+        self.list_id += 1
+        seq = self.list_id
+        self.files.clear()
+        self.paths = {}
+        item = self.locations.currentData()
+        self.open_file_btn.setEnabled(False)
+        self.open_editor_btn.setEnabled(False)
+        browser = bool(self.portal and self.cfg["mode"] == "browser")
+        self.connect_button.setVisible(
+            bool(item and item.get("remote") and item.get("source"))
+        )
+        try:
+            approved = self.approval(item) if item else None
+        except ValueError:
+            approved = None
+        self.remove.setEnabled(
+            bool(item and (not item.get("remote") or approved in self.cfg["approved"]))
+            and not self.running()
+        )
+        self.locations.setEnabled(not browser)
+        self.local_btn.setEnabled(not browser)
+        self.mounted_btn.setEnabled(not browser)
+        if not item:
+            self.source_text.setText(
+                "Browser-only mode. Open the dashboard or desktop from the sidebar."
+                if browser
+                else "Sign in to discover storage, or add a folder from this PC."
+            )
+            return
+        place = self.effective(item)
+        if not place:
+            if item.get("source"):
+                self.source_text.setText(
+                    item["source"]
+                    + (" / " + item["folder"] if item.get("folder") else "")
+                    + " · Connect this export or select its existing mount."
+                )
+            elif item["kind"].startswith("nas"):
+                self.source_text.setText(
+                    "This NAS uses SMB. Mount it with Linux and choose Use existing mount."
+                )
+            else:
+                self.source_text.setText(
+                    "This folder lives on the server. Open Agent desktop to use it."
+                )
+            return
+        self.source_text.setText("Checking " + place["root"] + "…")
+
+        def display(found):
+            if seq != self.list_id:
+                return
+            self.paths = found
+            self.source_text.setText(
+                str(place["root"]) + " · " + str(len(found)) + " project folders"
+            )
+            self.files.addItems(list(found))
+            if found:
+                self.files.setCurrentRow(0)
+            self.open_file_btn.setEnabled(bool(found))
+            self.open_editor_btn.setEnabled(
+                bool(found) and bool(self.cfg.get("editor"))
+            )
+
+        def failed(exc):
+            if seq == self.list_id:
+                self.source_text.setText("Unavailable · " + str(exc))
+
+        self.background(
+            lambda: projects(place, demo=place["kind"] == "local"), display, failed
+        )
+
+    def open_file(self, edit):
+        item = self.files.currentItem()
+        place = self.effective(self.locations.currentData())
+        if not item or not place:
+            return
+        name = item.text()
+        app = self.cfg.get("editor") if edit else ["/usr/bin/xdg-open"]
+
+        def launch():
+            folder = projects(place, demo=place["kind"] == "local")[name]
+            subprocess.Popen([*app, str(folder)], start_new_session=True)
+
+        self.background(launch, lambda _: self.report("Opened " + name + "."))
+
+    def approval(self, item):
+        if not item.get("source") or not item.get("remote"):
+            return None
+        return dict(server=self.cfg["server"], **client.export_setting(item))
+
+    def forget(self):
+        item = self.locations.currentData()
+        if not item or self.running():
+            return
+        if not choose(
+            "Forget location",
+            "Remove this local mapping? No files will be deleted. A busy NFS mount will stay mounted.",
+        ):
+            return
+        if item.get("remote"):
+            self.cfg["approved"].remove(self.approval(item))
+            self.connections.pop(item["name"], None)
+        else:
+            self.cfg["places"].remove(item)
+        self.save()
+        self.refresh_places()
+
+    def auto_mount(self):
+        if not self.portal or self.cfg["mode"] == "browser":
+            return
+        for item in self.profile.get("locations", []):
+            if not item.get("source") or item["name"] in self.connections:
+                continue
+            try:
+                if self.approval(dict(item, remote=True)) in self.cfg["approved"]:
+                    self.connect_nfs(item, False)
+            except ValueError as exc:
+                self.failed(exc)
+
+    def connect_nfs(self, item=None, manual=True):
+        item = item or self.locations.currentData()
+        if not item or not self.portal or item["name"] in self.mounting:
+            return
+        try:
+            approved = self.approval(dict(item, remote=True))
+        except ValueError as exc:
+            self.failed(exc)
+            return
+        if not approved:
+            return
+        source, folder = approved["source"], approved["folder"]
+        if manual and not choose(
+            "Connect private NFS",
+            f"Mount {source} on demand for this computer? Linux may request administrator approval. Allmachine will remember this location. The mount expires after five minutes idle.",
+        ):
+            return
+        self.mounting.add(item["name"])
+        profile = self.profile
+        interface = self.cfg.get("vpn", "")
+        generation = self.generation
+        self.report("Checking the private route to " + item["name"] + "…")
+
+        def connect():
+            resolved = client.private_source(
+                source, profile.get("lan"), client.reachable(profile), interface
+            )
+            if generation != self.generation:
+                raise ValueError("Connection cancelled.")
+            with self.mount_lock:
+                if generation != self.generation:
+                    raise ValueError("Connection cancelled.")
+                return client.mount_nfs(resolved, folder, authorize=True)
+
+        def connected(place):
+            self.mounting.discard(item["name"])
+            if generation != self.generation or not any(
+                x["name"] == item["name"]
+                and x.get("source") == item.get("source")
+                and x.get("folder") == item.get("folder")
+                for x in self.profile.get("locations", [])
+            ):
+                return
+            if approved not in self.cfg["approved"]:
+                self.cfg["approved"].append(approved)
+                self.save()
+            self.connections[item["name"]] = dict(place, name=item["name"])
+            self.report(
+                "Connected " + item["name"] + ". Linux will mount it on demand."
+            )
+            self.refresh_places()
+            self.maybe_start()
+
+        def failed(exc):
+            self.mounting.discard(item["name"])
+            if generation == self.generation:
+                self.failed(exc)
+
+        self.background(connect, connected, failed)
+
+    def machines_page(self, p):
+        p.addWidget(text("This computer", "section"))
+        self.bars = {}
+        for title, key in [
+            ("CPU", "cpu"),
+            ("Memory", "memory"),
+            ("System disk", "disk"),
+        ]:
+            bar = W.QProgressBar()
+            bar.setTextVisible(False)
+            caption = text("—")
+            caption.setMinimumWidth(45)
+            lab = text(title)
+            lab.setFixedWidth(97)
+            p.addLayout(row(lab, (bar, 1), caption))
+            self.bars[key] = bar, caption
+        p.addSpacing(12)
+        p.addLayout(
+            row(
+                text("Connected machines", "section"),
+                None,
+                button("Refresh", self.sync),
+            )
+        )
+        self.server_list = W.QListWidget()
+        p.addWidget(self.server_list, 1)
+        p.addWidget(
+            text(
+                "Registered workers report usage while connected. Use the dashboard to run approved tasks.",
+                "subtle",
+            )
+        )
+
+    def monitor(self):
+        data = self.sampler.read()
+        for key, (bar, caption) in self.bars.items():
+            bar.setValue(data.get(key, 0))
+            caption.setText(str(data[key]) + "%" if key in data else "—")
+        if self.portal and time.monotonic() - self.last_sync >= 9:
+            self.sync()
+        self.worker_controls()
+
+    def sync(self):
+        portal = self.portal
+        if not portal or self.polling:
+            return
+        self.last_sync = time.monotonic()
+        self.polling = True
+
+        def fetch():
+            profile = portal.call("client-info")
+            return profile, portal.call("state")["machines"], client.reachable(profile)
+
+        def display(result):
+            if self.portal is not portal:
+                return
+            self.polling = False
+            profile, machines, nearby = result
+
+            def roots(data):
+                return [
+                    (item["name"], item["kind"], item.get("source"), item.get("folder"))
+                    for item in data["locations"]
+                ]
+
+            changed = roots(profile) != roots(self.profile)
+            arrived = nearby and not self.nearby
+            self.nearby = nearby
+            if changed:
+                for old in self.profile.get("locations", []):
+                    if not any(
+                        all(
+                            old.get(k) == new.get(k)
+                            for k in ("name", "kind", "source", "folder")
+                        )
+                        for new in profile["locations"]
+                    ):
+                        self.connections.pop(old["name"], None)
+            self.profile = profile
+            self.refresh_route()
+            if changed:
+                self.refresh_places()
+            if changed or arrived:
+                self.auto_mount()
+            self.server_list.clear()
+            for item in machines:
+                values = item.get("metrics", {})
+                usage = "    ".join(
+                    title + " " + str(values[key]) + "%"
+                    for key, title in (
+                        ("cpu", "CPU"),
+                        ("memory", "RAM"),
+                        ("disk", "Disk"),
+                    )
+                    if key in values
+                )
+                self.server_list.addItem(
+                    item["name"]
+                    + "    ·    "
+                    + ("Online    " + usage if item["online"] else "Offline")
+                )
+
+        def failed(exc):
+            if self.portal is portal:
+                self.polling = False
+                self.server_list.clear()
+                self.route_label.setText("  Reconnecting…")
+                if isinstance(exc, PermissionError) and not self.running():
+                    self.sign_out()
+                self.failed(exc)
+
+        self.background(fetch, display, failed)
+
+    def worker_page(self, p):
+        p.addWidget(text("Register this computer", "section"))
+        self.machine_id = line("Machine ID")
+        default = (
+            re.sub("[^a-z0-9_-]", "-", socket.gethostname().lower())[:45].strip("-_")
+            or "pc"
+        )
+        self.machine_id.setText(default)
+        self.machine_name = line("Display name")
+        self.machine_name.setText(socket.gethostname())
+        self.register_btn = button("Register", self.register, True)
+        self.import_btn = button("Import file", self.import_file)
+        self.registration = row(
+            (self.machine_id, 1),
+            (self.machine_name, 1),
+            self.register_btn,
+            self.import_btn,
+        )
+        p.addLayout(self.registration)
+        self.worker_note = text("", "subtle")
+        p.addWidget(self.worker_note)
+        self.worker_source = W.QComboBox()
+        self.worker_source.currentIndexChanged.connect(self.render_tasks)
+        p.addWidget(text("Approved NAS folder"))
+        p.addWidget(self.worker_source)
+        self.tasks = W.QListWidget()
+        self.tasks.setMinimumHeight(78)
+        p.addWidget(self.tasks, 1)
+        self.new_task = button("Add task", self.add_task)
+        self.del_task = button("Remove task", self.remove_task)
+        self.timeout = W.QSpinBox()
+        self.timeout.setRange(1, 86400)
+        self.timeout.setValue(self.cfg.get("timeout", 1800))
+        self.timeout.setSuffix(" sec")
+        p.addLayout(
+            row(self.new_task, self.del_task, None, text("Timeout"), self.timeout)
+        )
+        self.metrics = checkbox(
+            "Report CPU, memory and disk usage", self.cfg["worker_metrics"]
+        )
+        self.auto_worker = checkbox(
+            "Start worker after signing in", self.cfg.get("auto_worker", False)
+        )
+        p.addLayout(row(self.metrics, self.auto_worker))
+        self.start_btn = button("Start worker", self.toggle_worker, True)
+        self.clear_key = button("Forget registration", self.forget_machine)
+        p.addLayout(row(self.start_btn, self.clear_key, None))
+        self.worker_state = text("Stopped", "notice")
+        p.addWidget(self.worker_state)
+        p.addWidget(
+            text(
+                "Only approve trusted build tools and projects. Operators can run approved tasks and read their output. Stop the worker before editing.",
+                "subtle",
+            )
+        )
+        self.auto_worker.toggled.connect(self.save_worker_choices)
+        self.metrics.toggled.connect(self.save_worker_choices)
+        self.timeout.valueChanged.connect(self.save_worker_choices)
+        self.worker_source.currentIndexChanged.connect(self.save_worker_choices)
+
+    def running(self):
+        return bool(self.worker and self.worker.is_alive())
+
+    def worker_controls(self):
+        active = self.running()
+        valid = self.machine.get("server") == self.cfg["server"]
+        registered = bool(self.machine)
+        allowed = bool(self.portal and self.profile.get("can_register"))
+        self.register_btn.setEnabled(
+            allowed and not registered and not active and not self.registering
+        )
+        self.import_btn.setEnabled(
+            not active and not registered and not self.registering
+        )
+        self.clear_key.setEnabled(registered and not active)
+        self.machine_id.setEnabled(not registered)
+        self.machine_name.setEnabled(not registered)
+        if registered:
+            self.machine_id.setText(self.machine["machine"])
+            self.machine_name.setText(self.machine["name"])
+        self.worker_note.setText(
+            (
+                "Registered · " + self.machine["server"]
+                if valid
+                else "This machine is registered with a different server."
+            )
+            if registered
+            else "Sign in as an admin or import a private worker file from Settings → Machines."
+        )
+        self.start_btn.setText("Stop worker" if active else "Start worker")
+        self.start_btn.setEnabled((active or valid) and not self.installing)
+        self.worker_source.setEnabled(not active)
+        for obj in [self.new_task, self.del_task]:
+            obj.setEnabled(not active and bool(self.worker_source.currentData()))
+        self.timeout.setEnabled(not active)
+        self.metrics.setEnabled(not active)
+        self.update_btn.setEnabled(
+            not active and not self.installing and not self.checking
+        )
+
+    def register(self):
+        if not self.portal or self.machine:
+            return
+        portal = self.portal
+        name = self.machine_name.text().strip()
+        body = dict(op="create", id=self.machine_id.text().strip(), name=name)
+        if not choose(
+            "Register this computer",
+            "Add "
+            + name
+            + " to "
+            + portal.url
+            + " and store its worker key privately on this PC? Start the worker separately to make it available.",
+        ):
+            return
+        self.registering = True
+        self.worker_controls()
+
+        def failed(exc):
+            self.registering = False
+            self.failed(exc)
+            self.worker_controls()
+
+        def done(reply):
+            self.registering = False
+            self.set_machine(portal.url, reply["id"], name, reply["key"])
+            self.sync()
+
+        self.background(lambda: portal.call("machine", body), done, failed)
+
+    def import_file(self):
+        path, _ = W.QFileDialog.getOpenFileName(
+            self, "Private worker file", "", "Worker (*.toml)"
+        )
+        if not path:
+            return
+        try:
+            cfg = load(path)
+            url = client.address(cfg["url"])
+            if url != self.cfg["server"]:
+                raise ValueError("Choose a worker file for the connected server.")
+            if choose(
+                "Import machine",
+                "Use the worker key for "
+                + cfg["machine"]
+                + "? Project paths and commands must be approved here separately.",
+            ):
+                self.set_machine(url, cfg["machine"], cfg["machine"], cfg["token"])
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            self.failed(exc)
+
+    def set_machine(self, url, machine, name, key):
+        if not client.label(machine) or not isinstance(key, str) or len(key) < 32:
+            raise ValueError("Invalid worker registration.")
+        item = dict(server=url, machine=machine, name=name, token=key)
+        client.private_json(self.key_path, item)
+        self.machine = item
+        self.worker_controls()
+        self.report(
+            "Registered. Start the worker when ready. No commands were imported."
+        )
+
+    def forget_machine(self):
+        if not self.running() and choose(
+            "Forget registration",
+            "Remove this PC’s local key and tasks? To revoke it on the server use Settings → Machines.",
+        ):
+            self.key_path.unlink(missing_ok=True)
+            self.machine = {}
+            self.cfg["tasks"] = {}
+            self.auto_worker.setChecked(False)
+            self.save()
+            self.render_tasks()
+            self.worker_controls()
+
+    def worker_roots(self):
+        if self.running():
+            return
+        self.worker_source.blockSignals(True)
+        self.worker_source.clear()
+        self.worker_source.addItem("Monitoring only · no task execution", None)
+        for item in self.cfg["places"] + list(self.connections.values()):
+            if item["kind"] == "nas":
+                self.worker_source.addItem(item["name"] + " · " + item["root"], item)
+                if self.cfg.get("worker_root") == item:
+                    self.worker_source.setCurrentIndex(self.worker_source.count() - 1)
+        self.worker_source.blockSignals(False)
+        self.render_tasks()
+
+    def task_key(self):
+        source = self.worker_source.currentData()
+        return json.dumps([self.cfg.get("server"), source], sort_keys=True)
+
+    def task_set(self):
+        return self.cfg.setdefault("tasks", {}).setdefault(self.task_key(), {})
+
+    def render_tasks(self, *_):
+        self.tasks.clear()
+        if self.worker_source.currentData():
+            for project, tasks in self.task_set().items():
+                for name, args in tasks.items():
+                    item = W.QListWidgetItem(
+                        project + "  /  " + name + "     " + shlex.join(args)
+                    )
+                    item.setData(C.Qt.UserRole, (project, name))
+                    self.tasks.addItem(item)
+        self.worker_controls()
+
+    def save_worker_choices(self, *_):
+        self.cfg.update(
+            worker_metrics=self.metrics.isChecked(),
+            timeout=self.timeout.value(),
+            worker_root=self.worker_source.currentData(),
+            auto_worker=self.auto_worker.isChecked(),
+        )
+        self.save()
+
+    def add_task(self):
+        source = self.worker_source.currentData()
+        if not source or self.running():
+            return
+
+        def ready(names):
+            if source != self.worker_source.currentData() or self.running():
+                return
+            if not names:
+                raise ValueError("This location has no projects.")
+            dialog = W.QDialog(self)
+            dialog.setWindowTitle("Approve a task on this computer")
+            dialog.setMinimumWidth(530)
+            p = W.QVBoxLayout(dialog)
+            project = W.QComboBox()
+            project.addItems(list(names))
+            name = line("Build")
+            exe = line("/usr/bin/npm")
+            args = line("run build")
+            error = text(
+                "Arguments are passed directly. Shell pipelines and expansion are disabled.",
+                "subtle",
+            )
+
+            def browse():
+                chosen, _ = W.QFileDialog.getOpenFileName(
+                    dialog, "Choose an executable", "/usr/bin"
+                )
+                if chosen:
+                    exe.setText(chosen)
+
+            def accept():
+                try:
+                    task = name.text().strip()
+                    folder = project.currentText()
+                    argv = client.approve_task(
+                        folder, task, exe.text().strip(), args.text()
+                    )
+                    if source != self.worker_source.currentData() or self.running():
+                        raise ValueError("Location changed. Reopen this dialog.")
+                    bucket = self.task_set().setdefault(folder, {})
+                    if task in bucket:
+                        raise ValueError("Use a unique task name.")
+                    bucket[task] = argv
+                    self.save_worker_choices()
+                    self.render_tasks()
+                    dialog.accept()
+                except ValueError as exc:
+                    error.setText(str(exc))
+
+            for title, field in (
+                ("Project", project),
+                ("Task name", name),
+                ("Executable", exe),
+                ("Arguments", args),
+            ):
+                p.addWidget(text(title))
+                if field is exe:
+                    p.addLayout(row((exe, 1), button("Browse", browse)))
+                else:
+                    p.addWidget(field)
+            p.addWidget(error)
+            p.addLayout(
+                row(
+                    None,
+                    button("Cancel", dialog.reject),
+                    button("Approve task", accept, True),
+                )
+            )
+            dialog.exec()
+
+        self.background(lambda: projects(source), ready)
+
+    def remove_task(self):
+        item = self.tasks.currentItem()
+        if item and not self.running():
+            project, name = item.data(C.Qt.UserRole)
+            tasks = self.task_set()
+            del tasks[project][name]
+            if not tasks[project]:
+                del tasks[project]
+            self.save()
+            self.render_tasks()
+
+    def maybe_start(self):
+        if (
+            self.auto_pending
+            and self.auto_worker.isChecked()
+            and self.portal
+            and self.machine.get("server") == self.portal.url
+            and not self.running()
+            and self.cfg.get("worker_root") == self.worker_source.currentData()
+        ):
+            self.toggle_worker()
+
+    def toggle_worker(self):
+        self.auto_pending = False
+        if self.running():
+            self.stop_event.set()
+            self.worker_state.setText("Stopping after any active task finishes…")
+            return
+        if not self.machine or self.machine.get("server") != self.cfg["server"]:
+            return
+        try:
+            certificate = (
+                Path(self.cfg["cert_path"]).read_text()
+                if self.cfg.get("cert_path")
+                else None
+            )
+        except OSError as exc:
+            self.failed(exc)
+            return
+        self.save_worker_choices()
+        source = self.worker_source.currentData() or {}
+        cfg = dict(
+            **source,
+            url=self.machine["server"],
+            token=self.machine["token"],
+            machine=self.machine["machine"],
+            tasks=self.task_set() if source else {},
+            timeout=self.timeout.value(),
+            metrics=self.metrics.isChecked(),
+            certificate=certificate,
+            approved_only=True,
+        )
+        self.stop_event = threading.Event()
+        stop = self.stop_event
+        self.worker_state.setText("Starting…")
+
+        def notify(message):
+            self.pending.put((self.worker_state.setText, message))
+
+        def work():
+            client.start_worker(cfg, stop, notify)
+            if stop.is_set():
+                notify("Stopped")
+
+        self.worker = threading.Thread(target=work, daemon=False)
+        self.worker.start()
+        self.worker_controls()
+
+    def preferences_page(self, p):
+        p.addWidget(text("Connection route", "section"))
+        self.mode_route = W.QComboBox()
+        for title, mode in [
+            ("Automatic · LAN or VPN first, then the server address", "auto"),
+            ("Direct LAN or VPN only", "direct"),
+            ("Use the configured server address", "remote"),
+        ]:
+            self.mode_route.addItem(title, mode)
+        self.mode_route.setCurrentIndex(
+            max(0, self.mode_route.findData(self.cfg["route"]))
+        )
+        p.addWidget(self.mode_route)
+        p.addWidget(
+            text(
+                "Automatic checks the direct server’s TLS certificate. Your browser may still need to trust the certificate under Settings → This browser.",
+                "subtle",
+            )
+        )
+        p.addWidget(text("Trusted VPN interface for NFS (optional)", "section"))
+        self.vpn = W.QComboBox()
+        self.vpn.setEditable(True)
+        self.vpn.addItem("")
+        for _, name in socket.if_nameindex():
+            if name.startswith(
+                ("wg", "tun", "tailscale", "zt", "vpn", "proton", "mullvad", "nordlynx")
+            ):
+                self.vpn.addItem(name)
+        self.vpn.setCurrentText(self.cfg.get("vpn", ""))
+        self.vpn.lineEdit().setPlaceholderText("For example, tailscale0 or wg0")
+        p.addWidget(self.vpn)
+        p.addWidget(
+            text(
+                "Use an existing VPN with a private route to the NAS. Only enter the interface of a VPN you trust. This app does not set up a VPN.",
+                "subtle",
+            )
+        )
+        p.addWidget(text("Project editor", "section"))
+        self.editor = line("Optional · select an executable")
+        self.editor.setText((self.cfg.get("editor") or [""])[0])
+
+        def pick():
+            path, _ = W.QFileDialog.getOpenFileName(
+                self, "Select an editor executable", "/usr/bin"
+            )
+            if path:
+                self.editor.setText(path)
+
+        p.addLayout(row((self.editor, 1), button("Browse", pick)))
+        self.to_tray = checkbox(
+            "Keep running in the system tray when I close the window",
+            self.cfg.get("tray", True),
+        )
+        self.startup_check = checkbox(
+            "Check for launcher updates on startup", self.cfg["check_updates"]
+        )
+        p.addWidget(self.to_tray)
+        p.addWidget(self.startup_check)
+        self.checking = False
+        self.update_btn = button("Check for updates", self.do_update)
+        self.update_text = text("Installed version " + updates.VERSION, "subtle")
+        p.addLayout(
+            row(
+                button("Save preferences", self.save_prefs, True), None, self.update_btn
+            )
+        )
+        p.addWidget(self.update_text)
+        p.addStretch()
+
+    def save_prefs(self):
+        editor = self.editor.text().strip()
+        vpn = self.vpn.currentText().strip()
+        if editor and (
+            not Path(editor).is_absolute()
+            or not os.access(editor, os.X_OK)
+            or not Path(editor).is_file()
+        ):
+            self.report("Choose an executable on this PC.", True)
+            return
+        if vpn and (not re.fullmatch(r"[a-zA-Z0-9._-]{1,15}", vpn) or vpn == "lo"):
+            self.report("Enter a VPN interface such as wg0 or tailscale0.", True)
+            return
+        self.cfg.update(
+            editor=[editor] if editor else [],
+            route=self.mode_route.currentData(),
+            vpn=vpn,
+            check_updates=self.startup_check.isChecked(),
+            tray=self.to_tray.isChecked(),
+        )
+        self.save()
+        self.refresh_route()
+        self.scan()
+        self.report("Preferences saved.")
+
+    def update_origin(self):
+        return self.site.get("updates_url", self.site["url"])
+
+    def check_update(self, automatic=False):
+        if self.checking:
+            return
+        self.checking = True
+        self.update_text.setText("Looking for updates…")
+        self.update_btn.setEnabled(False)
+
+        def done(info):
+            self.checking = False
+            self.info = info
+            self.update_btn.setEnabled(not self.running())
+            if info:
+                self.update_btn.setText("Install " + info["version"])
+                self.update_text.setText(
+                    "Update available from " + self.update_origin()
+                )
+                self.report(
+                    "Launcher " + info["version"] + " available in Preferences."
+                )
+            else:
+                self.update_text.setText("Up to date · " + updates.VERSION)
+
+        def failed(exc):
+            self.checking = False
+            self.update_btn.setEnabled(not self.running())
+            self.update_text.setText(
+                "Update check requires a trusted HTTPS server. " + str(exc)
+            )
+            if not automatic:
+                self.failed(exc)
+
+        self.background(lambda: updates.check(self.update_origin()), done, failed)
+
+    def do_update(self):
+        if not self.info:
+            self.check_update()
+            return
+        if self.running() or not choose(
+            "Install update",
+            "Install launcher "
+            + self.info["version"]
+            + " from "
+            + self.update_origin()
+            + " and restart?",
+        ):
+            return
+        self.installing = True
+        self.update_btn.setEnabled(False)
+        self.start_btn.setEnabled(False)
+
+        def restart(_):
+            self.lock.unlock()
+            os.execv(sys.executable, [sys.executable, str(self.base / "run.py")])
+
+        def failed(exc):
+            self.installing = False
+            self.info = None
+            self.update_btn.setText("Check for updates")
+            self.failed(exc)
+
+        self.background(
+            lambda: updates.install(self.update_origin(), self.info, self.base),
+            restart,
+            failed,
+        )
+
+    def init_tray(self):
+        self.tray = W.QSystemTrayIcon(self.windowIcon(), self)
+        self.menu = W.QMenu(self)
+        for name, fn in [
+            ("Show Allmachine", self.restore),
+            ("Dashboard", self.open_dashboard),
+            ("Agent desktop", self.open_desktop),
+            ("Quit", self.quit),
+        ]:
+            self.menu.addAction(name).triggered.connect(fn)
+        self.tray.setContextMenu(self.menu)
+        self.tray.setToolTip("Allmachine")
+        self.tray.activated.connect(
+            lambda reason: (
+                self.restore()
+                if reason in (W.QSystemTrayIcon.Trigger, W.QSystemTrayIcon.DoubleClick)
+                else None
+            )
+        )
+        if W.QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+        else:
+            self.to_tray.setChecked(False)
+            self.to_tray.setEnabled(False)
+            self.to_tray.setText(
+                "No system tray detected · minimize to keep the worker running"
+            )
+
+    def restore(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def closeEvent(self, event):
+        if self.installing:
+            event.ignore()
+        elif self.closing:
+            event.accept()
+        elif (
+            self.tray.isVisible()
+            and W.QSystemTrayIcon.isSystemTrayAvailable()
+            and self.cfg.get("tray", True)
+        ):
+            event.ignore()
+            self.hide()
+        else:
+            event.ignore()
+            self.quit()
+
+    def quit(self):
+        if self.installing:
+            return
+        if self.running():
+            if not self.stop_event.is_set() and not choose(
+                "Stop worker",
+                "Stop accepting tasks and quit after any running task finishes?",
+            ):
+                return
+            self.stop_event.set()
+            self.restore()
+            self.report("Waiting for the worker to stop…")
+            C.QTimer.singleShot(500, self.quit)
+            return
+        self.closing = True
+        self.tray.hide()
+        W.QApplication.quit()
 
 
 def run():
     base = Path(__file__).resolve().parents[1]
     site = json.loads((base / "site.json").read_text())
-    path = Path.home() / ".config/allmachine/preferences.json"
-    settings = json.loads(path.read_text()) if path.exists() else {}
-    while True:
-        if settings:
-            if not launch({**settings, **site}):
-                return
-        settings = preferences(settings, site, path)
-        if not settings:
-            return
+    folder = Path.home() / ".config/allmachine"
+    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if W is None:
+        from tkinter import messagebox
 
-
-def preferences(settings, site, path):
-    window = Tk()
-    window.title("Allmachine · Preferences")
-    panel = ttk.Frame(window, padding=20)
-    panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Allmachine", font=("sans", 18, "bold")).pack(anchor="w")
-    ttk.Label(panel, text=site["url"]).pack(anchor="w", pady=(0, 12))
-    kind = StringVar(value=settings.get("kind", "browser"))
-    for key, title in (
-        ("browser", "Browser access only"),
-        ("nas", "Mounted NAS share"),
-        ("local", "Local folder"),
-    ):
-        ttk.Radiobutton(panel, variable=kind, value=key, text=title).pack(
-            anchor="w", pady=3
+        messagebox.showinfo(
+            "Allmachine",
+            "Install PySide6 (Qt for Python) or run sh install.sh from the latest dashboard download to enable the full client. Opening the basic launcher.",
         )
-    root = StringVar(value=settings.get("root", "/mnt/projects"))
-    editor = StringVar(value=(settings.get("editor") or [""])[0])
-
-    def field(text, var, chooser):
-        ttk.Label(panel, text=text).pack(anchor="w", pady=(10, 2))
-        row = ttk.Frame(panel)
-        row.pack(fill="x")
-        ttk.Entry(row, textvariable=var, width=38).pack(
-            side="left", expand=True, fill="x"
-        )
-
-        def pick():
-            selected = chooser()
-            if selected:
-                var.set(selected)
-
-        ttk.Button(row, text="Browse", command=pick).pack(side="right")
-
-    field("Project folder", root, filedialog.askdirectory)
-    field("Editor executable (optional)", editor, filedialog.askopenfilename)
-    check_updates = BooleanVar(value=settings.get("check_updates", True))
-    ttk.Checkbutton(
-        panel, text="Check for launcher updates on startup", variable=check_updates
-    ).pack(anchor="w", pady=(12, 0))
-    saved = []
-
-    def save():
-        cfg = {
-            "kind": kind.get(),
-            "check_updates": check_updates.get(),
-            "root": root.get(),
-            "editor": [editor.get()] if editor.get() else [],
-        }
-        try:
-            if editor.get() and not Path(editor.get()).is_absolute():
-                raise ValueError("Select the editor's full path.")
-            if kind.get() != "browser":
-                folder = Path(root.get())
-                if not folder.is_absolute() or not folder.is_dir():
-                    raise ValueError("Select an existing folder.")
-                if kind.get() == "nas":
-                    next(folder.iterdir(), None)
-                    fs = json.loads(
-                        subprocess.check_output(
-                            [
-                                "findmnt",
-                                "-J",
-                                "-T",
-                                str(folder),
-                                "-o",
-                                "SOURCE,TARGET,FSTYPE",
-                            ]
-                        )
-                    )["filesystems"][0]
-                    if fs["fstype"] not in ("nfs", "nfs4", "smb3", "cifs"):
-                        raise ValueError("Choose a mounted NAS folder.")
-                    cfg.update(source=fs["source"], mount=fs["target"])
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(cfg))
-            saved.append(cfg)
-            window.destroy()
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            messagebox.showerror("Allmachine", str(e))
-
-    ttk.Button(panel, text="Save and open", command=save).pack(anchor="e", pady=(18, 0))
-    window.mainloop()
-    return saved[0] if saved else None
+        cfg = client.settings(folder / "preferences.json", site)
+        cfg.setdefault("kind", "browser")
+        client.launch({**cfg, **site})
+        return
+    app = W.QApplication(sys.argv)
+    app.setApplicationName("Allmachine")
+    app.setDesktopFileName("allmachine")
+    app.setQuitOnLastWindowClosed(False)
+    lock = C.QLockFile(str(folder / "launcher.lock"))
+    if not lock.tryLock(0):
+        (folder / "show-window").touch()
+        return
+    window = Window(base, folder, site)
+    window.lock = lock
+    window.show()
+    app.exec()
+    lock.unlock()

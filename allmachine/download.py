@@ -60,15 +60,23 @@ def client_zip(origin, desktop, updates_url=None):
             """#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-python3 -c 'import tkinter,tomllib' || { echo "Install Python 3.11+ with Tk first."; exit 1; }
+python3 -c 'import tomllib' || { echo "Install Python 3.11+ first."; exit 1; }
 d="$HOME/.local/share/allmachine"
 mkdir -p "$d" "$HOME/.local/share/applications"
+py="$(command -v python3)"
+if ! "$py" -c 'from PySide6 import QtWidgets' 2>/dev/null; then
+    echo "Setting up Qt for Python in a private environment."
+    "$py" -m venv "$d/venv" || { echo "Install python3-venv or your distribution's PySide6 package."; exit 1; }
+    py="$d/venv/bin/python"
+    "$py" -m pip install --disable-pip-version-check 'PySide6-Essentials>=6.6,<7'
+    "$py" -c 'from PySide6 import QtWidgets'
+fi
 cp -R allmachine site.json run.py run-worker.py "$d/"
 cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Allmachine
-Exec=python3 "$d/run.py"
+Exec="$py" "$d/run.py"
 Icon=folder-remote
 Categories=Development;
 Terminal=false
@@ -80,21 +88,32 @@ echo "Installed Allmachine in your application menu."
             "README.txt",
             """Allmachine for Linux
 
-Extract the ZIP. Install Python 3.11+, Tk (python3-tk or python3-tkinter),
-xdg-utils and util-linux. Run "python3 run.py" in the extracted folder.
-For a menu shortcut run "sh install.sh". No administrator password is needed.
-Your first launch offers a local folder or a mounted NAS share. Select the
-project parent directory. Only use a local folder for files on that PC.
-The launcher never copies project files. Access to the server uses your browser.
-On a remote laptop use Dashboard or Agent desktop without mounting anything.
+Extract the ZIP and run "sh install.sh" from the Allmachine directory.
+This adds a per-user menu entry. The installer uses your system PySide6
+or installs PySide6 Essentials in a private Python environment using pip.
+Python 3.11+, venv, xdg-utils and util-linux are required. If PySide6 is
+already installed you can run "python3 run.py" directly.
 
-The launcher checks the server for newer versions at startup. Click Update
-to install and restart. You can turn off checks in Preferences. Updates
-require a trusted HTTPS connection and keep your site and local preferences.
+Sign in with your dashboard account over HTTPS. For a private IP with
+a self-signed certificate, select the verified certificate from Settings
+→ This browser. A browser sign-in is separate from the launcher login.
 
-For optional worker registration ask the administrator for a separate, private
-worker.toml. Review the approved task commands and use a restricted account.
-Run "python3 run-worker.py /path/to/worker.toml" to enable the worker.
+Projects lists your configured storage. Choose Connect NFS to approve
+an export on systemd Linux with polkit, iproute2 and nfs-utils/nfs-common.
+Linux may request authorization after reboot. Use an existing mount for
+SMB. Server-only folders open on the agent desktop. No files are synced.
+On the road, connect your VPN first. Use Preferences to select a trusted
+VPN interface if only the NAS is routed. Never expose NFS publicly.
+Disconnect open files before leaving your private network.
+
+Register a worker using an admin login or import a private worker config
+from the dashboard. Select monitoring only or choose a mounted NAS and
+approve individual tasks here. Commands from imported files are ignored.
+The tray keeps the app active until Quit. Stop the worker before updating.
+
+The launcher checks the original HTTPS server for newer versions. Use
+Preferences to update or disable checks. Your settings are preserved.
+The standalone run-worker.py still accepts a reviewed local worker.toml.
 This archive contains no user passwords, enrollment tokens or worker keys.
 """,
         )

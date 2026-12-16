@@ -19,7 +19,21 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
 3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. Hermes installs in the background on first startup.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
-5. Download the Linux client from the dashboard. It supports browser access without a mounted share, or local editing via a mounted NAS folder. The client checks the configured HTTPS server for new versions. Click **Update** to install and restart. Older clients without the updater need one fresh download.
+5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Version 0.2.1 installations can use the built-in updater.
+
+## Linux desktop client
+
+| Section | What you can do |
+| --- | --- |
+| Connection | Choose a server, sign in and choose browser access, project access or worker setup. |
+| Projects | Browse multiple folders, connect approved NFS shares or select an existing SMB or NFS mount. Open files in your local file manager or editor. |
+| Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
+| Worker | Register this machine, start monitoring, or allow specific tasks for a selected NAS folder. |
+| Preferences | Choose the editor, LAN or public route, trusted VPN interface, tray behavior and updates. |
+
+The full client uses PySide6. The installer uses a system installation when available and otherwise sets up a private Python virtual environment. For an upgraded Tk-only launcher, run the new ZIP installer once to get the Qt interface.
+
+For direct access from another network, connect a VPN with a private route to your NAS. Keep NFS private. If the share is unreachable, use the browser desktop for the server’s copy of the workspace. See [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines).
 
 ## Access and persistence
 
@@ -35,7 +49,7 @@ An admin can create users, change roles, reset passwords and remove accounts in 
 
 Closing a browser tab keeps the desktop running. A container restart ends running desktop programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 
-See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. The built-in server advertises a storage check. Register other computers under **Settings → Machines** and enable approved tasks on each worker.
+See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. The built-in server advertises a storage check. Register other computers in **Worker** on the client or **Settings → Machines** on the dashboard. Approve tasks on each worker.
 
 ## Development
 

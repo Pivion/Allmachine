@@ -23,6 +23,7 @@ def tick(url, token, body):
         json.dumps(body, ensure_ascii=False).encode(),
         {
             "Content-Type": "application/json",
+            "User-Agent": "Allmachine-Worker (Linux)",
             "Authorization": "Bearer " + token,
         },
     )

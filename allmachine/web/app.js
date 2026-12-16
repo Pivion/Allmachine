@@ -17,12 +17,13 @@ function authView(locked) {
   $("#login").hidden=!locked;
   if(locked) $("#preferences").hidden=true;
   $(".shell").hidden=locked || !$("#preferences").hidden;
-  $("#download").hidden=locked;
+  $("#download").hidden=locked||!current?.can_download;
   $("#settings").hidden=locked || current?.demo;
   $("#logout").hidden=locked || current?.demo;
   if (locked) {
     previous=null;
     current=null;
+    for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
     $("#history").replaceChildren();
     $("#list").replaceChildren();
   }
@@ -46,7 +47,7 @@ function choose(next,host) {
 }
 function draw() {
   const {machines,jobs,demo,desktop}=current;
-  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.map(j=>j.project)))].sort();
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
   if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
   const ready=m=>m.online && m.mounted && Object.hasOwn(m.projects,project);
   const selected=machines.find(m=>m.id===target) || machines.find(ready) || machines[0];
@@ -57,20 +58,28 @@ function draw() {
   $("#selkies").hidden=!desktop;
   $("#nodesk").hidden=!!desktop;
   $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":"No desktop linked";
-  if(desktop) $("#selkies").href=desktop;
+  const local=current.lan_desktop;
+  const direct=local && (localStorage.preferLAN==="true" || location.hostname===new URL(local).hostname);
+  $("#selkies").textContent=direct?"Open over LAN ↗":"Open desktop ↗";
+  $("#directDesktop").hidden=!local || location.hostname===new URL(local).hostname;
+  if(desktop){
+    $("#selkies").href=direct?local:desktop;
+    $("#directDesktop").textContent=direct?"Use current site ↗":"Open over LAN ↗";
+    $("#directDesktop").href=direct?desktop:local||desktop;
+  }
   $("#list").replaceChildren(...names.map(name=>{
     const button=el("button",name);
     button.setAttribute("aria-pressed",name===project);
     button.onclick=()=>choose(name,target);
     return button;
   }));
-  $("#kicker").textContent=demo?"Sample project":current.storage==="local"?"Local projects":"NAS projects";
+  $("#kicker").textContent=demo?"Sample project":current.storage==="local"?"Local projects":current.storage==="nas"?"NAS projects":"Projects";
   $("#project").textContent=project || "Waiting for projects";
-  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":"Open Projects on the agent desktop and create a folder for your first project.";
+  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.";
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
-    text.append(el("small",!m.online?"Offline":!m.mounted?"Storage unavailable":!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage==="local"?"Ready · Local folder":"Ready · NAS mounted"));
+    text.append(el("small",!m.online?"Offline":!m.mounted?(m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable"):!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage!=="nas"?"Ready · Storage connected":"Ready · NAS mounted"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
     button.setAttribute("aria-pressed",m.id===target);
     button.onclick=()=>choose(project,m.id);
@@ -80,7 +89,9 @@ function draw() {
   const active=history.some(j=>["running","queued"].includes(j.status));
   const actions=$("#actions");
   actions.replaceChildren();
-  if (current.me.role==="viewer") actions.append(el("small","Only operators and admins can run tasks."));
+  if(!current.storage && !demo && current.me.role==="admin" && selected.id==="vm"){
+    actions.append(actionButton("Add project storage",()=>{panel="storagePane";return settings();},"primary"));
+  } else if (!current.can_run) actions.append(el("small","Your account cannot run tasks."));
   else if(ready(selected)) {
     const tasks=selected.projects[project];
     if(!tasks.length) actions.append(el("small","No tasks configured for this project on this machine."));
@@ -135,6 +146,11 @@ async function refresh(){
     if(!data) return;
     if($("#error").textContent==="Dashboard disconnected. Retrying…") showError("");
     current=data;
+    if(new URLSearchParams(location.search).get("desktop")==="1"){
+      history.replaceState(null,"","/");
+      if(data.desktop){location.replace(data.desktop);return;}
+      showError("Your account does not have desktop access.");
+    }
     authView(false);
     const now=JSON.stringify(data);
     if(now!==previous) {draw(); previous=now;}

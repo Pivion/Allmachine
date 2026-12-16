@@ -24,12 +24,20 @@ class Desktop:
 
     def allowed(self, conn):
         user = self.accounts.user(conn.cookies.get(conn.state.site.cookie, ""))
-        return user and user["role"] in ("admin", "operator")
+        return self.sites.resolve(conn) == conn.state.site and self.sites.permits(
+            "desktop_access", user
+        )
 
     async def http(self, request):
+        if (
+            request.state.site == self.sites.lan
+            and self.sites.direct
+            and request.url.path in ("/desktop", "/desktop/")
+        ):
+            return RedirectResponse(self.sites.direct.origin + "/desktop/")
         if not await run_in_threadpool(self.allowed, request):
             return (
-                RedirectResponse("/")
+                RedirectResponse("/?desktop=1")
                 if request.url.path == "/desktop/"
                 else Response(status_code=403)
             )

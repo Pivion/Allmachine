@@ -1,0 +1,37 @@
+#!/bin/sh
+# Start Allmachine from a checkout. An optional private IPv4 address enables LAN access.
+set -eu
+cd "$(dirname "$0")"
+umask 077
+docker compose version >/dev/null
+if [ "$#" -gt 1 ]; then echo "Usage: ./install [LAN_IP]" >&2; exit 2; fi
+if [ -n "${1:-}" ]; then
+    if ! printf '%s\n' "$1" | awk -F. '
+        NR!=1 || NF!=4 { exit 1 }
+        { for(i=1;i<=4;i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i>255) exit 1 }
+        !($1==10 || ($1==172 && $2>=16 && $2<=31) || ($1==192 && $2==168)) { exit 1 }
+    '; then
+        echo "Supply a private IPv4 address assigned to this server." >&2; exit 2
+    fi
+    if [ -e .env ]; then
+        echo "An .env file already exists. Keep it with ./install or change LAN_IP in that file first." >&2
+        exit 1
+    fi
+    printf 'LAN_IP=%s\n' "$1" > .env
+fi
+docker compose config --quiet
+docker compose up -d --build --wait --wait-timeout 180
+docker compose exec -T -u 19001:19001 allmachine python3 -c '
+import os,sqlite3
+address=os.environ.get("LAN_IP")
+if address:
+    print("Local dashboard https://"+address+":"+os.environ["LAN_HTTPS_PORT"])
+else:
+    print("Dashboard",os.environ["PUBLIC_URL"])
+db=sqlite3.connect("file:/var/lib/allmachine/jobs.sqlite?mode=ro",uri=True)
+if not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+    print("Create the first administrator with the latest setup token from docker compose logs allmachine.")
+'
+if docker compose exec -T allmachine printenv LAN_IP | grep -q .; then
+    docker compose exec -T -u 19001:19001 allmachine sh -c 'openssl x509 -in "/var/lib/allmachine/lan-tls/$LAN_IP/server.crt" -noout -fingerprint -sha256'
+fi

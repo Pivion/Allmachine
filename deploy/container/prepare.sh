@@ -4,6 +4,7 @@ cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p .local/share/applications .cache/allmachine Desktop .local/share/allmachine
 if [ ! -e Projects ] && [ ! -L Projects ]; then ln -s /mnt/projects Projects; fi
+if [ ! -e Storage ] && [ ! -L Storage ]; then ln -s /opt/allmachine/workspace/locations Storage; fi
 for app in codex claude hermes; do
     case "$app" in
       codex) label="Codex · ChatGPT"; cmd="/usr/bin/chatgpt"; icon=chatgpt ;;

@@ -20,7 +20,7 @@ def launch(config):
         raise ValueError("Set editor to an argument array with an absolute executable")
     root = tk.Tk()
     root.title("Allmachine")
-    root.geometry("480x380")
+    root.geometry("530x430")
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill="both", expand=True)
     top = ttk.Frame(frame)
@@ -96,6 +96,9 @@ def launch(config):
         root.destroy()
 
     if "kind" in config:
+        from .updates import update_bar
+
+        update_bar(root, frame, config)
         ttk.Button(bar, text="Preferences", command=change).pack(side="left")
     root.mainloop()
     return bool(prefs)

@@ -1,9 +1,15 @@
-"""Resolve the browser origin from the configured hosts, including WebSockets."""
+"""Runtime dashboard settings. The private Selkies upstream keeps its boot origin."""
 
+import json
+import re
+import threading
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .common import private_ipv4
+from starlette.exceptions import HTTPException
+
+from .accounts import SESSION_SECONDS, transaction
+from .common import label, private_ipv4, web_url
 
 
 @dataclass(frozen=True)
@@ -19,11 +25,88 @@ class Site:
         return "__Host-allmachine" if self.secure else "allmachine-session"
 
 
+def https_address(value, *, origin=True):
+    """Accept an exact HTTPS hostname, with an optional port and no credentials."""
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise HTTPException(400, "Enter an HTTPS address.")
+    value = value.strip()
+    if "://" not in value:
+        value = "https://" + value
+    try:
+        if not value.isascii() or re.search(r"[\s\\?#@]", value):
+            raise ValueError()
+        parts = urlsplit(web_url(value, origin=origin))
+        host = parts.hostname
+        if (
+            not host
+            or len(host) > 253
+            or not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                for part in host.split(".")
+            )
+        ):
+            raise ValueError()
+        port = parts.port
+        if port == 0 or parts.netloc.endswith(":"):
+            raise ValueError()
+        return (
+            "https://"
+            + host
+            + (f":{port}" if port and port != 443 else "")
+            + parts.path
+        )
+    except ValueError:
+        raise HTTPException(
+            400,
+            "Use a valid HTTPS hostname without credentials, a query or a fragment.",
+        ) from None
+
+
+DEFAULTS = dict(
+    server_name="Allmachine server",
+    session_hours=SESSION_SECONDS // 3600,
+    desktop_access="operator",
+    task_access="operator",
+    client_access="viewer",
+    client_address="current",
+    history_limit=25,
+    offline_seconds=20,
+    updates=True,
+)
+
+
+def validate_general(data):
+    if set(data) != set(DEFAULTS) or not label(data.get("server_name")):
+        raise HTTPException(400, "Enter a valid server name and complete all settings.")
+    for key, low, high in (
+        ("session_hours", 1, 168),
+        ("history_limit", 5, 100),
+        ("offline_seconds", 10, 300),
+    ):
+        if type(data[key]) is not int or not low <= data[key] <= high:
+            raise HTTPException(
+                400, f"Choose {key.replace('_', ' ')} from {low} to {high}."
+            )
+    for key in ("desktop_access", "task_access", "client_access"):
+        roles = ("operator", "admin", "off")
+        if data[key] not in roles and not (
+            key == "client_access" and data[key] == "viewer"
+        ):
+            raise HTTPException(400, "Choose a valid access level.")
+    if type(data["updates"]) is not bool:
+        raise HTTPException(400, "Choose whether to offer launcher updates.")
+    if data["client_address"] not in ("current", "primary"):
+        raise HTTPException(400, "Choose a valid client address.")
+    return data
+
+
 class Sites:
-    def __init__(self, public_url, lan_ip):
+    def __init__(self, public_url, lan_ip, path, tls_port=None):
+        self.path = path
+        self.lock = threading.Lock()
         self.public = Site(public_url)
         self.public_host = urlsplit(public_url).netloc
-        self.lan = None
+        self.lan = self.direct = None
         if lan_ip:
             if not private_ipv4(lan_ip):
                 raise ValueError("LAN_IP must be a private IPv4 address.")
@@ -31,16 +114,135 @@ class Sites:
             if self.lan_host == self.public_host:
                 raise ValueError("Choose distinct public and LAN hosts.")
             self.lan = Site("http://" + self.lan_host)
+            if tls_port is not None:
+                if not 1 <= tls_port <= 65535 or tls_port == 8790:
+                    raise ValueError("Invalid LAN_HTTPS_PORT.")
+                self.direct_host = lan_ip if tls_port == 443 else f"{lan_ip}:{tls_port}"
+                if self.direct_host == self.public_host:
+                    raise ValueError("Choose distinct public and LAN hosts.")
+                self.direct = Site("https://" + self.direct_host)
+        with transaction(path) as db:
+            stored = {
+                r[0]: json.loads(r[1])
+                for r in db.execute(
+                    "SELECT name,value FROM preferences WHERE name IN ('general','network')"
+                )
+            }
+        self.general = {**DEFAULTS, **stored.get("general", {})}
+        network = stored.get("network", {})
+        # A change in the deployment URL is an explicit host-side recovery path.
+        if network.get("base") != public_url:
+            network = dict(
+                primary=public_url, aliases=[], lan_enabled=True, lan_http=True
+            )
+        self.network = network
+
+    def permits(self, key, user):
+        role = self.general[key]
+        return bool(
+            user
+            and role != "off"
+            and (
+                user["role"] == "admin"
+                or role == "viewer"
+                or (user["role"] == "operator" and role == "operator")
+            )
+        )
+
+    def describe(self):
+        return dict(
+            general=self.general,
+            network=dict(
+                **self.network,
+                base_url=self.public.origin,
+                lan_url=self.lan.origin if self.lan else None,
+                direct_url=self.direct.origin if self.direct else None,
+            ),
+        )
+
+    def _network(self, data, current):
+        def normalize(value):
+            if value == self.public.origin:
+                return value
+            address = https_address(value)
+            if self.lan and (
+                urlsplit(address).netloc == self.lan_host
+                or (self.direct and address == self.direct.origin)
+            ):
+                raise HTTPException(400, "Use a different hostname for HTTPS.")
+            return address
+
+        primary = normalize(data.get("primary"))
+        aliases = data.get("aliases")
+        if not isinstance(aliases, list) or len(aliases) > 16:
+            raise HTTPException(400, "Use at most 16 additional addresses.")
+        aliases = list(dict.fromkeys(normalize(value) for value in aliases))
+        aliases = [value for value in aliases if value != primary]
+        enabled = data.get("lan_enabled")
+        http = data.get("lan_http", True)
+        if type(enabled) is not bool or type(http) is not bool:
+            raise HTTPException(400, "Choose whether to allow LAN access.")
+        if self.lan and current in (self.lan, self.direct):
+            if not enabled or (current == self.lan and not http):
+                raise HTTPException(
+                    409, "Open Settings over HTTPS before turning off LAN access."
+                )
+        elif current.origin not in [primary, *aliases]:
+            if (
+                current.origin == self.network["primary"]
+                and primary != current.origin
+                and len(aliases) < 16
+            ):
+                aliases.append(current.origin)
+            else:
+                raise HTTPException(
+                    409, "Keep your current address until you sign in at another one."
+                )
+        return dict(
+            base=self.public.origin,
+            primary=primary,
+            aliases=aliases,
+            lan_enabled=enabled,
+            lan_http=http,
+        )
+
+    def save(self, body, current):
+        section = body.get("section")
+        data = body.get("values")
+        if section not in ("general", "network") or not isinstance(data, dict):
+            raise HTTPException(400, "Choose a settings section.")
+        with self.lock:
+            values = (
+                self._network(data, current)
+                if section == "network"
+                else validate_general(data)
+            )
+            with transaction(self.path) as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO preferences VALUES (?,?)",
+                    (section, json.dumps(values)),
+                )
+            if section == "network":
+                self.network = values
+            else:
+                self.general = values
+        return values
 
     def resolve(self, conn):
         hosts = conn.headers.getlist("host")
-        if hosts == [self.public_host]:
-            return self.public
+        network = self.network
+        tls = conn.scope["scheme"] in ("https", "wss")
         if (
             self.lan
-            and hosts == [self.lan_host]
+            and network["lan_enabled"]
             and conn.client
             and private_ipv4(conn.client.host)
         ):
-            return self.lan
+            if self.direct and tls and hosts == [self.direct_host]:
+                return self.direct
+            if network["lan_http"] and not tls and hosts == [self.lan_host]:
+                return self.lan
+        for address in [network["primary"], *network["aliases"]]:
+            if hosts == [urlsplit(address).netloc]:
+                return Site(address)
         return None

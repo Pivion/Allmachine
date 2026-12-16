@@ -1,0 +1,241 @@
+"use strict";
+let panel="", adminData, editingLocation=null, workerKey=null;
+const controls=(form,key)=>$(form).elements.namedItem(key);
+function downloadFile(name,body,type="text/plain"){
+  const link=el("a");
+  link.download=name;
+  link.href=URL.createObjectURL(new Blob([body],{type}));
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+function downloadMapping(data){
+  downloadFile("compose.override.yaml",JSON.stringify(data,null,2),"application/yaml");
+}
+function actionButton(label,action,style){
+  const button=el("button",label,style);
+  button.type="button";
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{await action();}catch(e){failure(e);}finally{button.disabled=false;}
+  };
+  return button;
+}
+function showPanel(id){
+  const links=[...document.querySelectorAll("#sections button")];
+  const visible=links.filter(link=>!link.hidden);
+  panel=visible.find(link=>link.dataset.panel===id)?.dataset.panel||visible[0].dataset.panel;
+  for(const link of links){
+    const active=panel===link.dataset.panel;
+    link.setAttribute("aria-pressed",active);
+    $("#"+link.dataset.panel).hidden=!active;
+  }
+}
+for(const button of document.querySelectorAll("#sections button")){
+  button.onclick=()=>{status("");showPanel(button.dataset.panel);};
+}
+function loadValues(selector,values){
+  for(const input of $(selector).elements){
+    if(!input.name || !Object.hasOwn(values,input.name))continue;
+    if(input.type==="checkbox")input.checked=values[input.name];
+    else input.value=values[input.name]??"";
+  }
+}
+function formValues(form){
+  const values={};
+  for(const input of form.elements){
+    if(!input.name)continue;
+    values[input.name]=input.type==="checkbox"?input.checked:input.type==="number"?input.valueAsNumber:input.value.trim();
+  }
+  return values;
+}
+function handleForm(selector,action){
+  $(selector).onsubmit=async e=>{
+    e.preventDefault();
+    const form=e.currentTarget,button=form.querySelector("button:not([type=button])");
+    button.disabled=true;
+    try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
+  };
+}
+for(const key of ["desktop_access","task_access","client_access"]){
+  const select=controls("#generalForm",key);
+  for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
+    if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
+  }
+}
+function configureBrowser(data){
+  const enabled=!!(current.lan_desktop && data.fingerprint);
+  $("#route").disabled=!enabled;
+  $("#route").value=enabled && localStorage.preferLAN==="true"?"direct":"site";
+  $("#certInfo").hidden=!enabled;
+  $("#routeHint").textContent=enabled?"Use the site route when away from the LAN.":"Direct LAN access is unavailable for this account or host.";
+  $("#fingerprint").textContent=data.fingerprint||"";
+  if(enabled)$("#openDirect").href=current.lan_desktop;
+}
+$("#route").onchange=()=>{
+  localStorage.preferLAN=String($("#route").value==="direct");
+  previous=null;
+  status("Desktop route saved on this browser.");
+  draw();
+};
+function renderAdmin(data){
+  adminData=data;
+  const config=data.configuration;
+  for(const link of document.querySelectorAll("#sections button")){
+    const id=link.dataset.panel;
+    link.hidden=id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length);
+  }
+  configureBrowser(data);
+  showPanel(panel);
+  if(!config)return;
+  const network=config.network;
+  loadValues("#networkForm",{...network,aliases:network.aliases.join("\n")});
+  for(const key of ["lan_http","lan_enabled"])controls("#networkForm",key).disabled=!network.lan_url;
+  $("#lanInfo").textContent=network.lan_url?"Local HTTPS · "+network.direct_url+"   /   HTTP · "+network.lan_url:"Choose the LAN address in Docker settings first.";
+  $("#addressList").replaceChildren(...[network.primary,...network.aliases].map(addr=>{
+    const link=el("a",addr+(addr===location.origin?" · Current":" ↗"));
+    link.href=addr;
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    return link;
+  }));
+  loadValues("#generalForm",config.general);
+  loadValues("#hostForm",data.container);
+  editLocation(null);
+  $("#locationList").replaceChildren(...data.locations.map((loc,i)=>{
+    const row=el("div",undefined,"member");
+    const info=el("div",undefined,"entryInfo");
+    info.append(el("strong",loc.name+(i===0?" · Default":"")),el("small",(loc.available?loc.count+(loc.count===1?" project":" projects"):"Unavailable")+" · "+(loc.source||loc.kind)+(loc.folder?"/"+loc.folder:"")));
+    row.append(info);
+    if(i>0)row.append(actionButton("Make default",()=>changeLocation("default",loc.name)));
+    row.append(actionButton("Edit",()=>editLocation(loc)),actionButton("Remove",async()=>{
+      if(confirm("Remove "+loc.name+" from the dashboard? Its files will stay in place."))await changeLocation("remove",loc.name);
+    },"remove"));
+    return row;
+  }));
+  renderWorkers();
+}
+async function configure(section,values){
+  await request("configure",{section,values});
+  previous=null;
+  await refresh();
+  await settings("Saved. Changes are active.");
+}
+handleForm("#networkForm",values=>{
+  values.aliases=values.aliases.split("\n").map(v=>v.trim()).filter(Boolean);
+  return configure("network",values);
+});
+handleForm("#generalForm",values=>configure("general",values));
+function editLocation(location){
+  editingLocation=location?.name||null;
+  $("#locationTitle").textContent=location?"Edit location":"Add location";
+  $("#locationName").value=location?.name||"";
+  $("#applyStorage").textContent=location?"Save location":"Add location";
+  $("#cancelLocation").hidden=!location;
+  renderStorage($("#changeStorage"),adminData.roots,location);
+}
+async function changeLocation(op,original,storage){
+  await request("storage",{op,original,storage});
+  previous=null;
+  await refresh();
+  await settings("Storage updated.");
+}
+$("#cancelLocation").onclick=()=>editLocation(null);
+$("#applyStorage").onclick=async()=>{
+  const button=$("#applyStorage");
+  button.disabled=true;
+  try{
+    await changeLocation(editingLocation?"edit":"add",editingLocation,{...choice($("#changeStorage")),name:$("#locationName").value.trim()});
+  }catch(e){failure(e);}finally{button.disabled=false;}
+};
+function editWorker(machine){
+  $("#workerForm").reset();
+  if(machine)loadValues("#workerForm",machine);
+  controls("#workerForm","id").readOnly=!!machine;
+  $("#workerTitle").textContent=machine?"Edit machine":"Add machine";
+  $("#saveWorker").textContent=machine?"Save machine":"Add machine";
+  $("#cancelWorker").hidden=!machine;
+}
+$("#cancelWorker").onclick=()=>editWorker(null);
+async function workerAction(data){
+  const result=await request("machine",data);
+  await refresh();
+  await settings("Worker settings updated.");
+  if(result.key){
+    workerKey=result;
+    $("#workerConfig").reset();
+    $("#workerDialog").showModal();
+  }
+}
+function renderWorkers(){
+  editWorker(null);
+  const workers=current.machines.filter(m=>m.id!=="vm");
+  $("#workerList").replaceChildren(...workers.map(m=>{
+    const row=el("div",undefined,"member");
+    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?"Online":"Offline"),
+      actionButton("Edit",()=>editWorker(m)),
+      actionButton("Rotate key",async()=>{
+        if(confirm("Replace the worker key for "+m.name+"? Install the new file on this machine."))await workerAction({op:"rotate",id:m.id});
+      }),actionButton("Remove",async()=>{
+        if(confirm("Remove "+m.name+" and revoke its worker key?"))await workerAction({op:"delete",id:m.id});
+      },"remove"));
+    return row;
+  }));
+}
+handleForm("#workerForm",values=>workerAction({...values,op:controls("#workerForm","id").readOnly?"update":"create"}));
+$("#workerDialog").onclose=()=>{workerKey=null;};
+$("#closeWorker").onclick=()=>$("#workerDialog").close();
+handleForm("#workerConfig",values=>{
+  const data={machine:workerKey.id,token:workerKey.key,url:workerKey.url,...values};
+  const text=Object.entries(data).map(([k,v])=>k+" = "+JSON.stringify(v)).join("\n");
+  downloadFile("worker-"+data.machine+".toml",text+'\n\n# Define approved commands locally under [tasks."Project name"].\n[tasks]\n');
+  $("#workerDialog").close();
+});
+function ipv4(value){
+  const parts=value.split(".");
+  return parts.length===4 && parts.every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&Number(n)<=255);
+}
+handleForm("#hostForm",v=>{
+  if(!ipv4(v.bind_address)||v.lan_ip&&(!ipv4(v.lan_ip)||! /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v.lan_ip))||v.lan_port===8790)throw new Error("Check the IPv4 addresses and use a separate HTTPS port.");
+  downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\nLAN_HTTPS_PORT="+v.lan_port+"\nPROJECT_GID="+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\n");
+});
+handleForm("#bindForm",v=>{
+  if(!/^\/[a-zA-Z0-9._ -]+(?:\/[a-zA-Z0-9._ -]+)*$/.test(v.path)||v.path.split("/").some(part=>part===".."||part==="."))throw new Error("Choose a specific absolute project directory.");
+  downloadMapping({services:{allmachine:{volumes:[{type:"bind",source:v.path,target:"/storage/extra/"+v.kind+"/"+v.id,bind:{create_host_path:false}}]}}});
+});
+
+async function browseFolders(kind,input){
+  const dialog=$("#folderBrowser");
+  const list=$("#folderList");
+  let currentFolder="";
+  async function navigate(folder){
+    list.replaceChildren();
+    $("#folderStatus").textContent="Loading…";
+    $("#folderSelect").disabled=$("#folderRoot").disabled=$("#folderUp").disabled=true;
+    $("#folderPath").textContent=kind+" / "+folder;
+    currentFolder=folder;
+    try{
+      const data=await request("browse",{storage:{kind,folder}});
+      if(!dialog.open || currentFolder!==folder)return;
+      list.replaceChildren(...data.folders.map(name=>{
+        const item=actionButton(name,()=>navigate(folder?folder+"/"+name:name));
+        item.setAttribute("aria-label",name);
+        return item;
+      }));
+      list.scrollTop=0;
+      $("#folderStatus").textContent=!data.writable?"Read-only folder. Choose a writable subfolder.":data.folders.length?data.folders.length+" subfolders":"No subfolders here.";
+      $("#folderSelect").disabled=!data.writable;
+    } catch(e){$("#folderStatus").textContent=e.message;}
+    finally{$("#folderRoot").disabled=$("#folderUp").disabled=!folder;}
+  }
+  $("#folderRoot").onclick=()=>navigate("");
+  $("#folderUp").onclick=()=>navigate(currentFolder.split("/").slice(0,-1).join("/"));
+  $("#folderCancel").onclick=()=>dialog.close();
+  $("#folderSelect").onclick=()=>{
+    input.value=currentFolder;
+    input.dispatchEvent(new Event("input"));
+    if(!$("#locationName").value)$("#locationName").value=currentFolder.split("/").pop()||kind.split("/").pop();
+    dialog.close();
+  };
+  dialog.showModal();
+  await navigate(input.value.trim());
+}

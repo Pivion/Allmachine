@@ -7,6 +7,7 @@
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
+<script defer src="/admin.js"></script>
 <script defer src="/settings.js"></script>
 </head>
 <body>
@@ -29,7 +30,6 @@
   <label>Username<input id="name" required minlength="2" maxlength="40" autocapitalize="off" autocomplete="username"></label>
   <label>Password<input id="password" type="password" required maxlength="256" autocomplete="current-password"></label>
   <small id="length" hidden>Choose at least 12 characters for the first administrator.</small>
-  <div id="firstStorage"></div>
   <button class="primary" type="submit" id="start">Sign in</button>
 </form>
 <main id="preferences" hidden>
@@ -37,8 +37,92 @@
     <h1>Settings</h1>
     <button id="back">Back to projects</button>
   </div>
+  <nav id="sections" aria-label="Settings sections">
+    <button data-panel="webPane">Web access</button>
+    <button data-panel="generalPane">General</button>
+    <button data-panel="storagePane">Storage</button>
+    <button data-panel="machinePane">Machines</button>
+    <button data-panel="users">Users</button>
+    <button data-panel="devicePane">This browser</button>
+    <button data-panel="hostPane">Docker</button>
+    <button data-panel="myAccount">My account</button>
+  </nav>
   <div id="notice" role="status" hidden></div>
-  <section class="pane">
+  <section class="pane" id="webPane" hidden>
+    <h2>Web access</h2>
+    <p>Use a hostname you control. Point your HTTPS proxy to Allmachine on port 8790 and enable WebSockets.</p>
+    <form id="networkForm" class="fields">
+      <label class="wide">Primary HTTPS address<input name="primary" required placeholder="https://work.example.com" autocapitalize="off" spellcheck="false"></label>
+      <label class="wide">Additional addresses · one per line<textarea name="aliases" rows="2" placeholder="other.example.com" autocapitalize="off" spellcheck="false"></textarea></label>
+      <small class="wide">Changing the address here updates Allmachine immediately. Configure DNS and your proxy separately. Keep the current address until you have signed in at the new one.</small>
+      <div class="wide" id="addressList"></div>
+      <h3 class="wide">Direct LAN access</h3>
+      <label class="check wide"><input name="lan_enabled" type="checkbox">Allow direct LAN access</label>
+      <label class="check wide"><input name="lan_http" type="checkbox">Also allow the unencrypted LAN dashboard on port 8790</label>
+      <small class="wide" id="lanInfo"></small>
+      <button class="primary">Save web access</button>
+    </form>
+  </section>
+  <section class="pane" id="generalPane" hidden>
+    <h2>General</h2>
+    <form id="generalForm" class="fields">
+      <label>Server name<input name="server_name" required maxlength="128"></label>
+      <label>New session length in hours<input name="session_hours" type="number" min="1" max="168" required></label>
+      <label>Recent jobs to show<input name="history_limit" type="number" min="5" max="100" required></label>
+      <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
+      <label>Shared agent desktop<select name="desktop_access"></select></label>
+      <label>Run tasks<select name="task_access"></select></label>
+      <label>Download Linux client<select name="client_access"></select></label>
+      <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
+      <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
+      <small class="wide">The update feed contains only public launcher code. Existing sessions keep their original expiration. Desktop users share the same windows and signed-in agents.</small>
+      <button class="primary">Save general settings</button>
+    </form>
+  </section>
+  <section class="pane" id="devicePane" hidden>
+    <h2>Desktop connection</h2>
+    <p>Choose how this browser opens the agent desktop. Direct LAN sends video and input straight to the server. It needs a separate sign-in on the local address.</p>
+    <label>Preferred route<select id="route"><option value="site">Use the current site</option><option value="direct">Prefer direct LAN</option></select></label>
+    <div id="certInfo">
+      <p>For the first connection, verify the local certificate using this fingerprint from a trusted HTTPS session. Your browser may require you to trust the certificate on this machine.</p>
+      <small>SHA-256 certificate fingerprint</small><code id="fingerprint"></code>
+      <div class="controls"><a href="/api/certificate" download>Download LAN certificate</a><a id="openDirect" target="_blank" rel="noopener noreferrer">Open over LAN ↗</a></div>
+    </div>
+    <p id="routeHint"></p>
+  </section>
+  <section class="pane" id="machinePane" hidden>
+    <h2>Worker machines</h2>
+    <p>Register a Linux computer for builds and tests. The worker owner approves task commands on that computer.</p>
+    <div id="workerList"></div>
+    <h3 id="workerTitle">Add machine</h3>
+    <form id="workerForm" class="fields">
+      <label>Machine ID<input name="id" required maxlength="48" placeholder="desktop"></label>
+      <label>Display name<input name="name" required maxlength="128" placeholder="Main desktop"></label>
+      <label class="wide">Remote screen URL (optional)<input name="screen" placeholder="https://desktop.example.com"></label>
+      <button class="primary" id="saveWorker">Add machine</button><button type="button" id="cancelWorker" hidden>Cancel</button>
+    </form>
+  </section>
+  <section class="pane" id="hostPane" hidden>
+    <h2>Docker host</h2>
+    <p>Generate settings for the next container start. Docker manages network bindings, mounted folders and additional file permissions on the host.</p>
+    <form id="hostForm" class="fields">
+      <label>LAN IPv4 address (optional)<input name="lan_ip" placeholder="192.168.1.20"></label>
+      <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
+      <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
+      <label>Bind address without LAN<input name="bind_address" required></label>
+      <small class="wide">Merge these lines into your .env beside compose.yaml, then run docker compose up -d. Changing the LAN IP generates a new certificate.</small>
+      <button class="primary">Download settings</button>
+    </form>
+    <h3>Attach a host folder</h3>
+    <form id="bindForm" class="fields">
+      <label>Type<select name="kind"><option value="local">Local directory</option><option value="nas">Mounted NAS share</option></select></label>
+      <label>Location ID<input name="id" required pattern="[a-zA-Z0-9_]+" placeholder="media"></label>
+      <label class="wide">Absolute folder on Docker host<input name="path" required placeholder="/srv/projects"></label>
+      <small class="wide">Only share project directories. Everyone with desktop access can open any attached folder. Merge the mapping into compose.override.yaml, run docker compose up -d, then add it under Storage.</small>
+      <button>Download volume mapping</button>
+    </form>
+  </section>
+  <section class="pane" id="myAccount" hidden>
     <h2>My account</h2>
     <strong id="account"></strong>
     <form id="passwordForm" method="post">
@@ -49,13 +133,16 @@
   </section>
   <section class="pane" id="storagePane" hidden>
     <h2>Project storage</h2>
+    <p>Use <strong>Projects</strong> on the desktop to open the default location, or <strong>All storage folders</strong> to see every connection. Removing a location keeps its files on disk.</p>
+    <div id="locationList"></div>
+    <h3 id="locationTitle">Add location</h3>
+    <label>Location name<input id="locationName" maxlength="64" placeholder="Game projects"></label>
     <div id="changeStorage"></div>
-    <small>Switching locations leaves files in place. Reopen any projects already open in an agent.</small>
-    <div><button id="applyStorage" class="primary">Save storage</button></div>
+    <div><button id="applyStorage" class="primary">Add location</button> <button id="cancelLocation" hidden>Cancel</button></div>
   </section>
   <section class="pane" id="users" hidden>
     <h2>Users</h2>
-    <p>Viewers see project names and job status. Operators can run tasks and control the shared desktop, including its signed-in accounts. Admins can also manage users and storage.</p>
+    <p>Viewers see project names and job status. Operator permissions for tasks and the shared desktop are set under General. Admins can also manage users and storage.</p>
     <div id="members"></div>
     <h3>Add user</h3>
     <form id="addUser" method="post">
@@ -66,6 +153,25 @@
     </form>
   </section>
 </main>
+<dialog id="folderBrowser">
+  <h2>Select a project folder</h2>
+  <div class="controls"><button id="folderRoot">Root</button><button id="folderUp">Up a level</button></div>
+  <code id="folderPath"></code>
+  <div id="folderList"></div>
+  <p id="folderStatus" role="status"></p>
+  <div class="controls"><button id="folderCancel">Cancel</button><button id="folderSelect" class="primary">Use this folder</button></div>
+</dialog>
+<dialog id="workerDialog">
+  <h2>Private worker configuration</h2>
+  <p>Save this file once and transfer it privately to the worker. If lost, rotate its key here.</p>
+  <form id="workerConfig">
+    <label>Worker project folder<input name="root" required value="/mnt/projects"></label>
+    <label>Exact mount source on the worker<input name="source" placeholder="nas.lan:/tank/projects" required></label>
+    <label>Task timeout in seconds<input name="timeout" required type="number" min="1" max="86400" value="1800"></label>
+    <small>Review the approved tasks locally. Start run-worker.py from the Linux client with the downloaded file.</small>
+    <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download worker file</button></div>
+  </form>
+</dialog>
 <dialog id="resetDialog">
   <form method="post" id="resetForm">
     <h2>Reset password</h2>
@@ -84,6 +190,7 @@
       <strong>Agent desktop</strong>
       <small>Codex · Claude Code · Hermes</small>
       <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open desktop ↗</a>
+      <a id="directDesktop" target="_blank" rel="noopener noreferrer" hidden>Open over LAN ↗</a>
       <small id="nodesk">Desktop unavailable</small>
     </div>
   </aside>

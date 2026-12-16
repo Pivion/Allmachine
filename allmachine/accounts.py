@@ -103,7 +103,9 @@ class Accounts:
         with transaction(self.path) as db:
             db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
 
-    def change(self, action, body, actor=None, initialize=None):
+    def change(
+        self, action, body, actor=None, initialize=None, lifetime=SESSION_SECONDS
+    ):
         with self.lock:
             now = time.monotonic()
             while self.failures and now - self.failures[0] > 60:
@@ -175,7 +177,7 @@ class Accounts:
                 db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
                 db.execute(
                     "INSERT INTO sessions VALUES (?,?,?)",
-                    (digest(sid), name, time.time() + SESSION_SECONDS),
+                    (digest(sid), name, time.time() + lifetime),
                 )
             self.failures.pop()
             if action == "setup":

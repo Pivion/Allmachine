@@ -1,36 +1,72 @@
 """Single-container production entry point."""
 
+import asyncio
 import os
+import signal
+from contextlib import nullcontext
 from pathlib import Path
 
 import uvicorn
 
 from .common import load
+from .local_tls import certificate
 from .server import create_app
+
+
+class Listener(uvicorn.Server):
+    # Both listeners share one app and one shutdown handler.
+    def capture_signals(self):
+        return nullcontext()
+
+
+async def serve(app, tls):
+    options = dict(
+        host="0.0.0.0",
+        ws="websockets",
+        ws_max_size=32 * 1024 * 1024,
+        proxy_headers=False,
+        access_log=False,
+        lifespan="off",
+    )
+    servers = [Listener(uvicorn.Config(app, port=8790, **options))]
+    if tls:
+        servers.append(Listener(uvicorn.Config(app, port=8791, **options, **tls)))
+
+    def stop():
+        for server in servers:
+            server.should_exit = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(sig, stop)
+    tasks = [asyncio.create_task(server.serve()) for server in servers]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stop()
+        await asyncio.gather(*tasks)
 
 
 def main():
     state = Path("/var/lib/allmachine")
     settings = state / "workers.toml"
     machines = load(settings).get("machines", {}) if settings.exists() else {}
+    lan_ip = os.environ.get("LAN_IP")
+    tls, public_cert = certificate(state, lan_ip) if lan_ip else (None, None)
     config = dict(
         url=os.environ["PUBLIC_URL"],
         local=True,
-        lan_ip=os.environ.get("LAN_IP"),
+        lan_ip=lan_ip,
+        lan_cert=public_cert,
+        lan_port=int(os.environ.get("LAN_HTTPS_PORT", "8791")),
+        project_gid=int(os.environ.get("PROJECT_GID", "1000")),
+        bind_address=os.environ.get("BIND_ADDRESS", "127.0.0.1"),
         machines=machines,
         desktop_key=os.environ.pop("DESKTOP_KEY"),
         link="/opt/allmachine/workspace/projects",
+        extra_storage="/storage/extra",
         storage={"nas": "/storage/nas", "local": "/storage/local"},
     )
-    uvicorn.run(
-        create_app(config, state / "jobs.sqlite"),
-        host="0.0.0.0",
-        port=8790,
-        ws="websockets",
-        ws_max_size=32 * 1024 * 1024,
-        proxy_headers=False,
-        access_log=False,
-    )
+    asyncio.run(serve(create_app(config, state / "jobs.sqlite"), tls))
 
 
 if __name__ == "__main__":

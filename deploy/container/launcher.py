@@ -26,7 +26,7 @@ status.set_line_wrap(True)
 
 
 def launch(button, cmd):
-    if cmd[0] == "pcmanfm-qt" and not Path("/mnt/projects").is_dir():
+    if cmd[0] == "pcmanfm-qt" and not Path(cmd[1]).is_dir():
         status.set_text("Choose project storage in dashboard settings first.")
         return
     if (
@@ -67,6 +67,7 @@ for name, cmd in [
         [str(home / ".local/bin/hermes"), "desktop", "--skip-build"],
     ),
     ("Projects", ["pcmanfm-qt", "/mnt/projects"]),
+    ("All storage folders", ["pcmanfm-qt", "/opt/allmachine/workspace/locations"]),
 ]:
     btn = Gtk.Button(label=name)
     btn.set_size_request(340, 48)

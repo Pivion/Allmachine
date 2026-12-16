@@ -3,7 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
-from tkinter import StringVar, Tk, filedialog, messagebox, ttk
+from tkinter import BooleanVar, StringVar, Tk, filedialog, messagebox, ttk
 
 from .client import launch
 
@@ -58,11 +58,16 @@ def preferences(settings, site, path):
 
     field("Project folder", root, filedialog.askdirectory)
     field("Editor executable (optional)", editor, filedialog.askopenfilename)
+    check_updates = BooleanVar(value=settings.get("check_updates", True))
+    ttk.Checkbutton(
+        panel, text="Check for launcher updates on startup", variable=check_updates
+    ).pack(anchor="w", pady=(12, 0))
     saved = []
 
     def save():
         cfg = {
             "kind": kind.get(),
+            "check_updates": check_updates.get(),
             "root": root.get(),
             "editor": [editor.get()] if editor.get() else [],
         }

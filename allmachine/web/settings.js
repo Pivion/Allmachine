@@ -19,11 +19,12 @@ function renderStorage(container,roots,selected) {
   const kind=el("select");
   const folder=el("input");
   for(const key of roots){
-    const option=el("option",key==="nas"?"NAS share":"Local folder");
+    const [type,id]=key.split("/");
+    const option=el("option",(type==="nas"?"NAS share":"Local folder")+(id?" · "+id:""));
     option.value=key;
     kind.append(option);
   }
-  kind.value=selected?.kind || roots[0];
+  kind.value=roots.includes(selected?.kind)?selected.kind:roots[0];
   folder.placeholder="Use the entire folder";
   folder.value=selected?.folder || "";
   const typeLabel=el("label","Storage location");
@@ -36,7 +37,7 @@ function renderStorage(container,roots,selected) {
   const result=el("span");
   result.setAttribute("role","status");
   function describe(){
-    help.textContent=kind.value==="nas"?"Use the NFS or SMB share attached at /storage/nas. The server verifies the mount before opening it.":"Use the server folder attached at /storage/local. No project files will be copied.";
+    help.textContent=kind.value.startsWith("nas")?"Use the attached NFS or SMB share. The server verifies the mount before opening it.":"Use a folder on the server. No project files will be copied.";
     result.textContent="";
     if(kind.value===selected?.kind && folder.value===selected.folder)result.textContent=selected.source || "Local storage";
   }
@@ -47,23 +48,28 @@ function renderStorage(container,roots,selected) {
     check.disabled=true;
     result.textContent="Checking…";
     try {
-      const probe=await request("storage-check",{token:$("#token").value.trim(),storage:choice(container)});
-      result.textContent="Connected · "+(probe.source || "Local folder")+" · "+probe.count+" project(s)";
+      const probe=await request("storage-check",{storage:choice(container)});
+      result.textContent="Connected · "+(probe.source || "Local folder")+" · "+probe.count+(probe.count===1?" project":" projects");
     } catch(e){result.textContent=e.message;}
     finally {check.disabled=false;}
   };
-  disk.append(typeLabel,pathLabel,help,check,result);
+  const browse=actionButton("Browse folders",()=>browseFolders(kind.value,folder));
+  const tools=el("div",undefined,"controls wide");
+  tools.append(browse,check);
+  disk.append(typeLabel,pathLabel,help,tools,result);
   if(roots.includes("nas")){
     const more=el("details");
     const summary=el("summary","Attach a new NFS share");
-    const address=el("input"),exportPath=el("input");
+    const address=el("input"),exportPath=el("input"),mountId=el("input");
+    mountId.placeholder="Location ID, e.g. games";
+    mountId.setAttribute("aria-label","NFS location ID");
     address.placeholder="NAS hostname or IPv4 address";
     exportPath.placeholder="/path/to/export";
     address.setAttribute("aria-label","NAS server");
     exportPath.setAttribute("aria-label","NFS export path");
     const download=el("button","Download NAS configuration");
     download.type="button";
-    const hint=el("small","Save as compose.override.yaml beside compose.yaml, or merge the new volume into your existing override. Run docker compose up -d on the host. Reopen this page, use the latest setup token if prompted, then check the connection.");
+    const hint=el("small","Save as compose.override.yaml beside compose.yaml, or merge the new volume into your existing override. Run docker compose up -d on the host. Reopen Storage and choose the new location ID.");
     const feedback=el("small");
     download.onclick=()=>{
       const server=address.value.trim(),path=exportPath.value.trim();
@@ -71,20 +77,18 @@ function renderStorage(container,roots,selected) {
         feedback.textContent="Enter a server name and absolute export path without spaces.";
         return;
       }
-      const volume="nas_"+Array.from(crypto.getRandomValues(new Uint8Array(6)), b=>b.toString(16).padStart(2,"0")).join("");
-      const override={services:{allmachine:{volumes:[volume+":/storage/nas"]}},volumes:{[volume]:{driver:"local",driver_opts:{type:"nfs",o:"addr="+server+",nfsvers=4,rw,hard",device:":"+path}}}};
-      const link=el("a");
-      link.download="compose.override.yaml";
-      link.href=URL.createObjectURL(new Blob([JSON.stringify(override,null,2)],{type:"application/yaml"}));
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      const id=mountId.value.trim();
+      if(!/^[a-zA-Z0-9_]+$/.test(id)){feedback.textContent="Use a location ID with letters, digits or underscores.";return;}
+      const volume="nas_"+id;
+      const override={services:{allmachine:{volumes:[volume+":/storage/extra/nas/"+id]}},volumes:{[volume]:{driver:"local",driver_opts:{type:"nfs",o:"addr="+server+",nfsvers=4,rw,hard",device:":"+path}}}};
+      downloadMapping(override);
       feedback.textContent="Apply the downloaded Compose file, then check the connection.";
     };
-    more.append(summary,address,exportPath,download,hint,feedback);
+    more.append(summary,mountId,address,exportPath,download,hint,feedback);
     disk.append(more);
     const original=kind.onchange;
-    kind.onchange=()=>{original();more.hidden=kind.value!=="nas";};
-    more.hidden=kind.value!=="nas";
+    kind.onchange=()=>{original();more.hidden=!kind.value.startsWith("nas");};
+    more.hidden=!kind.value.startsWith("nas");
   }
   container.append(disk);
 }
@@ -98,7 +102,7 @@ async function initialize(){
     $("#start").textContent=setup?"Create administrator":"Sign in";
     $("#password").minLength=setup?12:1;
     $("#password").autocomplete=setup?"new-password":"current-password";
-    renderStorage($("#firstStorage"),options.storage);
+
     if(setup) authView(true); else await refresh();
   } catch(e){failure(e);}
 }
@@ -106,10 +110,7 @@ $("#login").onsubmit=async e=>{
   e.preventDefault();
   $("#start").disabled=true;
   const data={name:$("#name").value.trim(),password:$("#password").value};
-  if(setup){
-    data.token=$("#token").value.trim();
-    if($("#firstStorage select")) data.storage=choice($("#firstStorage"));
-  }
+  if(setup) data.token=$("#token").value.trim();
   try{
     await request(setup?"setup":"login",data);
     $("#login").reset();
@@ -124,9 +125,7 @@ async function settings(message=""){
     $("#preferences").hidden=false;
     $(".shell").hidden=true;
     $("#account").textContent=current.me.name+" · "+current.me.role;
-    $("#users").hidden=current.me.role!=="admin";
-    $("#storagePane").hidden=!data.roots.length;
-    renderStorage($("#changeStorage"),data.roots,data.selected);
+    renderAdmin(data);
     $("#members").replaceChildren(...data.users.map(u=>{
       const row=el("div",undefined,"member");
       row.append(el("strong",u.name));
@@ -169,16 +168,8 @@ async function settings(message=""){
     status(message);
   }catch(e){failure(e);}
 }
-$("#settings").onclick=()=>settings();
+$("#settings").onclick=()=>{panel="";settings();};
 $("#back").onclick=()=>{status("");$("#preferences").hidden=true;$(".shell").hidden=false;refresh();};
-$("#applyStorage").onclick=async()=>{
-  try{
-    await request("storage",{storage:choice($("#changeStorage"))});
-    previous=null;
-    await settings("Storage updated.");
-    await refresh();
-  }catch(e){failure(e);}
-};
 $("#cancelReset").onclick=()=>$("#resetDialog").close();
 function submit(selector,action,payload,success){
   const form=$(selector);

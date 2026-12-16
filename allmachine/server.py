@@ -12,15 +12,15 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
-from .accounts import SESSION_SECONDS, Accounts, transaction
+from . import registry
+from .accounts import Accounts, transaction
 from .common import label, web_url
-from .download import client_zip
+from .download import client_zip, launcher_update
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
 
 ASSETS = Path(__file__).with_name("web")
-ONLINE = 20
 MAX_LOG = 8192
 MAX_BODY = 128 * 1024
 
@@ -32,13 +32,15 @@ def matches(value, expected):
 
 
 class Queue:
-    def __init__(self, path, machines, storage):
+    def __init__(self, path, machines, storage, sites):
+        self.sites = sites
         self.storage = storage
         self.path = path
         self.machines = machines
         # A restart requires workers to announce their mounts again.
         self.live = {}
         with transaction(path) as db:
+            registry.load_registry(db, self.machines)
             db.execute("""CREATE TABLE IF NOT EXISTS jobs(
                 id INTEGER PRIMARY KEY, machine TEXT, project TEXT, task TEXT,
                 status TEXT, created INTEGER, updated INTEGER, log TEXT DEFAULT ''
@@ -59,16 +61,21 @@ class Queue:
                 machines.append(
                     dict(
                         id=key,
-                        name=info["name"],
+                        name=self.sites.general["server_name"]
+                        if self.storage.roots and key == "vm"
+                        else info["name"],
                         screen=info.get("screen"),
-                        online=now - seen < ONLINE,
+                        online=now - seen < self.sites.general["offline_seconds"],
                         mounted=mounted,
                         projects=projects,
                     )
                 )
             jobs = [
                 dict(row)
-                for row in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 25")
+                for row in db.execute(
+                    "SELECT * FROM jobs ORDER BY id DESC LIMIT ?",
+                    (self.sites.general["history_limit"],),
+                )
             ]
         return dict(machines=machines, jobs=jobs)
 
@@ -88,7 +95,7 @@ class Queue:
             seen, offered, mounted = self.live.get(machine, (0, {}, False))
             if (
                 not mounted
-                or now - seen >= ONLINE
+                or now - seen >= self.sites.general["offline_seconds"]
                 or task not in offered.get(project, [])
             ):
                 raise HTTPException(409, "Machine, mount or task unavailable")
@@ -113,12 +120,7 @@ class Queue:
 
     def tick(self, body, auth):
         machine = body.get("machine")
-        if (
-            not label(machine)
-            or machine not in self.machines
-            or (self.storage.roots and machine == "vm")
-            or not matches(auth, "Bearer " + self.machines[machine]["token"])
-        ):
+        if not label(machine) or (self.storage.roots and machine == "vm"):
             raise HTTPException(401, "Unknown worker")
         offered = body.get("projects")
         if not isinstance(offered, dict) or any(
@@ -130,6 +132,8 @@ class Queue:
         mounted = body.get("mounted") is True
         report = body.get("report")
         with transaction(self.path) as db:
+            if not registry.authorized(self.machines.get(machine), auth):
+                raise HTTPException(401, "Unknown worker")
             self.live[machine] = now, offered if mounted else {}, mounted
             if report is not None:
                 if (
@@ -182,7 +186,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     origin = web_url(
         config["url"], demo=demo or config.get("local", False), origin=True
     )
-    sites = Sites(origin, config.get("lan_ip"))
+
     machines = dict(config.get("machines", {}))
     tokens = []
     for mid, info in machines.items():
@@ -198,8 +202,15 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     if config.get("storage"):
         machines["vm"] = {"name": "Allmachine server"}
     accounts = Accounts(db_path, setup_token, demo)
+    cert = config.get("lan_cert")
+    sites = Sites(
+        origin,
+        config.get("lan_ip"),
+        db_path,
+        config.get("lan_port", 8791) if cert else None,
+    )
     storage = Storage(db_path, config)
-    queue = Queue(db_path, machines, storage)
+    queue = Queue(db_path, machines, storage, sites)
     stream = (
         Desktop(accounts, sites, config["desktop_key"])
         if config.get("desktop_key")
@@ -216,8 +227,20 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             return JSONResponse(
                 dict(
                     setup=bool(accounts.token),
-                    storage=list(storage.roots) if accounts.token else [],
                 )
+            )
+        if (
+            action in ("launcher-version", "launcher-update")
+            and request.method == "GET"
+            and not demo
+            and sites.general["updates"]
+            and site.secure
+        ):
+            manifest, payload = launcher_update()
+            return (
+                JSONResponse(manifest)
+                if action == "launcher-version"
+                else Response(payload, media_type="application/zip")
             )
         user = (
             {"name": "demo", "role": "admin"}
@@ -229,6 +252,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if request.method == "GET":
             if not user:
                 raise HTTPException(401)
+            if (
+                action == "certificate"
+                and cert
+                and sites.permits("desktop_access", user)
+            ):
+                return Response(
+                    cert["pem"],
+                    media_type="application/x-pem-file",
+                    headers={
+                        "Content-Disposition": 'attachment; filename="Allmachine-LAN.crt"'
+                    },
+                )
             if action == "state":
                 state = await run_in_threadpool(queue.snapshot)
                 if not operator:
@@ -240,9 +275,23 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(
                         **state,
                         me=user,
-                        desktop=desktop if operator else None,
+                        desktop=desktop
+                        if sites.permits("desktop_access", user)
+                        else None,
+                        lan_desktop=sites.direct.origin + "/desktop/"
+                        if sites.direct
+                        and sites.network["lan_enabled"]
+                        and sites.permits("desktop_access", user)
+                        else None,
+                        can_download=sites.permits("client_access", user),
+                        can_run=sites.permits("task_access", user),
                         demo=demo,
-                        storage=storage.selected and storage.selected["kind"],
+                        storage=(
+                            "multiple"
+                            if len(storage.locations) > 1
+                            else storage.selected
+                            and storage.selected["kind"].split("/")[0]
+                        ),
                     )
                 )
             if action == "settings" and not demo:
@@ -251,11 +300,39 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         users=await run_in_threadpool(accounts.users) if admin else [],
                         roots=list(storage.roots) if admin else [],
                         selected=storage.selected if admin else None,
+                        locations=await run_in_threadpool(storage.describe)
+                        if admin
+                        else [],
+                        configuration=sites.describe() if admin else None,
+                        container=dict(
+                            project_gid=config.get("project_gid", 1000),
+                            bind_address=config.get("bind_address", "127.0.0.1"),
+                            lan_ip=config.get("lan_ip") or "",
+                            lan_port=config.get("lan_port", 8791),
+                        )
+                        if admin
+                        else None,
+                        fingerprint=cert["fingerprint"]
+                        if cert and sites.permits("desktop_access", user)
+                        else None,
                     )
                 )
             if action == "client":
+                if not sites.permits("client_access", user):
+                    raise HTTPException(403, "Client downloads are restricted.")
+                client_origin = (
+                    sites.network["primary"]
+                    if sites.general["client_address"] == "primary"
+                    else site.origin
+                )
                 return Response(
-                    client_zip(site.origin, desktop if not demo else site.origin),
+                    client_zip(
+                        client_origin,
+                        desktop if not demo else site.origin,
+                        sites.network["primary"]
+                        if sites.network["primary"].startswith("https://")
+                        else None,
+                    ),
                     media_type="application/zip",
                     headers={
                         "Content-Disposition": 'attachment; filename="Allmachine-Linux.zip"'
@@ -296,7 +373,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             if action == "password" and not user:
                 raise HTTPException(401)
             initialize = None
-            if action == "setup" and storage.roots:
+            if action == "setup" and storage.roots and "storage" in body:
                 if not accounts.token or not matches(body.get("token"), accounts.token):
                     raise HTTPException(
                         403, "Check the latest setup token in Docker logs."
@@ -306,14 +383,15 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 def initialize(db):
                     storage.save(db, location)
 
+            lifetime = sites.general["session_hours"] * 3600
             token = await run_in_threadpool(
-                accounts.change, action, body, user, initialize
+                accounts.change, action, body, user, initialize, lifetime
             )
             response = JSONResponse({})
             response.set_cookie(
                 site.cookie,
                 token,
-                max_age=SESSION_SECONDS,
+                max_age=lifetime,
                 httponly=True,
                 secure=site.secure,
                 samesite="strict",
@@ -329,25 +407,51 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             )
             return response
         if action == "jobs":
-            if not operator:
-                raise HTTPException(403, "Operator access required.")
+            if not sites.permits("task_access", user):
+                raise HTTPException(403, "Task access required.")
             return JSONResponse(
                 await run_in_threadpool(queue.start, body), status_code=201
             )
         if not admin or demo:
             raise HTTPException(403, "Administrator access required.")
+        if action == "browse":
+            return JSONResponse(
+                await run_in_threadpool(storage.browse, body.get("storage"))
+            )
+        if action == "configure":
+            return JSONResponse(await run_in_threadpool(sites.save, body, site))
+        if action == "machine":
+            if body.get("op") in ("create", "rotate") and not sites.network[
+                "primary"
+            ].startswith("https://"):
+                raise HTTPException(
+                    400, "Set the primary HTTPS address under Web access first."
+                )
+            return JSONResponse(await run_in_threadpool(registry.manage, queue, body))
         if action == "manage":
             await run_in_threadpool(accounts.change, action, body, user)
             return JSONResponse({})
         if action == "storage":
             return JSONResponse(
-                await run_in_threadpool(storage.select, body.get("storage"))
+                await run_in_threadpool(
+                    storage.select,
+                    body.get("storage"),
+                    body.get("op", "replace"),
+                    body.get("original"),
+                )
             )
         raise HTTPException(404)
 
     async def asset(request):
         name = request.url.path.lstrip("/") or "index.html"
-        if name not in ("index.html", "app.js", "style.css", "settings.js", "icon.svg"):
+        if name not in (
+            "index.html",
+            "app.js",
+            "style.css",
+            "settings.js",
+            "admin.js",
+            "icon.svg",
+        ):
             raise HTTPException(404)
         return FileResponse(ASSETS / name)
 
@@ -366,7 +470,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         request.state.site = sites.resolve(request)
         if request.state.site is None:
             return JSONResponse(
-                {"error": "Unexpected hostname. Check the public URL."}, status_code=400
+                {
+                    "error": "Unexpected hostname. Sign in at a working address and add this hostname under Settings → Web access."
+                },
+                status_code=400,
             )
         response = await call_next(request)
         response.headers.update(

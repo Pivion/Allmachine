@@ -1,12 +1,30 @@
 """Build a Linux download from an explicit source allowlist. No server state is bundled."""
 
+import hashlib
 import io
 import json
+from functools import lru_cache
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from .updates import MODULES, VERSION
 
 
-def client_zip(origin, desktop):
+@lru_cache(maxsize=1)
+def launcher_update():
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        for name in MODULES:
+            archive.writestr(
+                ZipInfo(name),
+                Path(__file__).with_name(name).read_bytes(),
+                compress_type=ZIP_DEFLATED,
+            )
+    payload = data.getvalue()
+    return dict(version=VERSION, sha256=hashlib.sha256(payload).hexdigest()), payload
+
+
+def client_zip(origin, desktop, updates_url=None):
     root = Path(__file__).parent
     if desktop and desktop.startswith("/"):
         desktop = origin + desktop
@@ -16,11 +34,21 @@ def client_zip(origin, desktop):
         def add(name, content):
             z.writestr("Allmachine/" + name, content)
 
-        for part in ("__init__.py", "common.py", "client.py", "worker.py", "linux.py"):
+        for part in MODULES:
             add("allmachine/" + part, (root / part).read_bytes())
         add(
             "site.json",
-            json.dumps({"url": origin, "desktop": desktop or origin + "/desktop/"}),
+            json.dumps(
+                {
+                    "url": origin,
+                    "desktop": desktop or origin + "/desktop/",
+                    **(
+                        {"updates_url": updates_url}
+                        if updates_url and updates_url != origin
+                        else {}
+                    ),
+                }
+            ),
         )
         add("run.py", "from allmachine.linux import run\nrun()\n")
         add(
@@ -59,6 +87,10 @@ Your first launch offers a local folder or a mounted NAS share. Select the
 project parent directory. Only use a local folder for files on that PC.
 The launcher never copies project files. Access to the server uses your browser.
 On a remote laptop use Dashboard or Agent desktop without mounting anything.
+
+The launcher checks the server for newer versions at startup. Click Update
+to install and restart. You can turn off checks in Preferences. Updates
+require a trusted HTTPS connection and keep your site and local preferences.
 
 For optional worker registration ask the administrator for a separate, private
 worker.toml. Review the approved task commands and use a restricted account.

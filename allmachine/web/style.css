@@ -111,3 +111,29 @@ dialog::backdrop{background:#182f2c70}
 .disk details>*:not(summary){display:block;margin-top:10px}
 
 #lanNotice{background:#fff1cf;color:#714c11;text-align:center;padding:8px 16px;font-size:13px}
+
+#sections,.controls,#addressList{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#sections{margin:20px 0;gap:5px}
+#sections button{padding:9px 13px;border:1px solid var(--line);border-radius:8px}
+#sections button:before{display:none}
+#sections button[aria-pressed=true]{background:var(--accent);color:white;border-color:var(--accent)}
+#preferences form.fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#preferences form.fields button{align-self:center}
+.wide,.disk span{grid-column:1/-1}
+.check{display:flex;align-items:center;gap:10px;font-weight:450}
+.check input{width:18px;height:18px;accent-color:var(--accent)}
+textarea{font:inherit;font-weight:400;border:1px solid var(--line);border-radius:9px;padding:12px;resize:vertical;min-width:0;color:inherit}
+#preferences .pane h2,dialog h2{font-size:19px;color:inherit;letter-spacing:-.4px;text-transform:none}
+#preferences .pane h3{margin:14px 0 6px}
+#changeStorage{margin-top:12px}
+#addressList a,#openDirect{overflow-wrap:anywhere;white-space:normal}
+.entryInfo{flex:1;min-width:155px;display:grid;overflow-wrap:anywhere}
+code{display:block;overflow-wrap:anywhere;padding:12px;border-radius:8px;background:#f0f5f4;margin:8px 0 16px}
+dialog{max-width:min(520px,94vw);max-height:90vh}
+dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
+#folderBrowser{width:500px}
+#folderList{display:grid;max-height:40vh;overflow:auto;gap:4px}
+#folderList button{text-align:left;overflow-wrap:anywhere;border:0;border-bottom:1px solid var(--line);border-radius:4px}
+#folderList button:after{content:"›";float:right}
+#directDesktop{margin-top:3px}
+@media(max-width:640px){#preferences form.fields{grid-template-columns:minmax(0,1fr)}#sections button{padding:7px 10px}.entryInfo{flex-basis:100%}.controls{gap:6px}#preferences .pane{overflow-wrap:anywhere}}

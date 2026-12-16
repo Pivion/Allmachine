@@ -673,9 +673,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             }
         )
         if not request.url.path.startswith("/desktop/"):
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-            )
+            policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            if request.url.path == "/remote.html":
+                # noVNC decodes compressed framebuffer rectangles via Image.src.
+                policy += "; img-src 'self' data:"
+            response.headers["Content-Security-Policy"] = policy
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=headers)

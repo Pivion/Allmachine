@@ -258,6 +258,21 @@ class AgentTests(unittest.TestCase):
                 thread.join(3)
             self.assertEqual(self.request(action="list")["machines"], [])
 
+    def test_only_viewer_accepts_novnc_image_tiles(self):
+        def policy(url):
+            response = self.c.get(url)
+            self.assertEqual(response.status_code, 200)
+            return response.headers["Content-Security-Policy"]
+
+        dashboard = policy("/")
+        self.assertIn("default-src 'self'", dashboard)
+        self.assertNotIn("data:", dashboard)
+        self.assertEqual(
+            policy("/remote.html?machine=client"), dashboard + "; img-src 'self' data:"
+        )
+        for url in ("/remote.js", "/api/state", "/index.html"):
+            self.assertEqual(policy(url), dashboard)
+
     def test_desktop_relay(self):
         with self.c.websocket_connect(HOST, headers=ORIGIN) as host:
             host.send_json(dict(machine="client", key=KEY))

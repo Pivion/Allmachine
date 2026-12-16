@@ -141,10 +141,11 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 #folderList button:after{content:"›";float:right}
 #directDesktop{margin-top:3px}
 @media(max-width:640px){#preferences form.fields{grid-template-columns:minmax(0,1fr)}#sections button{padding:7px 10px}.entryInfo{flex-basis:100%}.controls{gap:6px}#preferences .pane{overflow-wrap:anywhere}}
-.remote{display:flex;flex-direction:column;height:100dvh;background:#102d29;overflow:hidden}
-.remote header{height:auto;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 20px;background:#fff;margin:0;max-width:none;width:100%}
-.remote #connection{color:#376359;font-size:13px}
-.remote #screen{flex:1;min-height:0;overflow:hidden}
-.remote #screen canvas{outline:0}
-.remote header button{padding:7px 12px}
-@media(max-width:680px){.remote header{gap:7px;padding:8px}.remote header .brand{display:none}}
+.viewer{display:flex;flex-direction:column;height:100vh;height:100dvh;background:#102d29;overflow:hidden}
+.viewer header{height:auto;flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 20px;background:#fff;margin:0;max-width:none;width:100%}
+.viewer #connection{min-width:0;overflow-wrap:anywhere;color:#376359;font-size:13px}
+.viewer #machine{overflow-wrap:anywhere;min-width:0}
+.viewer #screen{flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}
+.viewer #screen canvas{outline:0}
+.viewer header button{padding:7px 12px}
+@media(max-width:680px){.viewer header{gap:7px;padding:8px}.viewer header .brand{display:none}}

@@ -118,6 +118,117 @@ class ClientTests(unittest.TestCase):
             self.assertIn("-AcceptCutText=0", args)
             self.assertEqual(args[args.index("-rfbport") + 1], "-1")
 
+    def test_pop_wayland_uses_verified_helper_even_with_xwayland(self):
+        with (
+            patch.dict(os.environ, WAYLAND_DISPLAY="wayland-1", DISPLAY=":0"),
+            patch.object(
+                client.platform,
+                "freedesktop_os_release",
+                return_value={"ID": "pop", "VERSION_ID": "26.04"},
+            ),
+            patch.object(client.platform, "machine", return_value="x86_64"),
+            patch.object(client, "websocket_client", return_value=object()),
+            patch.object(
+                client, "screen_server", side_effect=[None, None, "w0vncserver"]
+            ),
+            patch.object(client, "install_ubuntu_vnc") as portable,
+            patch.object(client, "setup_tools") as install,
+        ):
+            self.assertEqual(client.screen_requirements(), ["ubuntu_wayland_vnc"])
+            self.assertIn("ubuntu-24.04LTS/amd64", client.ubuntu_vnc_package()[0])
+            client.setup_screen()
+            portable.assert_called_once_with()
+            install.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "X11 package"):
+            client.packages(["wayland_vnc"], lambda p: p == "/usr/bin/apt-get")
+        self.assertEqual(
+            client.packages(["x11_vnc"], lambda p: p == "/usr/bin/apt-get")[-1],
+            "tigervnc-scraping-server",
+        )
+
+    def test_ubuntu_vnc_architecture_and_platform(self):
+        for release, arch, path in (
+            (
+                {"ID": "ubuntu", "VERSION_ID": "24.04"},
+                "aarch64",
+                "ubuntu-24.04LTS/arm64",
+            ),
+            ({"ID": "pop", "VERSION_ID": "22.04"}, "x86_64", "ubuntu-22.04LTS/amd64"),
+            ({"ID": "ubuntu", "VERSION_ID": "26.04"}, "riscv64", None),
+            ({"ID": "fedora", "VERSION_ID": "45"}, "x86_64", None),
+        ):
+            with (
+                self.subTest(release=release, arch=arch),
+                patch.object(
+                    client.platform, "freedesktop_os_release", return_value=release
+                ),
+                patch.object(client.platform, "machine", return_value=arch),
+            ):
+                candidate = client.ubuntu_vnc_package()
+                if path:
+                    self.assertIn(path, candidate[0])
+                    self.assertRegex(candidate[1], r"^[0-9a-f]{64}$")
+                else:
+                    self.assertIsNone(candidate)
+
+    def test_helper_checksum_before_extraction_and_https_redirects(self):
+        with (
+            patch.object(
+                client,
+                "ubuntu_vnc_package",
+                return_value=("https://test.example/server.deb", "0" * 64),
+            ),
+            patch.object(client.os.path, "isfile", return_value=True),
+            patch.object(client, "build_opener") as opener,
+            patch.object(client.subprocess, "run") as run,
+        ):
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"unexpected data"
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                client.install_ubuntu_vnc()
+            run.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            client.VNCDownloadRedirect().redirect_request(
+                None, None, 302, "", {}, "http://test.example/"
+            )
+
+    def test_private_wayland_install_checks_version_and_preserves_existing_file(self):
+        def execute(args, **kwargs):
+            if args[0] == "/usr/bin/dpkg-deb":
+                binary = Path(args[-1]) / "usr/bin/w0vncserver"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"helper")
+                return subprocess.CompletedProcess(args, 0)
+            self.assertEqual(args[1:], ["--version"])
+            return subprocess.CompletedProcess(
+                args, 0, "", "TigerVNC server version " + client.VNC_RELEASE
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(
+                client,
+                "ubuntu_vnc_package",
+                return_value=(
+                    "https://test.example/server.deb",
+                    client.hashlib.sha256(b"deb").hexdigest(),
+                ),
+            ),
+            patch.object(client.os.path, "isfile", return_value=True),
+            patch.object(client, "build_opener") as opener,
+            patch.object(client.subprocess, "run", side_effect=execute),
+        ):
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b"deb"
+            client.install_ubuntu_vnc()
+            path = Path(tmp) / ".local/share/allmachine/tools/w0vncserver"
+            self.assertEqual(path.read_bytes(), b"helper")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            path.write_bytes(b"mine")
+            with self.assertRaises(FileExistsError):
+                client.install_ubuntu_vnc()
+            self.assertEqual(path.read_bytes(), b"mine")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_vnc_install_only_missing_tools_for_session(self):
         for wayland, tool, package in (
             (True, "wayland_vnc", "tigervnc-wayland-server"),
@@ -125,6 +236,7 @@ class ClientTests(unittest.TestCase):
         ):
             with (
                 patch.object(client, "wayland", return_value=wayland),
+                patch.object(client, "ubuntu_vnc_package", return_value=None),
                 patch.object(client, "screen_server", side_effect=[None, "vnc"]),
                 patch.object(client, "websocket_client", return_value=None),
                 patch.object(client, "setup_tools") as install,

@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 MODULES = (
     "__init__.py",
     "common.py",

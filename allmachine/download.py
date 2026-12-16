@@ -129,7 +129,8 @@ interruption, reopen affected files and verify unsaved changes.
 
 Register the computer under Worker or import a private registration.
 Use Preferences → Install VNC tools to prepare this computer for desktop
-sharing. Worker → Share desktop also offers setup on first use. Sharing
+sharing. On Pop!_OS and Ubuntu Wayland the installer can download a verified
+TigerVNC helper just for your user. Worker → Share desktop also offers setup. Sharing
 requires a separate confirmation and may request Linux screen access.
 
 Enable work allows anyone on the server desktop to run any command as

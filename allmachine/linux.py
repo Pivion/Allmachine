@@ -1094,17 +1094,25 @@ class Window(W.QWidget if W else object):
             if after:
                 after()
             return
+        portable = "ubuntu_wayland_vnc" in missing
         try:
-            command = client.packages(missing)
+            command = [] if portable else client.packages(missing)
         except ValueError as exc:
             self.failed(exc)
             return
         components = [command[-1]] if command else []
+        if portable:
+            components.append(f"TigerVNC {client.VNC_RELEASE} (w0vncserver)")
         if "websockets" in missing:
             components.append("Python WebSockets")
+        details = (
+            "Allmachine will download the official Ubuntu package from SourceForge, verify its checksum and install only the Wayland server for your user."
+            if portable
+            else "Linux may request administrator approval."
+        )
         if not choose(
             "Install VNC tools?",
-            f"Install {', '.join(components)} for {session} on this computer? Linux may request administrator approval. Installing these tools leaves desktop sharing off.",
+            f"Install {', '.join(components)} for {session} on this computer? {details} Desktop sharing stays off.",
         ):
             return
         self.setting_up = True

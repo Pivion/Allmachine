@@ -5,6 +5,7 @@ import http.cookiejar
 import importlib
 import json
 import os
+import platform
 import shutil
 import ssl
 import stat
@@ -20,6 +21,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import (
     HTTPCookieProcessor,
+    HTTPRedirectHandler,
     HTTPSHandler,
     ProxyHandler,
     Request,
@@ -340,6 +342,10 @@ def packages(missing, exists=os.path.isfile):
     ]:
         program = "/usr/bin/" + manager if manager != "apk" else "/sbin/apk"
         if exists(program):
+            if manager == "apt-get" and "wayland_vnc" in missing:
+                raise ValueError(
+                    "This system needs a compatible w0vncserver for Wayland. The X11 package cannot share this session."
+                )
             mapping = {
                 "sshfs": sshfs,
                 "fusermount3": fuse,
@@ -350,7 +356,7 @@ def packages(missing, exists=os.path.isfile):
             mapping.update(
                 wayland_vnc={
                     "dnf": "tigervnc-wayland-server",
-                    "apt-get": "tigervnc-scraping-server",
+                    "apt-get": None,
                     "pacman": "tigervnc",
                     "zypper": "tigervnc",
                     "apk": "tigervnc",
@@ -767,10 +773,123 @@ def screen_server():
     )
 
 
+# Ubuntu's tigervnc-scraping-server contains only X11 tools. TigerVNC's own
+# Ubuntu builds include the Wayland server. Pin each full .deb before unpacking.
+VNC_RELEASE = "1.16.2"
+VNC_UBUNTU = {
+    (
+        "22.04",
+        "amd64",
+    ): "eafae4d6d8dfc3fd3d2a3e892bf9d3c707fc6a392a15c1876e03a03fcdb12881",
+    (
+        "24.04",
+        "amd64",
+    ): "55048dedc7707b9a242740711569b3ab96178f968437d29d4f86bbad7cce6162",
+    (
+        "24.04",
+        "arm64",
+    ): "d20c746bb7e0b2cca7c24229e9a6de2050674a550ea767ee6669f75f47e0a068",
+}
+
+
+def ubuntu_vnc_package():
+    try:
+        system = platform.freedesktop_os_release()
+    except OSError:
+        return None
+    if (
+        system.get("ID") not in ("pop", "ubuntu")
+        and "ubuntu" not in system.get("ID_LIKE", "").split()
+    ):
+        return None
+    release = system.get("VERSION_ID", "").split(".")[0]
+    if system.get("UBUNTU_CODENAME") == "jammy" or release == "22":
+        base = "22.04"
+    elif system.get("UBUNTU_CODENAME") in ("noble", "resolute") or (
+        release.isdecimal() and int(release) >= 24
+    ):
+        base = "24.04"
+    else:
+        return None
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    checksum = VNC_UBUNTU.get((base, arch))
+    if not checksum:
+        return None
+    return (
+        f"https://downloads.sourceforge.net/project/tigervnc/stable/{VNC_RELEASE}/"
+        f"ubuntu-{base}LTS/{arch}/tigervncserver_{VNC_RELEASE}-1ubuntu1_{arch}.deb",
+        checksum,
+    )
+
+
+class VNCDownloadRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme != "https":
+            raise ValueError("TigerVNC download requires HTTPS.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def install_ubuntu_vnc():
+    package = ubuntu_vnc_package()
+    if not package or not os.path.isfile("/usr/bin/dpkg-deb"):
+        raise ValueError("No compatible TigerVNC Wayland package for this system.")
+    url, checksum = package
+    try:
+        with build_opener(VNCDownloadRedirect()).open(url, timeout=30) as response:
+            data = response.read(4 * 1024 * 1024 + 1)
+    except OSError as exc:
+        raise ValueError(
+            f"TigerVNC download failed. Check access to SourceForge and retry. {exc}"
+        ) from exc
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise ValueError("TigerVNC checksum mismatch. Nothing was installed.")
+
+    tools = Path.home() / ".local/share/allmachine/tools"
+    tools.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (
+        tools.is_symlink()
+        or tools.stat().st_uid != os.getuid()
+        or tools.stat().st_mode & 0o022
+    ):
+        raise ValueError("Allmachine's tools folder must be a personal directory.")
+    with tempfile.TemporaryDirectory(dir=tools) as temp:
+        # Unpack privately. Never run package maintainer scripts or change system VNC.
+        deb = Path(temp) / "server.deb"
+        deb.write_bytes(data)
+        root = Path(temp) / "unpacked"
+        subprocess.run(
+            ["/usr/bin/dpkg-deb", "--extract", str(deb), str(root)],
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        binary = root / "usr/bin/w0vncserver"
+        if binary.is_symlink() or not binary.is_file():
+            raise ValueError("The TigerVNC package is missing w0vncserver.")
+        binary.chmod(0o700)
+        check = subprocess.run(
+            [str(binary), "--version"],
+            capture_output=True,
+            timeout=8,
+            text=True,
+            errors="replace",
+        )
+        output = (check.stdout + check.stderr).strip()
+        if check.returncode or f"TigerVNC server version {VNC_RELEASE}" not in output:
+            raise ValueError("TigerVNC cannot run on this computer. " + output[:200])
+        # Do not overwrite an existing user file, even if it appeared during setup.
+        os.link(binary, tools / "w0vncserver")
+
+
 def screen_requirements():
     missing = []
     if not screen_server():
-        missing.append("wayland_vnc" if wayland() else "x11_vnc")
+        if wayland():
+            missing.append(
+                "ubuntu_wayland_vnc" if ubuntu_vnc_package() else "wayland_vnc"
+            )
+        else:
+            missing.append("x11_vnc")
     if not websocket_client():
         missing.append("websockets")
     return missing
@@ -778,6 +897,9 @@ def screen_requirements():
 
 def setup_screen():
     missing = screen_requirements()
+    if "ubuntu_wayland_vnc" in missing:
+        install_ubuntu_vnc()
+        missing.remove("ubuntu_wayland_vnc")
     if missing:
         setup_tools(missing, screen=True)
     if not screen_server():
@@ -882,7 +1004,9 @@ class ScreenShare:
                         break
                 if self.process.poll() is not None or not path.is_socket():
                     raise ValueError(
-                        "TigerVNC could not start. Check the display and screen-sharing permission."
+                        "TigerVNC could not start. Check that the Wayland desktop supports RemoteDesktop and ScreenCast, then approve the screen-sharing prompt."
+                        if wayland()
+                        else "TigerVNC could not start. Check the display and screen-sharing permission."
                     )
                 while not self.stop_event.is_set():
                     if self.process.poll() is not None:

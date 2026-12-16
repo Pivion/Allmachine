@@ -259,6 +259,24 @@ class NativeWorkflowTest(unittest.TestCase):
                         )
 
                     wait(lambda: live()["mounted"])
+                    self.assertTrue(win.update_btn.isEnabled())
+                    with patch(
+                        "allmachine.updates.check", return_value=None
+                    ) as updates_check:
+                        win.update_btn.click()
+                        wait(lambda: not win.checking)
+                        self.assertTrue(win.update_btn.isEnabled())
+                        self.assertIn("Up to date", win.update_text.text())
+                        win.update_btn.click()
+                        wait(lambda: not win.checking)
+                        self.assertEqual(updates_check.call_count, 2)
+                    with patch(
+                        "allmachine.updates.check", return_value={"version": "10.0.0"}
+                    ):
+                        win.update_btn.click()
+                        wait(lambda: not win.checking)
+                        self.assertTrue(win.update_btn.isEnabled())
+                        self.assertFalse(win.install_btn.isEnabled())
                     self.assertIn("memory", live()["metrics"])
                     self.assertEqual(live()["projects"], {"Example": ["Check"]})
                     owner.call(

@@ -33,6 +33,9 @@ class AgentJobs:
     def __init__(self, path):
         self.sessions = {}
         self.pending = {}
+        self.shares = {}
+        self.stopping = set()
+        self.target = None
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
@@ -42,7 +45,7 @@ class AgentJobs:
             )
 
     def expire(self, db):
-        for job, (_, _, deadline) in list(self.pending.items()):
+        for job, (_, _, deadline, _) in list(self.pending.items()):
             if time.monotonic() > deadline:
                 self.pending.pop(job)
                 db.execute(
@@ -50,14 +53,58 @@ class AgentJobs:
                     (int(time.time()), job),
                 )
 
-    def observe(self, machine, value):
+    def choose(self, queue, machine):
+        with transaction(queue.path):
+            if (
+                not permitted(queue.sites)
+                or not label(machine)
+                or machine not in self.sessions
+                or time.time() - queue.live[machine][0]
+                >= queue.sites.general["offline_seconds"]
+            ):
+                raise HTTPException(409, "Choose an online machine with work enabled.")
+            self.target = (machine, self.sessions[machine])
+        return {"machine": machine}
+
+    def preferred(self, queue):
+        if self.target and permitted(queue.sites):
+            machine, session = self.target
+            if (
+                self.sessions.get(machine) == session
+                and time.time() - queue.live.get(machine, (0,))[0]
+                < queue.sites.general["offline_seconds"]
+            ):
+                return machine
+        return None
+
+    def available(self, queue, machine):
+        if not self.shares.get(machine) or not permitted(queue.sites):
+            return {}
+        locations = {
+            item["name"]: queue.share_id(item) for item in queue.storage.locations
+        }
+        return {
+            name: dict(share=locations[loc["name"]], folder=path.name)
+            for name, (path, loc) in queue.storage.directories.items()
+            if locations.get(loc["name"]) in self.shares[machine]
+        }
+
+    def observe(self, machine, value, shares=None):
         if isinstance(value, str) and 24 <= len(value) <= 96 and value.isalnum():
             self.sessions[machine] = value
+            self.shares[machine] = (
+                {s for s in shares if isinstance(s, str) and len(s) == 64}
+                if isinstance(shares, list)
+                else set()
+            )
         else:
             self.sessions.pop(machine, None)
+            self.shares.pop(machine, None)
 
-    def claim(self, job):
-        session, args, _ = self.pending.pop(job["id"])
+    def claim(self, queue, job):
+        session, args, _, place = self.pending.pop(job["id"])
+        if place and self.available(queue, job["machine"]).get(job["project"]) != place:
+            return None
         if self.sessions.get(job["machine"]) != session:
             return None
         return dict(
@@ -65,6 +112,7 @@ class AgentJobs:
             project=job["project"],
             task=job["task"],
             argv=args,
+            location=place,
             work_session=session,
         )
 
@@ -91,6 +139,7 @@ class AgentJobs:
         settings = queue.sites.general
         return dict(
             **state,
+            preferred_machine=self.preferred(queue),
             server=dict(
                 **queue.details,
                 name=settings["server_name"],
@@ -131,6 +180,11 @@ class AgentJobs:
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected an action.")
         action = body.get("action")
+        if action in ("run", "list"):
+            project = body.get("project")
+            queue.storage.refresh(
+                force=bool(label(project) and project not in queue.storage.directories)
+            )
         now = int(time.time())
         with transaction(queue.path) as db:
             self.expire(db)
@@ -139,6 +193,7 @@ class AgentJobs:
                     id=key,
                     name=queue.machines[key]["name"],
                     projects=sorted(folders) if mounted else [],
+                    on_demand=sorted(self.available(queue, key)),
                     usage=queue.metrics.get(key, {}),
                     system=queue.systems.get(key, {}),
                 )
@@ -148,13 +203,27 @@ class AgentJobs:
                 and now - seen < queue.sites.general["offline_seconds"]
             }
             if action == "list":
-                return dict(machines=list(online.values()))
-            if action == "status" and type(body.get("id")) is int:
+                return dict(
+                    machines=list(online.values()),
+                    preferred_machine=self.preferred(queue),
+                )
+            if action in ("stop", "status") and type(body.get("id")) is int:
                 item = db.execute(
                     "SELECT jobs.id,machine,project,task,status,log,exit_code FROM jobs JOIN agent_jobs USING(id) WHERE jobs.id=?",
                     (body["id"],),
                 ).fetchone()
                 if item:
+                    if action == "stop":
+                        if item["status"] == "queued":
+                            self.pending.pop(item["id"], None)
+                            db.execute(
+                                "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
+                                (now, item["id"]),
+                            )
+                            return dict(id=item["id"], status="interrupted")
+                        if item["status"] == "running":
+                            self.stopping.add(item["id"])
+                            return dict(id=item["id"], status="stopping")
                     return dict(item)
                 raise HTTPException(404, "Unknown agent job.")
             machine = body.get("machine")
@@ -175,7 +244,8 @@ class AgentJobs:
                 )
             if machine not in online:
                 raise HTTPException(409, "This machine is offline or work mode is off.")
-            if project and project not in online[machine]["projects"]:
+            place = self.available(queue, machine).get(project)
+            if project and not place and project not in online[machine]["projects"]:
                 raise HTTPException(
                     409, "This project is not connected on the selected machine."
                 )
@@ -191,7 +261,12 @@ class AgentJobs:
                 (machine, project, task, now, now),
             ).lastrowid
             db.execute("INSERT INTO agent_jobs(id) VALUES (?)", (job,))
-            self.pending[job] = (self.sessions[machine], argv, time.monotonic() + 30)
+            self.pending[job] = (
+                self.sessions[machine],
+                argv,
+                time.monotonic() + 30,
+                place,
+            )
             return dict(id=job, status="queued")
 
 

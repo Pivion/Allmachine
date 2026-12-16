@@ -104,5 +104,5 @@ def manage(queue, body):
             queue.metrics.pop(machine, None)
             queue.systems.pop(machine, None)
             queue.monitoring.discard(machine)
-            queue.agents.sessions.pop(machine, None)
+            queue.agents.observe(machine, None)
     return result

@@ -102,6 +102,97 @@ class AgentTests(unittest.TestCase):
         self.q.sites.general["agent_commands"] = False
         self.assertEqual(self.offer("b" * 34), {})
 
+    def test_new_project_auto_mount_and_handoff(self):
+        session = "m" * 40
+        identity = self.c.get("/api/client-info").json()["locations"][0]["share"]
+
+        def poll(shares, report=None):
+            return self.q.tick(
+                dict(
+                    machine="client",
+                    mounted=False,
+                    monitoring=True,
+                    projects={},
+                    work_session=session,
+                    shares=shares,
+                    report=report,
+                ),
+                "Bearer " + KEY,
+            )
+
+        poll([identity])
+        self.c.post(
+            "/api/work-target", json={"machine": "client"}, headers=ORIGIN
+        ).raise_for_status()
+        self.assertEqual(self.request(action="context")["preferred_machine"], "client")
+        game = self.root / "Parent" / "Brand New"
+        game.mkdir()
+        args = dict(
+            self.body,
+            project="Brand New",
+            argv=[
+                sys.executable,
+                "-c",
+                "from pathlib import Path;Path('frame.txt').write_text('rendered')",
+            ],
+        )
+        submitted = self.request(**args)
+        payload = poll([identity])["job"]
+        self.assertIn(
+            "Brand New", self.request(action="list")["machines"][0]["on_demand"]
+        )
+        with patch("allmachine.worker.projects", return_value={"Brand New": game}):
+            calls = []
+
+            def resolve(token):
+                calls.append(token)
+                return dict(root=self.root / "Parent")
+
+            self.assertTrue(
+                worker.run_job(
+                    dict(
+                        work_session=session,
+                        available_shares=lambda: [identity],
+                        mount_share=resolve,
+                    ),
+                    payload,
+                    [],
+                )
+            )
+        self.assertEqual(calls, [identity])
+        self.assertEqual((game / "frame.txt").read_text(), "rendered")
+        poll([identity], dict(id=submitted["id"], status="success", log="done"))
+        self.request(**args)
+        self.assertEqual(poll([]), {})
+        self.offer("x" * 40)
+        self.assertIsNone(self.request(action="context")["preferred_machine"])
+
+    def test_stop_running_agent_job(self):
+        self.offer("x" * 40)
+        job = self.request(**self.body)
+        self.offer("x" * 40)
+        self.assertEqual(
+            self.request(action="stop", id=job["id"])["status"], "stopping"
+        )
+        report = dict(id=job["id"], status="running", log="")
+        response = self.q.tick(
+            dict(machine="client", mounted=True, projects={}, report=report),
+            "Bearer " + KEY,
+        )
+        self.assertEqual(response["stop_job"], job["id"])
+        self.q.tick(
+            dict(
+                machine="client",
+                mounted=True,
+                projects={},
+                report=dict(report, status="failed"),
+            ),
+            "Bearer " + KEY,
+        )
+        self.assertEqual(
+            self.request(action="status", id=job["id"])["status"], "interrupted"
+        )
+
     def test_worker_result(self):
         self.offer("e" * 40)
         job = self.request(**self.body)

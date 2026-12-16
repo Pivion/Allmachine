@@ -42,6 +42,8 @@ In the Linux app, open **Worker** and register the computer. These features are 
 - **Enable work** and click **Start worker** to allow arbitrary commands from the shared desktop as your Linux user. This includes files outside project folders. Trust everyone and every app with access to that desktop before enabling it. For limited use, leave work mode off and approve individual named dashboard tasks.
 - **Share desktop** lets an authorized dashboard user select this computer and click **Open remote desktop**. Approve any Linux screen-sharing prompt. Stop sharing to disconnect.
 
+Select the machine in the dashboard and choose **Use with agent desktop**. The server agent can create a project, launch it on that computer, inspect the output and switch to a different work machine. The client mounts the required shared location on demand when signed in with folder access.
+
 Agents can run `allmachine guide` for instructions, `allmachine context` for a live JSON snapshot or `allmachine list` for available work machines. See [running commands and sharing screens](deploy/README.md#run-a-worker).
 
 ## Access and persistence

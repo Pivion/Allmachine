@@ -481,7 +481,7 @@ class Window(W.QWidget if W else object):
         mode = self.cfg["route"]
 
         def open_address(nearby):
-            if self.profile is not profile:
+            if self.portal is not portal:
                 return
             self.nearby = nearby
             self.refresh_route()
@@ -493,7 +493,28 @@ class Window(W.QWidget if W else object):
                 url += path if desktop else "/"
             webbrowser.open(url)
 
-        self.background(lambda: client.reachable(profile), open_address)
+        portal = self.portal
+        work_here = (
+            desktop and portal and self.running() and self.agent_work.isChecked()
+        )
+        machine = self.machine.get("machine")
+
+        def select_route():
+            if work_here:
+                try:
+                    portal.call("work-target", {"machine": machine})
+                except (ValueError, OSError):
+                    self.pending.put(
+                        (
+                            self.failed,
+                            ValueError(
+                                "Could not select this PC for testing. Specify the machine in your agent request."
+                            ),
+                        )
+                    )
+            return client.reachable(profile)
+
+        self.background(select_route, open_address)
 
     def open_dashboard(self):
         self.open_site()
@@ -779,7 +800,7 @@ class Window(W.QWidget if W else object):
 
         self.background(lambda: client.setup_tools(missing), done, failed)
 
-    def connect_share(self, item=None):
+    def connect_share(self, item=None, remember=True):
         manual = item is None
         item = item or self.locations.currentData()
         approval = self.approval(item)
@@ -814,12 +835,18 @@ class Window(W.QWidget if W else object):
             if self.tunnels.get(name) is not tunnel or self.portal is not portal:
                 tunnel.stop()
                 return
-            if approval not in self.cfg["shares"]:
+            if remember and approval not in self.cfg["shares"]:
                 self.cfg["shares"].append(approval)
                 self.save()
             self.connections[name] = dict(place, name=name)
             self.report(
-                "Connected to " + name + ". This folder will reconnect after sign-in."
+                "Connected to "
+                + name
+                + (
+                    ". This folder will reconnect after sign-in."
+                    if remember
+                    else " for this work session."
+                )
             )
             self.refresh_places()
             self.maybe_start()
@@ -993,7 +1020,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.agent_work)
         p.addWidget(
             text(
-                "Commands run as your Linux user, including outside the project. Anyone on the shared server desktop can submit them. Stop the worker to turn off access.",
+                "Agents can open shared projects automatically and run any command as your Linux user. Anyone on the shared desktop can submit commands. Stop the worker to turn off access.",
                 "subtle",
             )
         )
@@ -1146,8 +1173,16 @@ class Window(W.QWidget if W else object):
         self.agent_work.setEnabled(not active)
         self.timeout.setEnabled(not active)
         self.metrics.setEnabled(not active)
-        self.update_btn.setEnabled(
-            not active and not self.installing and not self.checking
+        self.install_btn.setEnabled(
+            not active
+            and not self.sharing()
+            and not self.installing
+            and not self.checking
+        )
+        self.install_btn.setToolTip(
+            "Stop the worker and screen sharing to install."
+            if active or self.sharing()
+            else ""
         )
 
     def register(self):
@@ -1231,9 +1266,7 @@ class Window(W.QWidget if W else object):
             return
         self.worker_source.blockSignals(True)
         self.worker_source.clear()
-        self.worker_source.addItem(
-            "No project folder · use home for agent commands", None
-        )
+        self.worker_source.addItem("Automatic project mounts · no named tasks", None)
         for item in self.cfg["places"] + list(self.connections.values()):
             if item["kind"] in ("share", "nas"):
                 self.worker_source.addItem(item["name"] + " · " + item["root"], item)
@@ -1365,6 +1398,65 @@ class Window(W.QWidget if W else object):
         ):
             self.toggle_worker()
 
+    def work_shares(self):
+        return [
+            item["share"]
+            for item in self.profile.get("locations", [])
+            if item.get("share") and item.get("available")
+        ]
+
+    def project_mount(self, identity):
+        """The job thread asks the Qt thread to reuse or start a verified mount."""
+        done = threading.Event()
+        result = []
+        stop = self.stop_event
+        deadline = time.monotonic() + 65
+
+        def check(start=False):
+            if (
+                done.is_set()
+                or stop.is_set()
+                or time.monotonic() > deadline
+                or not self.portal
+            ):
+                done.set()
+                return
+            item = next(
+                (
+                    x
+                    for x in self.profile.get("locations", [])
+                    if x.get("share") == identity and x.get("available")
+                ),
+                None,
+            )
+            if not item:
+                done.set()
+                return
+            name = item["name"]
+            if name in self.connections:
+                result.append(dict(self.connections[name]))
+                done.set()
+                return
+            if start and name not in self.tunnels:
+                try:
+                    self.connect_share(item, remember=False)
+                except (ValueError, OSError) as exc:
+                    self.failed(exc)
+            if name not in self.tunnels:
+                done.set()
+            else:
+                C.QTimer.singleShot(150, check)
+
+        self.pending.put((check, True))
+        while not done.wait(0.2):
+            if stop.is_set() or time.monotonic() > deadline:
+                done.set()
+        if not result or stop.is_set():
+            raise ValueError(
+                "Cannot connect to the shared folder. Check sign-in, storage and folder access on the client."
+            )
+        return result[0]
+
     def toggle_worker(self):
         self.auto_pending = False
         if self.running():
@@ -1382,6 +1474,9 @@ class Window(W.QWidget if W else object):
         except OSError as exc:
             self.failed(exc)
             return
+        if self.agent_work.isChecked() and self.work_shares() and client.requirements():
+            self.setup_connection(self.toggle_worker)
+            return
         self.save_worker_choices()
         source = self.worker_source.currentData() or {}
         cfg = dict(
@@ -1394,6 +1489,8 @@ class Window(W.QWidget if W else object):
             metrics=self.metrics.isChecked(),
             certificate=certificate,
             agent_work=self.agent_work.isChecked(),
+            available_shares=self.work_shares,
+            mount_share=self.project_mount,
         )
         self.stop_event = threading.Event()
         stop = self.stop_event
@@ -1462,7 +1559,9 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.to_tray)
         p.addWidget(self.startup_check)
         self.checking = False
-        self.update_btn = button("Check for updates", self.do_update)
+        self.update_btn = button("Check for updates", self.check_update)
+        self.install_btn = button("Install update", self.do_update, True)
+        self.install_btn.hide()
         self.update_text = text("Installed version " + updates.VERSION, "subtle")
         p.addLayout(
             row(
@@ -1470,6 +1569,7 @@ class Window(W.QWidget if W else object):
             )
         )
         p.addWidget(self.update_text)
+        p.addLayout(row(None, self.install_btn))
         p.addStretch()
 
     def save_prefs(self):
@@ -1496,20 +1596,28 @@ class Window(W.QWidget if W else object):
         return self.site.get("updates_url", self.site["url"])
 
     def check_update(self, automatic=False):
-        if self.checking:
+        if self.checking or self.installing:
             return
         self.checking = True
         self.update_text.setText("Looking for updates…")
-        self.update_btn.setEnabled(False)
+        self.install_btn.setEnabled(False)
 
         def done(info):
             self.checking = False
             self.info = info
-            self.update_btn.setEnabled(not self.running())
+            self.install_btn.setVisible(bool(info))
+            self.worker_controls()
             if info:
-                self.update_btn.setText("Install " + info["version"])
+                self.install_btn.setText("Install " + info["version"])
                 self.update_text.setText(
-                    "Update available from " + self.update_origin()
+                    "Version "
+                    + info["version"]
+                    + " available. "
+                    + (
+                        "Stop the worker and screen sharing to install."
+                        if self.running() or self.sharing()
+                        else self.update_origin()
+                    )
                 )
                 self.report(
                     "Launcher " + info["version"] + " available in Preferences."
@@ -1519,7 +1627,8 @@ class Window(W.QWidget if W else object):
 
         def failed(exc):
             self.checking = False
-            self.update_btn.setEnabled(not self.running())
+            self.info = None
+            self.install_btn.hide()
             self.update_text.setText(
                 "Update check requires a trusted HTTPS server. " + str(exc)
             )
@@ -1545,7 +1654,7 @@ class Window(W.QWidget if W else object):
         ):
             return
         self.installing = True
-        self.update_btn.setEnabled(False)
+        self.install_btn.setEnabled(False)
         self.start_btn.setEnabled(False)
 
         def restart(_):
@@ -1556,7 +1665,8 @@ class Window(W.QWidget if W else object):
         def failed(exc):
             self.installing = False
             self.info = None
-            self.update_btn.setText("Check for updates")
+            self.install_btn.hide()
+            self.worker_controls()
             self.failed(exc)
 
         self.background(

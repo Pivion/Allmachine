@@ -265,9 +265,9 @@ class Storage:
         except (OSError, KeyError, subprocess.SubprocessError) as exc:
             raise HTTPException(409, "Cannot verify project storage.") from exc
 
-    def refresh(self):
+    def refresh(self, force=False):
         with self.lock:
-            if self.checked is None or time.monotonic() - self.checked >= 5:
+            if force or self.checked is None or time.monotonic() - self.checked >= 5:
                 targets, projects, status = {}, {}, {}
                 for location in self.locations:
                     try:

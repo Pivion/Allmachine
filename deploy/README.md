@@ -148,6 +148,12 @@ allmachine status 42
 
 Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, tasks, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, every role allowed to open the server desktop must also have task access.
 
+Select an available worker in the dashboard and click **Use with agent desktop** to set the shared desktop's preferred test machine and open it. Opening the agent desktop from a work-enabled client also sets this hint. The preference is shared by the desktop and lasts for that worker session. Give the agent a specific machine name to override it.
+
+When a signed-in client enables work, it advertises which server storage locations it can mount. The agent can pass a new project to `--project` without manual mounting. The client checks folder access, opens the share if necessary and runs the command in the actual project directory. Use **Projects → Connect folder** to keep a connection across sign-ins. Otherwise a work-triggered mount lasts until sign-out or disconnection. Project changes go straight to shared storage.
+
+Run interactive previews with `--wait 0` and use `allmachine stop ID` to stop the preview before testing on another machine. Wait for the stopped job to end. Capture game-specific screenshots and profiles into the project from the game or test runner so the agent can inspect them. The viewer’s **Save screenshot** button saves a PNG of the entire shared display to the browser’s download location.
+
 A command with no project runs in the client's home. Executables and arguments are sent directly without implicit shell expansion. The runner is noninteractive. Unclaimed commands expire after 30 seconds or a worker session change. The tool normally waits 60 seconds, then returns the job ID if still active. Use `status` for the outcome, exit code and output tail. Only the executable name is recorded in job history. Output is visible to operators and admins. Avoid secrets in commands and output.
 
 ### Open a client desktop
@@ -158,7 +164,7 @@ In the HTTPS dashboard, select the machine and choose **Open remote desktop**. O
 
 ### Launcher updates
 
-**Preferences → Check for updates** contacts the original configured HTTPS update source. Stop the worker before installing an update. The installer checks the version, SHA-256 digest and expected package file list and preserves local settings. Only update from a trusted server. Administrators can disable the code-only feed under **Settings → General**. Existing clients can upgrade in place. Older direct NFS approvals are unused. Select **Connect folder** once for each location and reapprove any worker tasks for the new path. Existing system mounts are left alone. If the Qt interface is unavailable following an upgrade, install PySide6 or run the latest ZIP installer once.
+**Preferences → Check for updates** contacts the original configured HTTPS update source. Checks remain available while working, including when already up to date. Stop the worker and screen sharing before using the separate install button. The installer checks the version, SHA-256 digest and expected package file list and preserves local settings. Only update from a trusted server. Administrators can disable the code-only feed under **Settings → General**. Existing clients can upgrade in place. Older direct NFS approvals are unused. Select **Connect folder** once for each location and reapprove any worker tasks for the new path. Existing system mounts are left alone. If the Qt interface is unavailable following an upgrade, install PySide6 or run the latest ZIP installer once.
 
 By default the dashboard shows the latest 25 jobs with up to 8 KiB of output per job. Keep secrets out of task output. A worker goes offline after about 20 seconds without a heartbeat. A queued task waits for that host. Check the original machine for running processes after a disconnect. An idle worker marks its previous unfinished task interrupted.
 

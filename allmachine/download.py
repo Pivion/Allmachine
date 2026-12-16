@@ -132,9 +132,9 @@ dashboard. Linux may ask to install TigerVNC or approve screen access.
 
 Enable work allows anyone on the server desktop to run any command as
 your user, including outside project folders. Only enable it on a trusted
-server. Choose a project folder if needed and start the worker.
+server. Start the worker while signed in to mount agent projects on demand.
 Leave work mode off to restrict dashboard execution to named tasks.
-Stop the worker and desktop sharing before updating.
+Check for updates at any time. Stop work and screen sharing before installation.
 
 The launcher checks the original HTTPS server for newer versions. Use
 Preferences to update or disable checks. Your settings are preserved.

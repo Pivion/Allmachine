@@ -15,18 +15,28 @@ function connect() {
   viewer.addEventListener("connect",()=>{
     $("connection").textContent="Connected";
     $("view").disabled=false;
+    $("capture").disabled=false;
   });
   viewer.addEventListener("disconnect",()=>{
     $("connection").textContent=stopped?"Disconnected":"Session ended. Check sharing, sign-in or another active viewer.";
     $("disconnect").disabled=true;
     $("retry").hidden=false;
     $("view").disabled=true;
+    $("capture").disabled=true;
   });
   $("view").onclick=()=>{
     viewer.viewOnly=!viewer.viewOnly;
     $("view").textContent=viewer.viewOnly?"Take control":"View only";
     viewer.focus();
   };
+  $("capture").onclick=()=>viewer.toBlob(blob=>{
+    if(!blob)return;
+    const link=document.createElement("a");
+    link.download=machine+"-"+Date.now()+".png";
+    link.href=URL.createObjectURL(blob);
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+  },"image/png");
   $("disconnect").onclick=()=>{stopped=true;viewer.disconnect();};
   $("full").onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
   $("retry").onclick=()=>location.reload();

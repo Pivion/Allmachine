@@ -80,6 +80,7 @@ class Queue:
                         online=now - seen < self.sites.general["offline_seconds"],
                         mounted=mounted,
                         monitoring=key in self.monitoring,
+                        on_demand=sorted(self.agents.available(self, key)),
                         work=key in self.agents.sessions
                         and agent.permitted(self.sites),
                         metrics=self.metrics.get(key, {})
@@ -165,6 +166,7 @@ class Queue:
             self.agents.observe(
                 machine,
                 body.get("work_session") if agent.permitted(self.sites) else None,
+                body.get("shares"),
             )
             self.live[machine] = (
                 (0 if body.get("stopped") is True else now),
@@ -217,6 +219,14 @@ class Queue:
                         "UPDATE agent_jobs SET exit_code=? WHERE id=?",
                         (report["exit_code"], report["id"]),
                     )
+                if updated.rowcount and report["id"] in self.agents.stopping:
+                    if report["status"] == "running":
+                        return {"stop_job": report["id"]}
+                    self.agents.stopping.discard(report["id"])
+                    db.execute(
+                        "UPDATE jobs SET status='interrupted' WHERE id=?",
+                        (report["id"],),
+                    )
                 return {}
             if body.get("stopped") is True:
                 return {}
@@ -233,9 +243,11 @@ class Queue:
             ).fetchone()
             if item:
                 if item["id"] in self.agents.pending:
-                    job = self.agents.claim(item)
+                    job = self.agents.claim(self, item)
                     if job and (
-                        not item["project"] or item["project"] in self.live[machine][1]
+                        job.get("location")
+                        or not item["project"]
+                        or item["project"] in self.live[machine][1]
                     ):
                         db.execute(
                             "UPDATE jobs SET status='running',updated=? WHERE id=?",
@@ -294,6 +306,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     queue = Queue(db_path, machines, storage, sites)
     desktops = Desktops(accounts, sites, queue)
     queue.screens = desktops.online
+    queue.share_id = shares.identity
     from .updates import VERSION
 
     queue.details = dict(
@@ -420,6 +433,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else None,
                         can_download=sites.permits("client_access", user),
                         can_run=sites.permits("task_access", user),
+                        preferred_machine=queue.agents.preferred(queue),
                         demo=demo,
                         storage=(
                             "multiple"
@@ -545,6 +559,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             return response
         if action == "share-ticket" and not demo:
             return JSONResponse(shares.ticket(site, user, sid, body))
+        if action == "work-target" and not demo:
+            if (
+                not site.secure
+                or not sites.permits("task_access", user)
+                or not sites.permits("desktop_access", user)
+            ):
+                raise HTTPException(403, "Use an authorized HTTPS desktop session.")
+            return JSONResponse(
+                await run_in_threadpool(queue.agents.choose, queue, body.get("machine"))
+            )
         if action == "jobs":
             if not sites.permits("task_access", user):
                 raise HTTPException(403, "Task access required.")

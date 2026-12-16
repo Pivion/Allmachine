@@ -29,6 +29,7 @@ def main():
     commands.add_parser("list")
     commands.add_parser("guide")
     commands.add_parser("context")
+    commands.add_parser("stop").add_argument("id", type=int)
     status = commands.add_parser("status")
     status.add_argument("id", type=int)
     run = commands.add_parser(
@@ -70,7 +71,11 @@ def main():
         time.sleep(1)
         reply = request(dict(action="status", id=reply["id"]))
     print(json.dumps(reply, ensure_ascii=False))
-    if reply.get("status") in ("failed", "unavailable", "interrupted"):
+    if args["action"] != "stop" and reply.get("status") in (
+        "failed",
+        "unavailable",
+        "interrupted",
+    ):
         raise SystemExit(reply.get("exit_code") or 1)
 
 

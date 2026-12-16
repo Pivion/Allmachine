@@ -123,7 +123,7 @@ def command(config, project, task):
     return args
 
 
-def run_job(config, job, output, *, demo=False, exit_codes=None):
+def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
     """Keep only a bounded tail, independent of dashboard availability."""
     try:
         if "argv" in job:
@@ -138,14 +138,31 @@ def run_job(config, job, output, *, demo=False, exit_codes=None):
                 or len(json.dumps(args)) > 24000
             ):
                 raise ValueError("This worker session did not enable agent commands.")
-            cwd = (
-                projects(config, demo=demo)[job["project"]]
-                if job["project"]
-                else Path.home()
-            )
+            location = job.get("location")
+            if location is not None:
+                if (
+                    not isinstance(location, dict)
+                    or not label(location.get("folder"))
+                    or not callable(config.get("mount_share"))
+                    or not callable(config.get("available_shares"))
+                    or location.get("share") not in config["available_shares"]()
+                ):
+                    raise ValueError(
+                        "The requested project share is not available on this PC."
+                    )
+                place = config["mount_share"](location["share"])
+                cwd = projects(place)[location["folder"]]
+            else:
+                cwd = (
+                    projects(config, demo=demo)[job["project"]]
+                    if job["project"]
+                    else Path.home()
+                )
         else:
             args = command(config, job["project"], job["task"])
             cwd = projects(config, demo=demo)[job["project"]]
+        if cancel and cancel.is_set():
+            raise ValueError("Job stopped before launch.")
         proc = subprocess.Popen(
             args,
             cwd=cwd,
@@ -180,6 +197,21 @@ def run_job(config, job, output, *, demo=False, exit_codes=None):
             except ProcessLookupError:
                 pass
 
+        finished = threading.Event()
+        if cancel:
+
+            def watch():
+                while not finished.wait(0.2):
+                    if cancel.is_set():
+                        try:
+                            os.killpg(proc.pid, signal.SIGTERM)
+                            if not finished.wait(5):
+                                os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        return
+
+            threading.Thread(target=watch, daemon=True).start()
         timer = threading.Timer(config.get("timeout", 1800), kill)
         timer.start()
         try:
@@ -188,9 +220,13 @@ def run_job(config, job, output, *, demo=False, exit_codes=None):
                     output.append(data)
             code = proc.wait()
         finally:
+            finished.set()
             timer.cancel()
         if exit_codes is not None:
             exit_codes.append(code)
+        if cancel and cancel.is_set():
+            output.append(b"\nStopped by agent request.")
+            return False
         if timed_out.is_set():
             output.append(b"\nTime limit reached")
             return False
@@ -218,6 +254,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
     thread = None
     result = []
     exit_codes = []
+    cancel = None
     output = deque(maxlen=32)
 
     def publish(text):
@@ -243,6 +280,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
         )
         if config.get("work_session") and not stop.is_set():
             body["work_session"] = config["work_session"]
+            if callable(config.get("available_shares")):
+                body["shares"] = config["available_shares"]()
         if config.get("metrics", True):
             body["metrics"] = resources.read()
             body["system"] = details
@@ -272,6 +311,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
             if not config.get("root")
             else ("Connected" if mounted else "Storage unavailable")
         )
+        if job and cancel and reply.get("stop_job") == job["id"]:
+            cancel.set()
         if job and status != "running":
             job = None
         elif not job and reply.get("job"):
@@ -294,12 +335,15 @@ def serve(config, *, demo=False, stop=None, notify=None):
                 except (OSError, ValueError):
                     pass
                 break
+            cancel = threading.Event() if "argv" in job else None
             result.clear()
             exit_codes.clear()
             output.clear()
 
-            def execute(job=job):
-                if run_job(config, job, output, demo=demo, exit_codes=exit_codes):
+            def execute(job=job, cancel=cancel):
+                if run_job(
+                    config, job, output, demo=demo, exit_codes=exit_codes, cancel=cancel
+                ):
                     result.append(True)
 
             thread = threading.Thread(target=execute)

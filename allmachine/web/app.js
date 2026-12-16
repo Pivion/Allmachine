@@ -54,8 +54,10 @@ function draw() {
   const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>j.project && ["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
   if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
   const ready=m=>m.online && m.mounted && Object.hasOwn(m.projects,project);
+  const usable=m=>ready(m)||!!(m.online&&m.work&&m.on_demand?.includes(project));
   function machineStatus(m){
     if(!m.online) return m.remote?"Desktop online · Worker stopped":"Offline";
+    if(!ready(m)&&usable(m)) return "Work enabled · Mounts on demand";
     if(m.monitoring) return m.work?"Work enabled · Home directory":"Online · Monitoring only";
     if(!m.mounted) return m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable";
     if(!project) return "Storage connected · No projects";
@@ -90,7 +92,7 @@ function draw() {
   }));
   $("#kicker").textContent=demo?"Sample project":current.storage==="local"?"Local projects":current.storage==="nas"?"NAS projects":"Projects";
   $("#project").textContent=project || "Waiting for projects";
-  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.";
+  $("#count").textContent=project?machines.filter(usable).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.";
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
@@ -128,6 +130,17 @@ function draw() {
     });
   } else if(!selected.work) actions.append(el("small","Select a ready machine to run tasks."));
   if(selected.online && selected.work)actions.append(el("small","Server agents can run commands here · "+selected.id));
+  if(selected.online && selected.work && current.can_run && desktop && location.protocol==="https:"){
+    const use=el("button",current.preferred_machine===selected.id?"Open agent desktop ↗":"Use with agent desktop ↗","primary");
+    use.title="Set this computer as the test machine for the shared agent desktop";
+    use.onclick=async()=>{
+      try{
+        await request("work-target",{machine:selected.id});
+        location.assign($("#selkies").href);
+      }catch(error){showError(error.message);}
+    };
+    actions.append(use);
+  }
   if(selected.remote==="ready"){
     const link=el("a","Open remote desktop ↗","primary");
     link.target="_blank";

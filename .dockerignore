@@ -3,3 +3,7 @@
 !allmachine/**
 **/__pycache__/
 !requirements.txt
+!deploy/
+deploy/*
+!deploy/container/
+!deploy/container/**

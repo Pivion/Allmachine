@@ -13,8 +13,8 @@ def launch(config):
     from pathlib import Path
     from tkinter import ttk
 
-    portal = web_url(config["url"], origin=True)
-    desktop = web_url(config["desktop"])
+    portal = web_url(config["url"], origin=True, demo=True)
+    desktop = web_url(config["desktop"], demo=True) + "/"
     editor = config.get("editor", [])
     if editor and (not isinstance(editor, list) or not Path(editor[0]).is_absolute()):
         raise ValueError("Set editor to an argument array with an absolute executable")
@@ -41,15 +41,18 @@ def launch(config):
     messages = SimpleQueue()
 
     def access(app=None):
+        if config.get("kind") == "browser":
+            status.set("Browser access · Open the dashboard or agent desktop above.")
+            return
         pick = listing.curselection()
         if app and not pick:
             return
         selected = listing.get(pick[0]) if pick else ""
-        status.set("Checking the NFS mount…")
+        status.set("Checking project storage…")
 
         def check():
             try:
-                paths = projects(config)
+                paths = projects(config, demo=config.get("kind") == "local")
                 if app:
                     subprocess.Popen([*app, str(paths[selected])])
                 messages.put((list(paths), selected, None))
@@ -86,4 +89,13 @@ def launch(config):
     listing.bind("<Double-1>", lambda event: access(editor or folder))
     access()
     update()
+    prefs = []
+
+    def change():
+        prefs.append(True)
+        root.destroy()
+
+    if "kind" in config:
+        ttk.Button(bar, text="Preferences", command=change).pack(side="left")
     root.mainloop()
+    return bool(prefs)

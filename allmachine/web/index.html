@@ -4,23 +4,76 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Allmachine</title>
+<link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
+<script defer src="/settings.js"></script>
 </head>
 <body>
 <header>
   <div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</div>
   <span id="mode"></span>
   <span class="space"></span>
+  <a hidden id="download" href="/api/client" download>↓ Download Linux client</a>
+  <button id="settings" hidden>Settings</button>
   <button id="logout" hidden>Sign out</button>
 </header>
-<form id="login" hidden>
-  <h1>Open workspace</h1>
-  <label for="key">Dashboard access key</label>
-  <input id="key" type="password" required autocomplete="current-password">
-  <button class="primary" type="submit">Sign in</button>
-</form>
 <div id="error" role="alert" hidden></div>
+<form id="login" hidden method="post">
+  <h1 id="welcome">Sign in</h1>
+  <label id="initial" hidden>One-time setup token
+    <input id="token" type="password" autocomplete="off">
+    <small>Use the most recent setup token from the Allmachine container logs.</small>
+  </label>
+  <label>Username<input id="name" required minlength="2" maxlength="40" autocapitalize="off" autocomplete="username"></label>
+  <label>Password<input id="password" type="password" required maxlength="256" autocomplete="current-password"></label>
+  <small id="length" hidden>Choose at least 12 characters for the first administrator.</small>
+  <div id="firstStorage"></div>
+  <button class="primary" type="submit" id="start">Sign in</button>
+</form>
+<main id="preferences" hidden>
+  <div class="settingHead">
+    <h1>Settings</h1>
+    <button id="back">Back to projects</button>
+  </div>
+  <div id="notice" role="status" hidden></div>
+  <section class="pane">
+    <h2>My account</h2>
+    <strong id="account"></strong>
+    <form id="passwordForm" method="post">
+      <label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
+      <label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+      <button>Change password</button>
+    </form>
+  </section>
+  <section class="pane" id="storagePane" hidden>
+    <h2>Project storage</h2>
+    <div id="changeStorage"></div>
+    <small>Switching locations leaves files in place. Reopen any projects already open in an agent.</small>
+    <div><button id="applyStorage" class="primary">Save storage</button></div>
+  </section>
+  <section class="pane" id="users" hidden>
+    <h2>Users</h2>
+    <p>Viewers see project names and job status. Operators can run tasks and control the shared desktop, including its signed-in accounts. Admins can also manage users and storage.</p>
+    <div id="members"></div>
+    <h3>Add user</h3>
+    <form id="addUser" method="post">
+      <label>Username<input name="name" required minlength="2" maxlength="40" autocomplete="off"></label>
+      <label>Initial password<input name="password" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <label>Access<select name="role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="admin">Admin</option></select></label>
+      <button class="primary">Add user</button>
+    </form>
+  </section>
+</main>
+<dialog id="resetDialog">
+  <form method="post" id="resetForm">
+    <h2>Reset password</h2>
+    <strong id="resetName"></strong>
+    <label>New password<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+    <small>This signs the user out on every device.</small>
+    <div><button type="button" id="cancelReset">Cancel</button> <button class="primary">Reset password</button></div>
+  </form>
+</dialog>
 <div class="shell" hidden>
   <aside>
     <h2>Projects</h2>
@@ -29,8 +82,8 @@
       <span class="monitor" aria-hidden="true"></span>
       <strong>Agent desktop</strong>
       <small>Codex · Claude Code · Hermes</small>
-      <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open Selkies ↗</a>
-      <small id="nodesk">No desktop linked</small>
+      <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open desktop ↗</a>
+      <small id="nodesk">Desktop unavailable</small>
     </div>
   </aside>
   <main>

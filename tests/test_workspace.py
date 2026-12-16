@@ -28,13 +28,14 @@ class PortalTest(unittest.TestCase):
         self.db = Path(tmp.name) / "jobs.sqlite"
         self.cfg = dict(
             url=URL,
-            key=KEY,
             machines={
                 "pc": dict(name="Desktop", token=TOKEN),
                 "vm": dict(name="Server", token=OTHER),
             },
         )
-        self.client = TestClient(create_app(self.cfg, self.db), base_url=URL)
+        self.client = TestClient(
+            create_app(self.cfg, self.db, setup_token=KEY), base_url=URL
+        )
         self.addCleanup(self.client.close)
 
     def send(self, route, data):
@@ -51,12 +52,19 @@ class PortalTest(unittest.TestCase):
         return self.client.get("/api/state").json()
 
     def login(self):
-        self.assertEqual(self.send("login", {"key": KEY}).status_code, 200)
+        self.assertEqual(
+            self.send(
+                "setup", {"token": KEY, "name": "owner", "password": KEY}
+            ).status_code,
+            200,
+        )
 
     def test_auth(self):
         self.assertEqual(self.client.get("/api/state").status_code, 401)
         self.assertEqual(self.send("jobs", JOB).status_code, 401)
-        self.assertEqual(self.send("login", {"key": TOKEN}).status_code, 401)
+        self.assertEqual(
+            self.send("login", {"name": "owner", "password": TOKEN}).status_code, 403
+        )
         self.assertEqual(self.tick(KEY).status_code, 401)
         self.assertEqual(self.tick(OTHER).status_code, 401)
         self.login()
@@ -90,7 +98,11 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(self.tick().json(), {})
         self.assertEqual(self.state()["jobs"][0]["log"], "done")
         with TestClient(create_app(self.cfg, self.db), base_url=URL) as new:
-            new.post("/api/login", json={"key": KEY}, headers={"origin": URL})
+            new.post(
+                "/api/login",
+                json={"name": "owner", "password": KEY},
+                headers={"origin": URL},
+            )
             data = new.get("/api/state").json()
             self.assertEqual(data["jobs"][0]["status"], "success")
             self.assertFalse(data["machines"][0]["online"])

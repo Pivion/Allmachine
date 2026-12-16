@@ -1,49 +1,50 @@
 # Allmachine
 
-A small, single-user project launcher for Linux machines sharing a TrueNAS export. Pick a project from a laptop, start a build on another computer and come back to its log after closing the browser. The source stays on the NAS.
+Open a shared development desktop from a browser. Keep your project folders on a NAS or on the Docker host. Switch between your laptop and desktop without syncing files.
 
-## Try it locally
+One Linux container runs the dashboard and [Selkies](https://docs.selkies.io/latest/start/). Open **Agent desktop** to launch [Codex in ChatGPT](https://learn.chatgpt.com/docs/linux/linux-app), [Claude Code in Claude Desktop](https://support.claude.com/en/articles/10065433-install-claude-desktop), [Hermes Desktop](https://hermesagent.com/docs/user-guide/desktop) or the Projects folder. Each provider has its own sign-in or model settings.
 
-With Python 3.11+ and the dashboard dependencies installed, run `./demo` from the checkout. Open **http://127.0.0.1:8790** in a browser. Use the exact address shown. If starting with a clean Python installation, set up a virtual environment first.
+## Start on a Linux x86-64 Docker host
+
+Use Docker Engine with Compose v2 or newer. The first build downloads the desktop and application packages. Keep the checkout and the database on the Docker host, outside the project share.
+
+```sh
+docker compose up -d --build
+docker compose logs allmachine | grep 'Allmachine setup token' | tail -1
+```
+
+Open [the dashboard](http://127.0.0.1:8790) on the host. For a remote server, set the public URL and route HTTPS as described in the [deployment guide](deploy/README.md).
+
+1. Enter the latest single-use token from the logs, choose an administrator name and set a password of at least 12 characters. Restarting before setup generates a new token.
+2. Select **Local folder** for the persistent server volume or **NAS share** for attached NFS or SMB storage. Choose an existing subfolder if needed. Use **Check connection**, then **Create administrator**. For a new NFS export, **Attach a new NFS share** generates a Compose override for the host.
+3. Open **Agent desktop**. The first Hermes installation runs in the background. The project root is `/mnt/projects`. Each direct child directory is a project. Use **Settings** to change project storage later. Files stay where they are.
+4. Use **Download Linux client** for a launcher on another machine. Choose browser-only access for a laptop without the share. To edit locally, select the same NAS folder via a Linux mount or automount on that machine.
+
+## Access and persistence
+
+**One desktop is shared by all admins and operators.** They can use the same signed-in agents, read files available to the desktop and control each other's windows. Grant access only to trusted people. Run separate instances with separate storage for independent workspaces.
+
+| Role | Access |
+| --- | --- |
+| Viewer | Project names, machine state, job status, own password and client download |
+| Operator | Viewer access, shared desktop, tasks and job output |
+| Admin | Operator access, storage selection and user management |
+
+An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. Browser sessions last up to 12 hours.
+
+Closing a browser tab keeps the desktop running. A container restart ends running desktop programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
+
+See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. The built-in server advertises a storage check. Tasks on other computers require a configured worker.
+
+## Development
+
+Use Python 3.11 or newer. The local demo runs temporary sample projects and workers on loopback. Account settings and the real desktop require the full container.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-./demo
-```
-
-Select **Ridgeline → Main desktop → Build**, expand the job and refresh. Then select **Field Notes → Docker VM → Test**. The two workers are local threads that start real subprocesses in temporary sample directories. Ctrl+C ends the demo and removes those files. This loopback-only mode needs no NAS, proxy or credentials. Keep it off any reverse proxy.
-
-## What runs where
-
-| Component | Location | Role |
-|---|---|---|
-| Dashboard | Docker VM | Project list, machine availability, job selection and recent output |
-| Agent desktop | One Selkies container | Persistent home for Codex, Claude Code and Hermes, reached from the dashboard |
-| Worker | Each participating Linux machine | Validates the NFS mount, advertises tasks and runs jobs locally |
-| Launcher | Linux clients | Opens an NFS folder, local editor, dashboard or Selkies |
-| Projects | TrueNAS | One directory per project, mounted at `/mnt/projects` |
-
-The browser only needs HTTPS. A laptop away from home can use the dashboard without mounting NFS. Local editing through the launcher requires access to the private share. Workers make outbound requests and keep working when a browser disconnects.
-
-### Running an interactive application
-
-A build or test needs only the worker. A live 3D editor needs a desktop stream from the computer rendering it. Set that machine's optional `screen` URL to an existing protected stream. **Open remote screen** opens that session. The central **Open Selkies** button always takes you to the shared agent desktop. Both links are independent of job execution.
-
-## Homelab deployment
-
-See [the setup guide](deploy/README.md) for NFS, Docker Compose, Nginx, Linux worker services, the launcher and access controls. The optional Selkies profile starts a base desktop. Install and sign in to the agent applications there separately. No account data, domain names or machine credentials are embedded in the code.
-
-## Current scope
-
-- The dashboard discovers top-level directories through workers. It stores job metadata and bounded output in local SQLite. It never needs a project mount itself.
-- Individual workers run one task at a time. A project may have one queued or running job across workers. Editing through other apps is independent. Coordinate concurrent edits and use version control and snapshots.
-- The scheduler accepts task names from the worker's local configuration. Anyone able to change a project's build scripts can influence what a trusted build runs. Only allow trusted projects and use a dedicated unprivileged user.
-- No automatic power-on, unattended agent installation, remote GUI provisioning, offline source cache, editor-state migration or file sync. A selected worker must stay online. Running jobs are never automatically restarted on another host.
-
-## Tests
-
-```sh
 .venv/bin/python -m pip install -r requirements-dev.txt
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests
+./demo --port 8791
 ```
+
+The container builds with vendor packages and installs Hermes into its persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).

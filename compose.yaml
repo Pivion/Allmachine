@@ -1,46 +1,24 @@
 name: allmachine
 services:
-  dashboard:
+  allmachine:
     build: .
-    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    image: allmachine:local
     restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    networks:
-      proxy:
-        aliases: [allmachine-dashboard]
-    volumes:
-      - type: bind
-        source: ./local/server.toml
-        target: /config/server.toml
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./state
-        target: /state
-        bind:
-          create_host_path: false
-  desktop:
-    profiles: [selkies]
-    image: ghcr.io/selkies-project/selkies/desktop:latest-ubuntu26.04
-    restart: unless-stopped
-    networks:
-      proxy:
-        aliases: [allmachine-desktop]
+    init: true
     shm_size: 2gb
-    env_file: ./local/desktop.env
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/chromium-seccomp.json
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
+      PROJECT_GID: ${PROJECT_GID:-1000}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8790:8790"
     volumes:
       - agent-home:/home/ubuntu
-      - type: bind
-        source: /mnt/projects
-        target: /mnt/projects
-        bind:
-          create_host_path: false
-networks:
-  proxy:
-    external: true
-    name: ${PROXY_NETWORK:-nginx-proxy}
+      - dashboard-data:/var/lib/allmachine
+      - projects:/storage/local
 volumes:
   agent-home:
+  dashboard-data:
+  projects:

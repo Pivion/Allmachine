@@ -69,11 +69,11 @@ def projects(config, *, demo=False):
         )
         fs = json.loads(result.stdout)["filesystems"][0]
         if (
-            fs["fstype"] not in ("nfs", "nfs4")
-            or fs["target"] != str(root)
+            fs["fstype"] not in ("nfs", "nfs4", "cifs", "smb3")
+            or fs["target"] != config.get("mount", str(root))
             or fs["source"] != config["source"]
         ):
-            raise ValueError("Expected NFS export is not mounted at the project root")
+            raise ValueError("Expected NAS share is not mounted at the project root")
     return {
         p.name: p
         for p in sorted(root.iterdir())

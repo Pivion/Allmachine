@@ -1,6 +1,6 @@
+# Optional config for running the client directly from a checkout
 url = "https://work.example.com"
-desktop = "https://agents.example.com"
+desktop = "https://work.example.com/desktop/"
 root = "/mnt/projects"
 source = "truenas.lan:/mnt/tank/projects"
-# Optional. Replace with your editor's actual path.
 # editor = ["/usr/bin/code", "--new-window"]

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Allmachine
+Exec=/usr/local/bin/allmachine-launcher
+Icon=applications-development
+Terminal=false
+Categories=Development;

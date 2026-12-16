@@ -1,0 +1,7 @@
+# Private server-side file /var/lib/allmachine/workers.toml
+# Choose a unique machine ID. "vm" is reserved for the built-in server.
+[machines.desktop]
+name = "Main desktop"
+token = "CHANGE_desktop_token"
+# Optional link to a separately secured graphical stream on this machine
+# screen = "https://pc.example.com"

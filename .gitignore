@@ -12,3 +12,6 @@ local/
 !*.example.toml
 .vscode/
 .idea/
+compose.override.y*ml
+compose.nas.y*ml
+data/

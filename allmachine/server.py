@@ -1,10 +1,8 @@
-"""Single-user dashboard and pull queue. Run one server process per database."""
+"""Authenticated dashboard and pull queue. Run one server process per database."""
 
 import hmac
 import json
-import sqlite3
 import time
-from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,16 +10,19 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse
-from starlette.routing import Route
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route, WebSocketRoute
 
+from .accounts import SESSION_SECONDS, Accounts, transaction
 from .common import label, web_url
+from .download import client_zip
+from .storage import Storage
+from .stream import Desktop
 
 ASSETS = Path(__file__).with_name("web")
 ONLINE = 20
 MAX_LOG = 8192
 MAX_BODY = 128 * 1024
-SESSION_SECONDS = 12 * 3600
 
 
 def matches(value, expected):
@@ -30,17 +31,9 @@ def matches(value, expected):
     )
 
 
-@contextmanager
-def transaction(path):
-    with closing(sqlite3.connect(path, timeout=5)) as db:
-        db.row_factory = sqlite3.Row
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            yield db
-
-
 class Queue:
-    def __init__(self, path, machines):
+    def __init__(self, path, machines, storage):
+        self.storage = storage
         self.path = path
         self.machines = machines
         # A restart requires workers to announce their mounts again.
@@ -51,7 +44,13 @@ class Queue:
                 status TEXT, created INTEGER, updated INTEGER, log TEXT DEFAULT ''
             )""")
 
+    def update_local(self):
+        if self.storage.roots:
+            offered, ok = self.storage.refresh()
+            self.live["vm"] = (int(time.time()), offered, ok)
+
     def snapshot(self):
+        self.update_local()
         now = int(time.time())
         with transaction(self.path) as db:
             machines = []
@@ -74,6 +73,11 @@ class Queue:
         return dict(machines=machines, jobs=jobs)
 
     def start(self, body):
+        with self.storage.lock:
+            self.update_local()
+            return self._start(body)
+
+    def _start(self, body):
         now = int(time.time())
         machine, project, task = (body.get(k) for k in ("machine", "project", "task"))
         if set(body) != {"machine", "project", "task"} or not all(
@@ -99,6 +103,12 @@ class Queue:
                 VALUES (?,?,?,'queued',?,?)""",
                 (machine, project, task, now, now),
             )
+            if machine == "vm" and self.storage.roots:
+                log = self.storage.check_project(project)
+                db.execute(
+                    "UPDATE jobs SET status='success', log=? WHERE id=?",
+                    (log, job.lastrowid),
+                )
             return {"id": job.lastrowid}
 
     def tick(self, body, auth):
@@ -106,6 +116,7 @@ class Queue:
         if (
             not label(machine)
             or machine not in self.machines
+            or (self.storage.roots and machine == "vm")
             or not matches(auth, "Bearer " + self.machines[machine]["token"])
         ):
             raise HTTPException(401, "Unknown worker")
@@ -167,51 +178,91 @@ class Queue:
             return {}
 
 
-def create_app(config, db_path, *, demo=False):
-    origin = web_url(config["url"], demo=demo, origin=True)
-    desktop = web_url(config["desktop"]) if config.get("desktop") else None
-    key = config["key"]
-    machines = config["machines"]
-    secrets = [key]
-    for name, m in machines.items():
-        if not label(name) or not label(m["name"]):
-            raise ValueError("Bad machine name")
-        if m.get("screen"):
-            web_url(m["screen"])
-        secrets.append(m["token"])
-    if (
-        not machines
-        or len(set(secrets)) != len(secrets)
-        or any(
-            not s.isascii() or len(s) < 32 or s.startswith("CHANGE") for s in secrets
-        )
+def create_app(config, db_path, *, demo=False, setup_token=None):
+    origin = web_url(
+        config["url"], demo=demo or config.get("local", False), origin=True
+    )
+    secure = origin.startswith("https://")
+    cookie = "__Host-allmachine" if secure else "allmachine-session"
+    machines = dict(config.get("machines", {}))
+    tokens = []
+    for mid, info in machines.items():
+        if not label(mid) or not label(info["name"]):
+            raise ValueError("Invalid machine name")
+        if info.get("screen"):
+            web_url(info["screen"])
+        tokens.append(info["token"])
+    if len(set(tokens)) != len(tokens) or any(
+        not s.isascii() or len(s) < 32 or s.startswith("CHANGE") for s in tokens
     ):
-        raise ValueError("Use separate random keys of at least 32 characters")
-    queue = Queue(db_path, machines)
-
-    def sign(expiry):
-        return expiry + "." + hmac.digest(key.encode(), expiry.encode(), "sha256").hex()
-
-    def logged_in(request):
-        if demo:
-            return True
-        cookie = request.cookies.get("__Host-allmachine", "")
-        expiry = cookie.partition(".")[0]
-        return (
-            expiry.isascii()
-            and expiry.isdigit()
-            and len(expiry) <= 12
-            and int(expiry) > time.time()
-            and matches(cookie, sign(expiry))
-        )
+        raise ValueError("Use separate random worker keys with at least 32 characters.")
+    if config.get("storage"):
+        machines["vm"] = {"name": "Allmachine server"}
+    accounts = Accounts(db_path, setup_token, demo)
+    storage = Storage(db_path, config)
+    queue = Queue(db_path, machines, storage)
+    stream = (
+        Desktop(accounts, cookie, origin, config["desktop_key"])
+        if config.get("desktop_key")
+        else None
+    )
+    external = web_url(config["desktop"]) if config.get("desktop") else None
+    desktop = "/desktop/" if stream else external
 
     async def api(request):
         action = request.path_params["action"]
-        if action == "state" and request.method == "GET":
-            if not logged_in(request):
+        sid = request.cookies.get(cookie, "")
+        if action == "bootstrap" and request.method == "GET":
+            return JSONResponse(
+                dict(
+                    setup=bool(accounts.token),
+                    storage=list(storage.roots) if accounts.token else [],
+                )
+            )
+        user = (
+            {"name": "demo", "role": "admin"}
+            if demo
+            else await run_in_threadpool(accounts.user, sid)
+        )
+        admin = user and user["role"] == "admin"
+        operator = user and user["role"] in ("admin", "operator")
+        if request.method == "GET":
+            if not user:
                 raise HTTPException(401)
-            state = await run_in_threadpool(queue.snapshot)
-            return JSONResponse(dict(**state, desktop=desktop, demo=demo))
+            if action == "state":
+                state = await run_in_threadpool(queue.snapshot)
+                if not operator:
+                    for m in state["machines"]:
+                        m.update(screen=None, projects={k: [] for k in m["projects"]})
+                    for job in state["jobs"]:
+                        job["log"] = "Operator access required."
+                return JSONResponse(
+                    dict(
+                        **state,
+                        me=user,
+                        desktop=desktop if operator else None,
+                        demo=demo,
+                        storage=storage.selected and storage.selected["kind"],
+                    )
+                )
+            if action == "settings" and not demo:
+                return JSONResponse(
+                    dict(
+                        users=await run_in_threadpool(accounts.users) if admin else [],
+                        roots=list(storage.roots) if admin else [],
+                        selected=storage.selected if admin else None,
+                    )
+                )
+            if action == "client":
+                return Response(
+                    client_zip(origin, desktop if not demo else origin),
+                    media_type="application/zip",
+                    headers={
+                        "Content-Disposition": 'attachment; filename="Allmachine-Linux.zip"'
+                    },
+                )
+            raise HTTPException(404)
+
         if request.method != "POST":
             raise HTTPException(405)
         if action != "worker" and request.headers.get("origin") != origin:
@@ -223,7 +274,6 @@ def create_app(config, db_path, *, demo=False):
             data.extend(part)
             if len(data) > MAX_BODY:
                 raise HTTPException(413)
-
         try:
             body = json.loads(data)
             if not isinstance(body, dict):
@@ -236,58 +286,100 @@ def create_app(config, db_path, *, demo=False):
                     queue.tick, body, request.headers.get("authorization")
                 )
             )
-        if action == "login" and not demo:
-            if not matches(body.get("key"), key):
-                raise HTTPException(401, "Invalid access key")
+        if action == "storage-check" and (
+            admin or (accounts.token and matches(body.get("token"), accounts.token))
+        ):
+            return JSONResponse(
+                await run_in_threadpool(storage.probe, body.get("storage"))
+            )
+        if action in ("login", "setup", "password") and not demo:
+            if action == "password" and not user:
+                raise HTTPException(401)
+            initialize = None
+            if action == "setup" and storage.roots:
+                if not accounts.token or not matches(body.get("token"), accounts.token):
+                    raise HTTPException(
+                        403, "Check the latest setup token in Docker logs."
+                    )
+                location = await run_in_threadpool(storage.resolve, body.get("storage"))
+
+                def initialize(db):
+                    storage.save(db, location)
+
+            token = await run_in_threadpool(
+                accounts.change, action, body, user, initialize
+            )
             response = JSONResponse({})
             response.set_cookie(
-                "__Host-allmachine",
-                sign(str(int(time.time()) + SESSION_SECONDS)),
+                cookie,
+                token,
                 max_age=SESSION_SECONDS,
                 httponly=True,
-                secure=True,
+                secure=secure,
                 samesite="strict",
             )
             return response
-        if not logged_in(request):
+        if not user:
             raise HTTPException(401)
         if action == "logout":
+            await run_in_threadpool(accounts.logout, sid)
             response = JSONResponse({})
             response.delete_cookie(
-                "__Host-allmachine", secure=True, httponly=True, samesite="strict"
+                cookie, secure=secure, httponly=True, samesite="strict"
             )
             return response
         if action == "jobs":
+            if not operator:
+                raise HTTPException(403, "Operator access required.")
             return JSONResponse(
                 await run_in_threadpool(queue.start, body), status_code=201
+            )
+        if not admin or demo:
+            raise HTTPException(403, "Administrator access required.")
+        if action == "manage":
+            await run_in_threadpool(accounts.change, action, body, user)
+            return JSONResponse({})
+        if action == "storage":
+            return JSONResponse(
+                await run_in_threadpool(storage.select, body.get("storage"))
             )
         raise HTTPException(404)
 
     async def asset(request):
         name = request.url.path.lstrip("/") or "index.html"
-        if name not in ("index.html", "app.js", "style.css"):
+        if name not in ("index.html", "app.js", "style.css", "settings.js", "icon.svg"):
             raise HTTPException(404)
         return FileResponse(ASSETS / name)
 
-    app = Starlette(
-        routes=[
-            Route("/api/{action}", api, methods=["GET", "POST"]),
-            Route("/{rest:path}", asset),
-        ]
-    )
+    routes = [Route("/api/{action}", api, methods=["GET", "POST"])]
+    if stream:
+        routes.extend(
+            [
+                Route("/desktop", stream.http),
+                Route("/desktop/{rest:path}", stream.http, methods=["GET", "POST"]),
+                WebSocketRoute("/desktop/{rest:path}", stream.websocket),
+            ]
+        )
+    app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
 
     async def headers(request, call_next):
         if request.headers.get("host") != urlsplit(origin).netloc:
-            return JSONResponse({"error": "Unexpected host"}, status_code=400)
+            return JSONResponse(
+                {"error": "Unexpected hostname. Check the public URL."}, status_code=400
+            )
         response = await call_next(request)
         response.headers.update(
             {
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
                 "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY",
             }
         )
+        if not request.url.path.startswith("/desktop/"):
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=headers)

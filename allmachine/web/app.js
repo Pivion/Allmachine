@@ -14,7 +14,10 @@ const showError = message => {
 };
 function authView(locked) {
   $("#login").hidden=!locked;
-  $(".shell").hidden=locked;
+  if(locked) $("#preferences").hidden=true;
+  $(".shell").hidden=locked || !$("#preferences").hidden;
+  $("#download").hidden=locked;
+  $("#settings").hidden=locked || current?.demo;
   $("#logout").hidden=locked || current?.demo;
   if (locked) {
     previous=null;
@@ -52,6 +55,7 @@ function draw() {
   $("#mode").textContent=demo?"Local demo":"";
   $("#selkies").hidden=!desktop;
   $("#nodesk").hidden=!!desktop;
+  $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":"No desktop linked";
   if(desktop) $("#selkies").href=desktop;
   $("#list").replaceChildren(...names.map(name=>{
     const button=el("button",name);
@@ -59,13 +63,13 @@ function draw() {
     button.onclick=()=>choose(name,target);
     return button;
   }));
-  $("#kicker").textContent=demo?"Sample project":"TrueNAS projects";
+  $("#kicker").textContent=demo?"Sample project":current.storage==="local"?"Local projects":"NAS projects";
   $("#project").textContent=project || "Waiting for projects";
-  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":"Waiting for a worker with mounted storage";
+  $("#count").textContent=project?machines.filter(ready).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":"Open Projects on the agent desktop and create a folder for your first project.";
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
-    text.append(el("small",!m.online?"Offline":!m.mounted?"NFS unavailable":!ready(m)?"Project unavailable":demo?"Ready · Local process":"Ready · NFS mounted"));
+    text.append(el("small",!m.online?"Offline":!m.mounted?"Storage unavailable":!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage==="local"?"Ready · Local folder":"Ready · NAS mounted"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
     button.setAttribute("aria-pressed",m.id===target);
     button.onclick=()=>choose(project,m.id);
@@ -75,7 +79,8 @@ function draw() {
   const active=history.some(j=>["running","queued"].includes(j.status));
   const actions=$("#actions");
   actions.replaceChildren();
-  if(ready(selected)) {
+  if (current.me.role==="viewer") actions.append(el("small","Only operators and admins can run tasks."));
+  else if(ready(selected)) {
     const tasks=selected.projects[project];
     if(!tasks.length) actions.append(el("small","No tasks configured for this project on this machine."));
     tasks.forEach((task,i)=>{
@@ -138,18 +143,8 @@ async function refresh(){
     $("#actions").replaceChildren();
   } finally { loading=false; }
 }
-$("#login").onsubmit=async event=>{
-  event.preventDefault();
-  try {
-    await request("login",{key:$("#key").value});
-    showError("");
-    await refresh();
-  } catch(error) {showError(error.message);}
-  finally { $("#key").value=""; }
-};
 $("#logout").onclick=async()=>{
   try { await request("logout",{}); location.reload(); }
   catch(error) { showError(error.message); }
 };
-refresh();
 setInterval(()=>{if(!$("#login").hidden || busy) return; refresh();},1500);

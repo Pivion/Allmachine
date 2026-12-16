@@ -1,0 +1,194 @@
+"""First-run enrollment, account settings and revocable browser sessions."""
+
+import hashlib
+import hmac
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from collections import deque
+from contextlib import closing, contextmanager
+
+from starlette.exceptions import HTTPException
+
+SESSION_SECONDS = 12 * 3600
+ROLES = ("viewer", "operator", "admin")
+
+
+@contextmanager
+def transaction(path):
+    with closing(sqlite3.connect(path, timeout=8)) as db:
+        db.row_factory = sqlite3.Row
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).digest()
+
+
+def username(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9_.-]{1,39}", value
+    ):
+        raise HTTPException(
+            400,
+            "Use 2–40 letters, digits, dots, underscores or hyphens for the username.",
+        )
+    return value.lower()
+
+
+def derive(password, salt, *, new=False):
+    if (
+        not isinstance(password, str)
+        or len(password) > 256
+        or (new and len(password) < 12)
+    ):
+        raise HTTPException(400, "Choose a password with 12–256 characters.")
+    return hashlib.scrypt(
+        password.encode(),
+        salt=salt,
+        n=32768,
+        r=8,
+        p=3,
+        maxmem=64 * 1024 * 1024,
+        dklen=32,
+    )
+
+
+class Accounts:
+    def __init__(self, path, setup_token=None, demo=False):
+        self.path = path
+        self.lock = threading.Lock()
+        self.failures = deque()
+        self.token = None
+        with transaction(path) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,role TEXT,salt BLOB,pwhash BLOB)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS sessions(token BLOB PRIMARY KEY,name TEXT,expires INT)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, value TEXT)"
+            )
+            if not demo and not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                self.token = setup_token or secrets.token_urlsafe(32)
+                if setup_token is None:
+                    print(
+                        "Allmachine setup token (single use): " + self.token, flush=True
+                    )
+
+    def user(self, cookie):
+        if not cookie:
+            return None
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            row = db.execute(
+                """SELECT u.name,u.role FROM users u JOIN sessions s ON s.name=u.name
+                WHERE s.token=? AND s.expires>?""",
+                (digest(cookie), time.time()),
+            ).fetchone()
+        return dict(name=row[0], role=row[1]) if row else None
+
+    def users(self):
+        with transaction(self.path) as db:
+            return [
+                dict(row)
+                for row in db.execute("SELECT name,role FROM users ORDER BY name")
+            ]
+
+    def logout(self, token):
+        with transaction(self.path) as db:
+            db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
+
+    def change(self, action, body, actor=None, initialize=None):
+        with self.lock:
+            now = time.monotonic()
+            while self.failures and now - self.failures[0] > 60:
+                self.failures.popleft()
+            if action in ("login", "setup", "password"):
+                if len(self.failures) >= 15:
+                    raise HTTPException(
+                        429, "Too many unsuccessful attempts. Wait a minute."
+                    )
+                self.failures.append(now)
+            with transaction(self.path) as db:
+                if action == "manage" and (not actor or actor["role"] != "admin"):
+                    raise HTTPException(403, "Administrator access required.")
+                name = username(
+                    actor["name"] if action == "password" else body.get("name")
+                )
+                row = db.execute("SELECT * FROM users WHERE name=?", (name,)).fetchone()
+                if action == "setup":
+                    if (
+                        not self.token
+                        or not isinstance(body.get("token"), str)
+                        or not hmac.compare_digest(
+                            self.token.encode(), body["token"].strip().encode()
+                        )
+                    ):
+                        raise HTTPException(403, "Invalid or already used setup token.")
+                    if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                        raise HTTPException(409)
+                    self._save(db, name, "admin", body.get("password"))
+                    if initialize:
+                        initialize(db)
+                elif action in ("login", "password"):
+                    check = body.get("password" if action == "login" else "current", "")
+                    candidate = derive(check, row["salt"] if row else bytes(16))
+                    if not row or not hmac.compare_digest(row["pwhash"], candidate):
+                        raise HTTPException(403, "Incorrect username or password.")
+                    if action == "password":
+                        self._save(db, name, row["role"], body.get("password"))
+                elif action == "manage":
+                    if name == actor["name"]:
+                        raise HTTPException(
+                            409, "Use your account settings to change your password."
+                        )
+                    op = body.get("op")
+                    if op == "create" and row:
+                        raise HTTPException(409, "Username already in use.")
+                    if op != "create" and not row:
+                        raise HTTPException(404, "User not found.")
+                    if op == "delete":
+                        db.execute("DELETE FROM users WHERE name=?", (name,))
+                    elif op in ("create", "reset"):
+                        self._save(
+                            db,
+                            name,
+                            row["role"] if row else body.get("role"),
+                            body.get("password"),
+                        )
+                    elif op == "role" and body.get("role") in ROLES:
+                        db.execute(
+                            "UPDATE users SET role=? WHERE name=?", (body["role"], name)
+                        )
+                    else:
+                        raise HTTPException(400, "Invalid account operation.")
+                    db.execute("DELETE FROM sessions WHERE name=?", (name,))
+                    return None
+                else:
+                    raise HTTPException(404)
+                sid = secrets.token_urlsafe(32)
+                db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+                db.execute(
+                    "INSERT INTO sessions VALUES (?,?,?)",
+                    (digest(sid), name, time.time() + SESSION_SECONDS),
+                )
+            self.failures.pop()
+            if action == "setup":
+                self.token = None
+            return sid
+
+    @staticmethod
+    def _save(db, name, role, password):
+        if role not in ROLES:
+            raise HTTPException(400, "Choose a valid role.")
+        salt = secrets.token_bytes(16)
+        pw = derive(password, salt, new=True)
+        db.execute(
+            "INSERT OR REPLACE INTO users VALUES (?,?,?,?)", (name, role, salt, pw)
+        )
+        db.execute("DELETE FROM sessions WHERE name=?", (name,))

@@ -1,100 +1,95 @@
-# Install on a private network
+# Deployment guide
 
-These examples assume a Linux Docker VM, TrueNAS NFSv4, an existing Nginx reverse proxy in Docker and one Linux user. Substitute your actual export, hostnames, Docker network and LAN range. Keep deployment settings **off the project share**.
+Allmachine runs as one service in [compose.yaml](../compose.yaml). Its dashboard is the only published port. Selkies listens on loopback inside the container. The dashboard authenticates desktop HTTP and WebSocket requests under `/desktop/`.
 
-## 1. Prepare storage
+## Set up the web address
 
-Create a dedicated dataset and restrict the export to trusted hosts. Match numeric user and group IDs across the machines that will access it. Schedule ZFS snapshots and separate backups. Keep NFS private. See [TrueNAS NFS settings](https://www.truenas.com/docs/scale/shares/nfs/addingnfsshares/).
+The default URL is `http://127.0.0.1:8790`. Use a dedicated hostname with HTTPS for other machines. Set the following values in a private `.env` file beside `compose.yaml`. Substitute your own hostname and storage group.
 
-Install your distribution's NFS client and util-linux. Create the empty directory `/mnt/projects` and add a line like this to `/etc/fstab` on each machine that needs files, including the Docker VM.
+```dotenv
+PUBLIC_URL=https://work.example.com
+BIND_ADDRESS=127.0.0.1
+PROJECT_GID=1000
+```
+
+A host-based reverse proxy can forward to `http://127.0.0.1:8790`. If your proxy runs in Docker, connect Allmachine to its existing network through `compose.override.yaml` and forward to `http://allmachine:8790`. Replace `proxy-network` with that network's actual name.
+
+```yaml
+services:
+  allmachine:
+    networks: [web]
+networks:
+  web:
+    external: true
+    name: proxy-network
+```
+
+Configure the proxy yourself. Preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. Use one HTTPS certificate and the same hostname for the dashboard and desktop. Keep the desktop's internal port 8080 private. For external access, use a VPN or an access gateway with MFA. The dashboard provides password authentication. Workers need non-interactive HTTPS access to `/api/worker` with their own bearer tokens. Limit this route to machines that need it.
+
+Run `docker compose config --quiet` and `docker compose up -d --build`. Use the latest setup token from `docker compose logs allmachine | grep 'Allmachine setup token' | tail -1`. Limit log access to administrators. Once the first admin is created, the token expires. Keep a second trusted admin for recovery.
+
+## Choose where projects live
+
+Attach only the folders the shared desktop may access. **Storage selection changes the Projects shortcut and project list.** Desktop users can still open any other attached volume. Back up files and close open projects before changing storage. Active queued or running tasks block a change. Each top-level folder becomes a project. Hidden folders, symlinks and names starting with a hyphen are skipped.
+
+### Local folder
+
+The default `projects` volume is available as `/storage/local`. To use an existing host directory, add this mapping to `compose.override.yaml`. When combining examples, put all keys under one `services.allmachine` entry.
+
+```yaml
+services:
+  allmachine:
+    volumes:
+      - type: bind
+        source: /srv/projects
+        target: /storage/local
+        bind:
+          create_host_path: false
+```
+
+Create the directory on the host first. Grant the storage group read, write and directory traversal permissions, including for new files. Set `PROJECT_GID` to that numeric group. The desktop runs as UID 1000 and the dashboard runs as UID 19001. Both receive the project group. Keep the dashboard database off the share.
+
+### Mounted NFS or SMB share
+
+Mount the share on the Docker host. For NFS, install the host's NFS client and create an empty mount directory. A systemd automount can use an entry like this in `/etc/fstab`.
 
 ```fstab
-truenas.lan:/mnt/tank/projects /mnt/projects nfs vers=4,hard,_netdev,nofail,x-systemd.automount 0 0
+nas.lan:/tank/projects /mnt/projects nfs vers=4,hard,_netdev,nofail,x-systemd.automount 0 0
 ```
 
-Reload systemd, start the automount, and verify it.
+On systemd hosts, reload systemd, start `mnt-projects.automount`, then list the directory to trigger the mount. Run `findmnt -T /mnt/projects -o FSTYPE,SOURCE,TARGET`. Check the expected server and permissions before starting Allmachine. Keep SMB credentials on the host.
 
-```sh
-sudo systemctl daemon-reload
-sudo systemctl start mnt-projects.automount
-ls /mnt/projects
-findmnt --target /mnt/projects --output FSTYPE,SOURCE,TARGET
-```
+Use the local bind example with `source: /mnt/projects` and `target: /storage/nas`. Mounting just a subdirectory of a larger share is supported. Apply the change with `docker compose up -d`. Choose **NAS share** during setup or open **Settings → Project storage**. Leave the subfolder empty for the entire attached folder. Use **Check connection** and save.
 
-Use the **exact reported source** for each machine. The launcher and worker trigger the automount, then check the filesystem type, source and target. Top-level symlinks, hidden paths and names beginning with a hyphen are skipped. A hard mount can block during an outage. Keep build caches and tool environments machine-local where possible. Editors may need polling to pick up remote changes.
+The server checks for a real NFS or SMB filesystem and remembers the source. It marks the NAS unavailable if the mounted source changes. Hard mounts may block while the server is unreachable. After a host remount, verify it and run `docker compose up -d --force-recreate` to refresh the bind.
 
-## 2. Configure the Docker VM
+### New NFS share from the dashboard
 
-In a checkout outside the export, run once as the user owning the deployment. Python 3.11+ is required.
+Select **NAS share → Attach a new NFS share**. Enter the host and export path, then download the configuration. The generated Compose override defines an NFSv4 Docker volume. It requires a reachable export that permits the Docker host. Save it as `compose.override.yaml` beside `compose.yaml`, merging any existing override. The JSON syntax is valid YAML. Run `docker compose up -d` on the host. A restart during first setup rotates the token. Reopen setup, get the latest token and check the connection.
 
-```sh
-python3 deploy/configure.py --dashboard work.example.com --desktop agents.example.com --source truenas.lan:/mnt/tank/projects
-```
+Docker mounts new exports. The application has no host mount privileges or Docker socket. For authenticated SMB or custom NFS options use a host mount.
 
-The generator creates private files in `local/` and an empty `state/` directory. It will refuse to replace existing settings. All task lists start empty. Keep the keys private.
+## Linux client and additional machines
 
-- `server.toml` contains the dashboard login key and separate tokens for desktop and VM. Keep this on the Docker VM.
-- `worker.toml` is for the main PC. `vm.toml` is for the Docker VM worker. Give each host only its own file. Use one process per worker ID. To add a worker, use another machine entry with a unique random token and a matching new worker file.
-- `client.toml` contains the launcher URLs and mount details. Adjust the optional editor in each copy.
-- `desktop.env` contains the Selkies login and separate Linux password. Use the Selkies login at the desktop prompt. Do not mount any of these files into project directories.
+Click **Download Linux client** and extract the ZIP on a Linux computer with Python 3.11+, Tk, util-linux and xdg-utils. Run `python3 run.py` from the extracted Allmachine directory. Run `sh install.sh` to add it to the application menu. **Preferences** lets you choose browser-only access, an existing local folder or a mounted NAS folder. The latter triggers a configured automount and verifies its source. Use the same share on each computer to see the same saved files. Keep build caches local when possible.
 
-Use a dedicated Docker network shared with Nginx. If it has another name, set `PROXY_NETWORK` in the shell or the ignored `.env` file. No service publishes a host port. Use the UID/GID of the deployment user so the dashboard can read its configuration and write to the local state directory.
+To run builds or tests on a stronger machine, configure a worker on that machine. The launcher alone opens files and the website. A worker polls the dashboard and runs only tasks defined in its own local config. Build scripts execute project code, so use trusted projects and an unprivileged account.
 
-```sh
-export PROXY_NETWORK=nginx-proxy
-export APP_UID="$(id -u)" APP_GID="$(id -g)"
-docker compose config --quiet
-docker compose up -d --build dashboard
-```
+1. Copy [workers.example.toml](workers.example.toml) to `local/workers.toml` on the Docker host. Choose a unique ID per worker, reserving `vm` for the integrated server. Generate a separate key for each worker with `python3 -c 'import secrets; print(secrets.token_urlsafe(36))'`. Set the key on both ends and keep the files private.
+2. Copy the full server-side list into the data volume, then restart Allmachine during a maintenance window. Restarting closes open desktop applications.
 
-The coordinator runs as a single process. Keep SQLite on local VM storage. Do not scale multiple replicas against the same queue. If using SELinux, check labels and policy for the bind mounts.
+   ```sh
+   docker compose exec -T -u 19001:19001 allmachine sh -c 'umask 077; cat > /var/lib/allmachine/workers.toml' < local/workers.toml
+   docker compose restart allmachine
+   ```
 
-## 3. Route web access
+3. On the worker, adapt [worker.example.toml](worker.example.toml). Enter the same machine ID, worker key and dashboard URL. Set the root and exact source from `findmnt`. For a subdirectory, specify `mount` as the actual mount target. Use approved tasks with absolute executables and separate arguments. The optional `screen` URL on the server links to an independently configured remote display.
+4. From the extracted client directory run `python3 run-worker.py /path/to/worker.toml`. Alternatively adapt the [user service](allmachine-worker.service) for a checkout. Only run one process per worker ID. Test on a scratch project before running real builds.
 
-Use two HTTPS hosts with valid certificates. [nginx.conf.example](nginx.conf.example) contains location snippets to merge into separate existing virtual hosts. Preserve the Host header. Use the same names in DNS and the config. In Nginx Proxy Manager use the matching forwarding targets and enable WebSocket support on the desktop host.
+The dashboard shows the latest 25 jobs with up to 8 KiB of output per job. Keep secrets out of task output. A worker goes offline after about 20 seconds without a heartbeat. A queued task waits for that host. Check the original machine for running processes after a disconnect. An idle worker marks its previous unfinished task interrupted.
 
-| Host | Private upstream | Authentication |
-|---|---|---|
-| work.example.com | http://allmachine-dashboard:8790 | Dashboard key and your existing access policy |
-| agents.example.com | http://allmachine-desktop:8080 | Selkies login and your existing access policy |
+## Updates and recovery
 
-Keep both on a private network or VPN first. For external access, protect both HTTPS hosts and the stream handshake with your identity provider and MFA. The desktop grants interactive access to your projects. The dashboard's browser key creates a secure, HTTP-only, 12-hour cookie. Changing the key on the server and restarting it invalidates existing cookies.
+Back up `agent-home`, `dashboard-data` and `projects` while the service is stopped, plus any host folders or NAS datasets. Protect the desktop profile like an account credential. Keep private copies of `.env`, the Compose override and worker settings. Use `docker compose up -d --build` after updating the checkout. Avoid deleting volumes during upgrades. Run one dashboard instance per database.
 
-Workers use the exact `/api/worker` route with independent bearer tokens. Restrict it to your trusted LAN or VPN at the proxy. Use split DNS if necessary so worker requests stay on the LAN and receive the correct certificate. Avoid interactive redirects on that route. The examples assume Nginx sees the client's real LAN address. Adjust this if another proxy sits in front. Test the proxy configuration and reload through your normal workflow.
-
-## 4. Start the agent desktop
-
-If you already run a desktop, use its HTTPS URL instead and skip this profile. For a new desktop, ensure the correct NFS export is mounted **before** starting the container. A bind mount can point at an empty local directory if the NAS was absent when Docker started. Arrange this ordering at VM boot, check it after storage outages and recreate the desktop container if the mount has changed.
-
-```sh
-ls /mnt/projects
-findmnt --target /mnt/projects --output FSTYPE,SOURCE,TARGET
-docker compose --profile selkies up -d desktop
-```
-
-The optional profile uses the [upstream Selkies desktop](https://docs.selkies.io/latest/start/) with software rendering, a persistent home volume, and HTTP behind the TLS proxy. Pin a tested image digest before long-term use. Verify the desktop user's numeric IDs match the export permissions. It can write the mounted projects. Narrow that bind mount if an agent should only see a subset.
-
-Install [Codex](https://developers.openai.com/codex/cli/), [Claude Code](https://code.claude.com/docs/en/overview) and [Hermes](https://hermesagent.com/docs/user-guide/cli/) in that single desktop. Use user-local installations in its persistent home or build a derived image for system-level packages. Authenticate interactively. Reconnect from another browser to the running desktop. Live processes end if the container restarts. A persistent home only preserves files and application state saved there.
-
-## 5. Register workers and the Linux launcher
-
-Use a local checkout, Python 3.11+ and `findmnt`. The client also uses Tk and `xdg-open`. Transfer only the relevant settings over a trusted channel, with private file permissions. Check each local mount's source. Edit the appropriate worker file and add project-specific sections like those in [worker.example.toml](worker.example.toml). The task name is the only command selector sent by the portal. Use literal argument lists with absolute program paths. Run only trusted source under a restricted account. Keep secrets out of stdout and stderr. The UI shows the last 25 jobs and up to 8 KiB of output per job. History is retained in SQLite.
-
-```sh
-# On the main desktop
-python3 -m allmachine worker local/worker.toml
-
-# On the Docker VM, in its own checkout
-python3 -m allmachine worker local/vm.toml
-
-# On the desktop or laptop for local editing
-python3 -m allmachine client local/client.toml
-```
-
-For a long-running worker, adapt [allmachine-worker.service](allmachine-worker.service) to the checkout and config paths and install under `~/.config/systemd/user/`. Start with `systemctl --user daemon-reload` then `systemctl --user enable --now allmachine-worker.service`. A user service may stop at logout unless lingering is configured.
-
-For an interactive GPU application, add a machine's optional `screen` URL in `server.toml`, pointing to a separately secured remote display on that host. For example, [native Selkies](https://docs.selkies.io/latest/native/) can provide a browser stream on supported Linux systems. The background worker itself never streams a screen.
-
-## 6. Verify before real work
-
-Sign in, confirm the expected project and worker, then run a harmless task on a scratch project. Close the browser and reconnect. Verify the log, test a second worker, and confirm the launcher opens the same saved files. A missed heartbeat marks a worker offline after about 20 seconds. A queued job waits for that host. If a running worker vanishes, first check the machine for surviving processes. Its next idle poll marks the previous run interrupted. Never launch another copy of a worker with that ID while the first is still running.
+When upgrading from the earlier split-container prototype, keep the same Compose project name to reuse the agent home. Retire the old services without removing volumes. Copy the stopped queue database to `/var/lib/allmachine/jobs.sqlite` with owner `19001:19001` before first startup. Replace old per-service configuration with the new environment settings and volumes. The new administrator is created with the setup token. The old dashboard key and Selkies password are retired.

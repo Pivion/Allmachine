@@ -1,0 +1,92 @@
+"""Keep server credentials outside of the desktop user and supervise both services."""
+
+import os
+import secrets
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+state = Path("/var/lib/allmachine")
+link = Path("/opt/allmachine/workspace")
+link.mkdir(exist_ok=True)
+for path, mode in ((state, 0o700), (link, 0o755)):
+    os.chown(path, 19001, 19001)
+    path.chmod(mode)
+gid = int(os.environ.get("PROJECT_GID", "1000"))
+if not 1 <= gid < 2**31:
+    raise SystemExit("Set PROJECT_GID to the project's non-root group")
+url = os.environ["PUBLIC_URL"].rstrip("/")
+internal = secrets.token_urlsafe(36)
+home = Path("/home/ubuntu")
+desktop_env = dict(
+    os.environ,
+    HOME=str(home),
+    USER="ubuntu",
+    LOGNAME="ubuntu",
+    SELKIES_ENABLE_BASIC_AUTH="true",
+    SELKIES_BASIC_AUTH_USER="ubuntu",
+    SELKIES_BASIC_AUTH_PASSWORD=internal,
+    PASSWD=secrets.token_urlsafe(32),
+    SELKIES_SUBFOLDER="desktop",
+    SELKIES_MODE="websockets",
+    SELKIES_PUBLIC="false",
+    SELKIES_ADDR="127.0.0.1",
+    SELKIES_PORT="8080",
+    SELKIES_ENABLE_HTTPS="false",
+    SELKIES_ENABLE_DUAL_MODE="false",
+    SELKIES_ALLOWED_ORIGINS=url,
+    SELKIES_ENABLE_INTERNAL_TURN="false",
+)
+desk = dict(
+    user=1000,
+    group=1000,
+    extra_groups=sorted({5, 29, 44, 992, 996, 1000, gid}),
+    cwd=home,
+    env=desktop_env,
+)
+children = []
+stopping = False
+
+
+def stop(*args):
+    global stopping
+    stopping = True
+
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+try:
+    children.append(
+        subprocess.Popen(
+            ["/opt/allmachine/venv/bin/python", "-m", "allmachine.hosted"],
+            user=19001,
+            group=19001,
+            extra_groups=sorted({1000, gid}),
+            umask=0o077,
+            env={
+                "HOME": str(state),
+                "PUBLIC_URL": url,
+                "DESKTOP_KEY": internal,
+                "PATH": "/usr/bin:/bin",
+                "PYTHONUNBUFFERED": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+        )
+    )
+    children.append(subprocess.Popen(["/etc/container-entrypoint.sh"], **desk))
+    extras = subprocess.Popen(["bash", "/opt/allmachine/container/prepare.sh"], **desk)
+    while not stopping and all(c.poll() is None for c in children):
+        extras.poll()
+        time.sleep(1)
+    if not stopping:
+        raise SystemExit("Allmachine service exited unexpectedly")
+finally:
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    for child in children:
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()

@@ -74,3 +74,38 @@ form{margin:70px auto 0;max-width:380px;padding:24px;background:white;border-rad
  .hero svg{width:37%;opacity:.6}
  .hero div{max-width:67%}
 }
+
+header{height:auto;min-height:70px;flex-wrap:wrap;padding-block:12px}
+#login{max-width:455px;margin:6vh auto 20px;gap:15px}
+label{display:grid;gap:6px;min-width:0;font-size:14px;font-weight:550}
+input,select{width:100%;min-width:0;font-size:15px;font-weight:400;background:white;color:inherit}
+select{font-family:inherit;border:1px solid #cdd9d4;border-radius:9px;padding:11px 14px}
+#preferences{width:min(94%,900px);margin:28px auto 50px}
+.settingHead,.member{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.member{padding:10px 0;border-top:1px solid var(--line)}
+.member strong{flex:1;overflow-wrap:anywhere;min-width:100px}
+.member select{width:auto}
+.member button,.member select{padding:8px 12px}
+.remove{color:#923030}
+#preferences form,dialog form{background:none;border:0;max-width:none;padding:0;margin:12px 0 0}
+#preferences form{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));align-items:end}
+#preferences form button{justify-self:start}
+.pane{padding:22px;border-radius:14px;background:white;border:1px solid var(--line);margin-top:20px}
+.pane p{font-size:14px;color:var(--quiet);margin:10px 0 18px}
+.pane h3{margin:24px 0 8px;font-size:16px}
+.disk{display:grid;gap:12px;background:#f2f7f5;border-radius:12px;padding:15px;margin-bottom:8px;overflow-wrap:anywhere}
+.disk button{justify-self:start}
+.disk span:empty{display:none}
+.disk span{font-size:13px;font-weight:500;overflow-wrap:anywhere}
+#changeStorage .disk{grid-template-columns:1fr 1fr}
+#changeStorage small{grid-column:1/-1}
+#applyStorage{margin-top:12px}
+#notice,#error{position:sticky;top:0;z-index:5}
+#notice{background:#dcefe5;color:#16483a;border-radius:10px;padding:12px;margin:14px 0 0}
+dialog{border:none;border-radius:16px;padding:24px;min-width:min(360px,92vw);color:inherit}
+dialog::backdrop{background:#182f2c70}
+@media(max-width:640px){header{gap:8px}header button,header a{padding:8px 10px}#download{order:6;width:100%;text-align:center}.pane{padding:14px}#changeStorage .disk{grid-template-columns:1fr}#login{margin:20px auto}}
+
+.disk details{grid-column:1/-1}
+.disk summary{cursor:pointer;font-size:13px;font-weight:550;color:var(--accent)}
+.disk details>*:not(summary){display:block;margin-top:10px}

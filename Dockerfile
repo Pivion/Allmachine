@@ -1,9 +1,36 @@
-FROM python:3.13-slim
-WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+FROM ghcr.io/selkies-project/selkies/desktop@sha256:71fc0a6836c60675ddb6d326e865de866178b5dd4964efc9229e59ab26278c41
+USER root
+RUN set -eu; \
+    curl -fsSL --retry 3 https://downloads.claude.ai/claude-desktop/key.asc -o /usr/share/keyrings/claude-desktop-archive-keyring.asc; \
+    gpg --batch --show-keys --with-colons /usr/share/keyrings/claude-desktop-archive-keyring.asc | grep -q '^fpr:::::::::31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'; \
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' > /etc/apt/sources.list.d/claude-desktop.list; \
+    mkdir /tmp/app-sources; cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/claude-desktop.list /tmp/app-sources/; \
+    apt-get -o Dir::Etc::sourceparts=/tmp/app-sources -o Acquire::Retries=3 update; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y claude-desktop build-essential pkg-config libsecret-1-0; \
+    apt-get clean
+RUN set -eu; \
+    curl --proto '=https' -fLsS --retry 3 https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb -o /tmp/chatgpt_amd64.deb; \
+    test "$(dpkg-deb -f /tmp/chatgpt_amd64.deb Package)" = chatgpt; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y /tmp/chatgpt_amd64.deb; \
+    dpkg-query -W chatgpt claude-desktop; \
+    apt-get clean; rm -f /tmp/chatgpt_amd64.deb
+RUN set -eu; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt; \
+    apt-get clean; \
+    python3 -m venv /opt/allmachine/venv; \
+    mkdir -p /storage/local /storage/nas /var/lib/allmachine; \
+    chown 1000:1000 /storage/local; chmod 2770 /storage/local; \
+    ln -s /opt/allmachine/workspace/projects /mnt/projects; \
+    groupadd --gid 19001 allmachine; useradd --uid 19001 -g allmachine -d /var/lib/allmachine -M allmachine
+WORKDIR /opt/allmachine
+RUN sed -i "s/ --public --port=/ --port=/" /etc/selkies-entrypoint.sh && ! grep -q " --public " /etc/selkies-entrypoint.sh
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN /opt/allmachine/venv/bin/pip install --no-cache-dir -r requirements.txt
 COPY allmachine ./allmachine
-USER 1000:1000
+COPY deploy/container ./container
+RUN chmod -R a+rX allmachine container && install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
+    install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8790
-ENTRYPOINT ["python", "-m", "allmachine", "server", "/config/server.toml", "--bind", "0.0.0.0", "--db", "/state/jobs.sqlite"]
+HEALTHCHECK --interval=20s --timeout=6s --start-period=45s --retries=4 CMD ["python3","/opt/allmachine/container/health.py"]
+ENTRYPOINT ["/usr/bin/python3","/opt/allmachine/container/start.py"]

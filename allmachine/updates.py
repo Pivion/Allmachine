@@ -15,8 +15,8 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.5.5"
-COSMIC_HELPER = "1.16.2-cosmic1"
+VERSION = "0.5.6"
+COSMIC_HELPER = "1.16.2-cosmic2"
 MODULES = (
     "__init__.py",
     "common.py",

@@ -989,7 +989,39 @@ def setup_screen(origin=None):
         )
 
 
-def screen_command(binary, path):
+def display_state(machine):
+    # Keep TigerVNC's saved choice local and scoped to one registered computer.
+    identity = json.dumps([machine["server"], machine["machine"]]).encode()
+    return (
+        Path.home() / ".local/state/allmachine" / hashlib.sha256(identity).hexdigest()
+    )
+
+
+def display_choice(machine, *, create=False):
+    state = display_state(machine)
+    # Pre-create tigervnc so the helper never falls back to the user's ~/.vnc.
+    for directory in (state, state / "tigervnc"):
+        if create:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if directory.is_symlink():
+            raise ValueError("The display settings directory must not be a symlink.")
+        if directory.exists():
+            info = directory.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("The display settings directory must be private.")
+    return state / "tigervnc" / "restoretoken"
+
+
+def screen_environment(machine):
+    choice = display_choice(machine, create=True)
+    if choice.is_symlink() or (choice.exists() and not choice.is_file()):
+        raise ValueError(
+            "Unexpected saved display entry. Use Forget display to reset it."
+        )
+    return dict(os.environ, XDG_STATE_HOME=str(display_state(machine)))
+
+
+def screen_command(binary, path, *, remember=False):
     return [
         binary,
         "-rfbport",
@@ -1000,6 +1032,7 @@ def screen_command(binary, path):
         "0600",
         "-SecurityTypes",
         "None",
+        *(["-RememberDisplayChoice=Always"] if remember else []),
         *(
             ["-SendCutText=0", "-AcceptCutText=0"]
             if Path(binary).name.lower().startswith("x0")
@@ -1091,8 +1124,11 @@ class ScreenShare:
             raise ValueError("Install the desktop sharing components first.")
         with tempfile.TemporaryDirectory(prefix="allmachine-screen-") as temp:
             path = Path(temp) / "display"
+            remember = Path(binary) == cosmic_directory() / "w0vncserver"
             self.process = subprocess.Popen(
-                screen_command(binary, path),
+                screen_command(binary, path, remember=remember),
+                env=screen_environment(machine) if remember else None,
+                umask=0o077,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,

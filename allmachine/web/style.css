@@ -23,8 +23,14 @@ nav{display:grid;gap:3px}
 nav button{display:flex;align-items:center;gap:12px;text-align:left;background:none;border:0;overflow-wrap:anywhere}
 nav button:before{content:"";flex:none;width:15px;height:12px;border:1.6px solid currentColor;border-radius:3px;clip-path:polygon(0 0,40% 0,55% 22%,100% 22%,100% 100%,0 100%);background:currentColor;opacity:.65}
 nav button[aria-pressed=true]{color:var(--accent);background:#dbeee5}
-.remote{display:grid;justify-items:start;gap:6px;margin:30px 0 0;padding:24px 10px 10px;border-top:1px solid var(--line)}
-.remote a,#nodesk{margin-top:9px}
+.desktop-links{display:grid;gap:9px;margin-top:26px;padding:22px 4px 0;border-top:1px solid var(--line);color:#172e2a}
+.desktop-links strong{display:flex;align-items:center;gap:9px}
+.desktop-links .monitor{width:21px;height:15px;margin-right:0}
+.desktop-links .monitor:after{left:3px}
+.desktop-links small{margin-bottom:5px}
+.desktop-links a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:10px 13px;background:#fff;color:#104b3d;overflow-wrap:anywhere}
+.desktop-links a:after{content:"↗";flex:none;font-size:16px;line-height:1}
+.desktop-links a:hover,.desktop-links a:focus-visible{background:#edf6f1;border-color:#76a694;color:#0b4536}
 small,#count,.empty{color:var(--quiet);font-size:13px;font-weight:400}
 .monitor,.server{display:inline-block;width:25px;height:18px;border:2px solid currentColor;border-radius:4px;position:relative;margin:0 2px 6px 0;color:var(--accent);flex:none}
 .monitor:after{content:"";position:absolute;bottom:-6px;left:5px;width:11px;height:2px;background:currentColor}
@@ -57,9 +63,8 @@ form{margin:70px auto 0;max-width:380px;padding:24px;background:white;border-rad
  .shell{grid-template-columns:1fr;gap:18px;margin:18px auto}
  aside{border:0;padding:0}aside h2{display:none}
  nav{display:flex;flex-wrap:wrap}
- .remote{display:flex;margin:12px 0 0;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 3px 0}
- .remote small:first-of-type{display:none}
- .remote a,#nodesk{margin:0 0 0 auto}
+ .desktop-links{grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));margin-top:14px;padding:14px 0 0;align-items:center}
+ .desktop-links small:first-of-type{display:none}
  .hero{min-height:125px;padding:18px}
  section{margin-top:22px}
 }
@@ -68,8 +73,8 @@ form{margin:70px auto 0;max-width:380px;padding:24px;background:white;border-rad
  .job summary small{display:none}
  .brand{font-size:17px}
  header{gap:7px}
- .remote strong{font-size:14px}
- .remote a,nav button{padding:9px;font-size:13px}
+ .desktop-links strong{grid-column:1/-1;font-size:14px}
+ .desktop-links a,nav button{padding:9px;font-size:13px}
  #actions a{margin:0}
  .hero svg{width:37%;opacity:.6}
  .hero div{max-width:67%}
@@ -139,7 +144,6 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 #folderList{display:grid;max-height:40vh;overflow:auto;gap:4px}
 #folderList button{text-align:left;overflow-wrap:anywhere;border:0;border-bottom:1px solid var(--line);border-radius:4px}
 #folderList button:after{content:"›";float:right}
-#directDesktop{margin-top:3px}
 @media(max-width:640px){#preferences form.fields{grid-template-columns:minmax(0,1fr)}#sections button{padding:7px 10px}.entryInfo{flex-basis:100%}.controls{gap:6px}#preferences .pane{overflow-wrap:anywhere}}
 .viewer{display:flex;flex-direction:column;height:100vh;height:100dvh;background:#102d29;overflow:hidden}
 .viewer header{height:auto;flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:12px 20px;background:#fff;margin:0;max-width:none;width:100%}

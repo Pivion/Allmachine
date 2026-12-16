@@ -77,11 +77,11 @@ function draw() {
   $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":"No desktop linked";
   const local=current.lan_desktop;
   const direct=local && (localStorage.preferLAN==="true" || location.hostname===new URL(local).hostname);
-  $("#selkies").textContent=direct?"Open over LAN ↗":"Open desktop ↗";
+  $("#selkies").textContent=direct?"Open over LAN":"Open desktop";
   $("#directDesktop").hidden=!local || location.hostname===new URL(local).hostname;
   if(desktop){
     $("#selkies").href=direct?local:desktop;
-    $("#directDesktop").textContent=direct?"Use current site ↗":"Open over LAN ↗";
+    $("#directDesktop").textContent=direct?"Use current site":"Open over LAN";
     $("#directDesktop").href=direct?desktop:local||desktop;
   }
   $("#list").replaceChildren(...names.map(name=>{

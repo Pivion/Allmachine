@@ -237,6 +237,51 @@ class ClientTests(unittest.TestCase):
             run.assert_not_called()
             self.assertFalse(client.cosmic_directory().exists())
 
+    def test_cosmic_sharing_uses_private_state_for_each_registration(self):
+        machine = dict(server="https://work.example.com", machine="tower")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(client, "websocket_client", return_value=object()),
+            patch.object(
+                client,
+                "screen_server",
+                return_value=str(client.cosmic_directory() / "w0vncserver"),
+            ),
+            patch.object(client.subprocess, "Popen") as start,
+        ):
+            legacy = Path(tmp) / ".vnc"
+            legacy.mkdir()
+            start.return_value.stderr = io.BytesIO()
+            start.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(ValueError, "TigerVNC stopped"):
+                client.ScreenShare().serve(machine, None, lambda _: None)
+            self.assertIn("-RememberDisplayChoice=Always", start.call_args.args[0])
+            self.assertEqual(start.call_args.kwargs["umask"], 0o077)
+            state = Path(start.call_args.kwargs["env"]["XDG_STATE_HOME"])
+            self.assertEqual(state, client.display_state(machine))
+            choice = client.display_choice(machine)
+            self.assertEqual(choice.parent, state / "tigervnc")
+            for path in (state, choice.parent):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            self.assertNotEqual(
+                choice, client.display_choice(dict(machine, machine="other"))
+            )
+            self.assertNotEqual(
+                choice,
+                client.display_choice(
+                    dict(machine, server="https://other.example.com")
+                ),
+            )
+            self.assertEqual(list(legacy.iterdir()), [])
+            self.assertNotIn(
+                "-RememberDisplayChoice=Always",
+                client.screen_command("x0vncserver", Path(tmp) / "display"),
+            )
+            choice.symlink_to(legacy / "unrelated")
+            with self.assertRaisesRegex(ValueError, "saved display"):
+                client.screen_environment(machine)
+
     def test_screen_error_reports_known_cause_without_raw_logs(self):
         for line, expected in (
             (b"no more output formats", "video format"),
@@ -626,6 +671,20 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertEqual(win.key_path.stat().st_mode & 0o777, 0o600)
                     from unittest.mock import MagicMock
 
+                    with (
+                        patch.object(Path, "home", return_value=root),
+                        patch.object(client, "cosmic_session", return_value=True),
+                        patch("allmachine.linux.choose", side_effect=[False, True]),
+                    ):
+                        saved = client.display_choice(win.machine, create=True)
+                        saved.touch()
+                        win.worker_controls()
+                        self.assertFalse(win.forget_display_btn.isHidden())
+                        win.forget_display_btn.click()
+                        self.assertTrue(saved.exists())
+                        win.forget_display_btn.click()
+                        self.assertFalse(saved.exists())
+                        self.assertFalse(win.sharing())
                     folder = str(root / "allmachine-test")
                     source = "allmachine-test"
                     tunnel = MagicMock()

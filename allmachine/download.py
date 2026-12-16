@@ -145,7 +145,8 @@ Register the computer under Worker or import a private registration.
 Use Preferences → Install VNC tools to prepare this computer for desktop
 sharing. On Pop!_OS and Ubuntu Wayland the installer can download a verified
 TigerVNC helper just for your user. On COSMIC, run Install VNC tools again
-after upgrading from 0.5.4 for the compatible helper from your HTTPS server.
+after upgrading from 0.5.5 or earlier. When COSMIC asks, select one display
+and choose Always allow to remember it or Allow once for a single connection.
 Worker → Share desktop also offers setup. Sharing
 requires a separate confirmation and may request Linux screen access.
 

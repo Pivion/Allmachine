@@ -24,3 +24,22 @@
 +                 header->seq != lastSequence + 1;
 +  if (header)
 +    lastSequence = header->seq;
+--- a/unix/w0vncserver/portals/RemoteDesktop.cxx
++++ b/unix/w0vncserver/portals/RemoteDesktop.cxx
+@@ -471,3 +471,2 @@
+   streams = g_variant_lookup_value(result, "streams",
+                                     G_VARIANT_TYPE_ARRAY);
+-  g_variant_unref(result);
+@@ -475,2 +474,3 @@
+   if (!streams) {
++    g_variant_unref(result);
+     vlog.error("Failed to start remote desktop session");
+@@ -483,2 +483,3 @@
+     cancelStartCb("Failed to start remote desktop session");
++    g_variant_unref(result);
+     g_variant_unref(streams);
+@@ -489,2 +490,4 @@
+   newRestoreToken = g_variant_lookup_value(result, "restore_token",
+                                          G_VARIANT_TYPE_STRING);
++  // Keep the portal response alive until both lookups have completed.
++  g_variant_unref(result);

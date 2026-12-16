@@ -1,6 +1,7 @@
 #!/bin/bash
 # Inject a moving test pattern into a private PipeWire instance.
 set -eu
+dbus-run-session -- python3 portal.py
 export XDG_RUNTIME_DIR=/tmp/session
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 pipewire > /tmp/pipewire.log 2>&1 &
@@ -28,7 +29,9 @@ for video in "1920 1080 RGBA" "2560 1600 RGBA" "640 480 BGRA" "640 480 RGBx" "64
     pid=$!
     wait_for_port -o source:capture_1
     id=$(pw-dump | python3 -c 'import json,sys
-print(next(o["id"] for o in json.load(sys.stdin) if o["type"]=="PipeWire:Interface:Node"
+# pw-dump can append change events after the initial snapshot.
+nodes, _ = json.JSONDecoder().raw_decode(sys.stdin.read().lstrip())
+print(next(o["id"] for o in nodes if o["type"]=="PipeWire:Interface:Node"
            and o["info"]["props"].get("node.name")=="source"))')
     timeout 10 ./fixture "$id" "$1" "$2" &
     client=$!

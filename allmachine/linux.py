@@ -1028,7 +1028,13 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.worker_note)
         self.screen_btn = button("Share desktop", self.toggle_screen)
         self.screen_state = text("Desktop sharing is off", "subtle")
-        p.addLayout(row(self.screen_btn, (self.screen_state, 1)))
+        self.forget_display_btn = button("Forget display", self.forget_display)
+        self.forget_display_btn.setToolTip(
+            "Stop sharing first to reset the saved COSMIC display choice."
+        )
+        p.addLayout(
+            row(self.screen_btn, (self.screen_state, 1), self.forget_display_btn)
+        )
         self.worker_source = W.QComboBox()
         self.worker_source.currentIndexChanged.connect(self.render_tasks)
         p.addWidget(text("Approved shared folder"))
@@ -1140,6 +1146,22 @@ class Window(W.QWidget if W else object):
             finished,
         )
 
+    def forget_display(self):
+        if self.sharing() or not self.machine:
+            return
+        if not choose(
+            "Forget display?",
+            "Ask which display to share the next time a dashboard viewer connects to this PC?",
+        ):
+            return
+        try:
+            client.display_choice(self.machine).unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            self.failed(exc)
+            return
+        self.worker_controls()
+        self.report("Display choice cleared. COSMIC will ask again.")
+
     def toggle_screen(self):
         if self.screen:
             self.screen.stop()
@@ -1155,9 +1177,15 @@ class Window(W.QWidget if W else object):
         if client.screen_requirements():
             self.setup_vnc(self.toggle_screen)
             return
+        prompt = (
+            "In COSMIC, select one display and choose Always allow to remember it, or Allow once to be asked again. Stop sharing to use Forget display."
+            if client.cosmic_session()
+            else "Approve the Linux screen-sharing prompt if shown."
+        )
         if not choose(
             "Share this desktop?",
-            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. Approve the Linux screen-sharing prompt if shown.",
+            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. "
+            + prompt,
         ):
             return
         screen = client.ScreenShare()
@@ -1230,6 +1258,8 @@ class Window(W.QWidget if W else object):
                 and not self.installing
             )
         )
+        self.forget_display_btn.setVisible(registered and client.cosmic_session())
+        self.forget_display_btn.setEnabled(not self.sharing() and not self.installing)
         self.clear_key.setEnabled(registered and not active and not self.sharing())
         self.machine_id.setEnabled(not registered)
         self.machine_name.setEnabled(not registered)
@@ -1329,11 +1359,21 @@ class Window(W.QWidget if W else object):
         )
 
     def forget_machine(self):
-        if not self.running() and choose(
-            "Forget registration",
-            "Remove this PC’s local key and tasks? To revoke it on the server use Settings → Machines.",
+        if (
+            self.machine
+            and not self.running()
+            and not self.sharing()
+            and choose(
+                "Forget registration",
+                "Remove this PC’s local key, saved display and tasks? To revoke it on the server use Settings → Machines.",
+            )
         ):
-            self.key_path.unlink(missing_ok=True)
+            try:
+                client.display_choice(self.machine).unlink(missing_ok=True)
+                self.key_path.unlink(missing_ok=True)
+            except (OSError, ValueError) as exc:
+                self.failed(exc)
+                return
             self.machine = {}
             self.agent_work.setChecked(False)
             self.cfg["tasks"] = {}

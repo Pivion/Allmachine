@@ -149,6 +149,8 @@ class Window(W.QWidget if W else object):
         self.paths = {}
         self.connections = {}
         self.tunnels = {}
+        self.mount_links = client.MountLinks(config_dir, Path.home())
+        self.shortcuts = {}
         self.setting_up = False
         self.registering = False
         self.pending = SimpleQueue()
@@ -222,6 +224,10 @@ class Window(W.QWidget if W else object):
         right.addLayout(notice_row)
         box.addLayout(right, 1)
         self.init_tray()
+        try:
+            self.mount_links.remove()
+        except (OSError, ValueError) as exc:
+            self.report(f"Could not clean up folder shortcuts. {exc}", True)
         self.timer = C.QTimer(self)
         self.timer.timeout.connect(self.drain)
         self.timer.start(90)
@@ -533,6 +539,7 @@ class Window(W.QWidget if W else object):
         self.locations.currentIndexChanged.connect(self.scan)
         p.addLayout(row((self.locations, 1), button("Refresh", self.refresh_all)))
         self.source_text = text("", "subtle")
+        self.source_text.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
         self.connect_button = button(
             "Connect folder", lambda: self.connect_share(), True
         )
@@ -681,9 +688,10 @@ class Window(W.QWidget if W else object):
                 if tunnel
                 else ""
             )
+            shortcut = self.shortcuts.get(item["name"]) if tunnel else None
             self.source_text.setText(
                 route
-                + str(place["root"])
+                + str(shortcut or place["root"])
                 + " · "
                 + str(len(found))
                 + " project folders"
@@ -727,9 +735,15 @@ class Window(W.QWidget if W else object):
 
     def drop_share(self, name):
         tunnel = self.tunnels.pop(name, None)
-        self.connections.pop(name, None)
+        place = self.connections.pop(name, None)
+        self.shortcuts.pop(name, None)
         if tunnel:
             tunnel.stop()
+        if place:
+            try:
+                self.mount_links.remove(place["mount"])
+            except (OSError, ValueError) as exc:
+                self.report(f"Could not remove the shortcut for {name}. {exc}", True)
 
     def close_shares(self):
         for name in list(self.tunnels):
@@ -848,6 +862,12 @@ class Window(W.QWidget if W else object):
                     else " for this work session."
                 )
             )
+            try:
+                self.shortcuts[name] = self.mount_links.add(name, place)
+            except (OSError, ValueError) as exc:
+                self.report(
+                    f"Connected to {name}, but could not create a shortcut. {exc}", True
+                )
             self.refresh_places()
             self.maybe_start()
 
@@ -1778,6 +1798,7 @@ def run():
         return
     window = Window(base, folder, site)
     window.lock = lock
+    app.aboutToQuit.connect(window.close_shares)
     window.show()
     app.exec()
     lock.unlock()

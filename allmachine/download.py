@@ -122,7 +122,8 @@ available. If signing in to a private IP, select the verified certificate
 from Settings → This browser. The browser has a separate sign-in.
 
 Choose Projects → Connect folder once per location. Allmachine remembers
-your choices and reconnects after sign-in. Files stay on the server.
+your choices and reconnects after sign-in. Find connected folders under
+~/allmachine-mounts/ on this PC. Files stay on the server.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 

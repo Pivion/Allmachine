@@ -7,11 +7,13 @@ import json
 import os
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
 from queue import SimpleQueue
 from urllib.error import HTTPError
@@ -486,6 +488,118 @@ def mount_info(path):
             if fields.split()[4].replace(r"\040", " ") == str(path):
                 return tuple(fs.split()[:2])
     return None
+
+
+class MountLinks:
+    """Shortcuts for this launcher's verified mounts, managed on the UI thread."""
+
+    def __init__(self, config_dir, home):
+        self.folder = home / "allmachine-mounts"
+        self.state = config_dir / "mount-links.json"
+
+    @contextmanager
+    def _directory(self):
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(self.folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                raise ValueError(
+                    "Use a personal, non-shared ~/allmachine-mounts directory."
+                )
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _records(self):
+        try:
+            records = json.loads(self.state.read_text())
+        except FileNotFoundError:
+            return {}
+        if not isinstance(records, dict) or any(
+            not label(name)
+            or not isinstance(record, list)
+            or len(record) != 4
+            or not isinstance(record[0], str)
+            or not Path(record[0]).name.startswith("allmachine-")
+            for name, record in records.items()
+        ):
+            raise ValueError("Invalid Allmachine shortcut records.")
+        return records
+
+    @staticmethod
+    def _signature(fd, name):
+        # Never follow the link, even when the network mount has stopped responding.
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode):
+                return [
+                    os.readlink(name, dir_fd=fd),
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_ctime_ns,
+                ]
+        except FileNotFoundError:
+            pass
+        return None
+
+    def add(self, name, place):
+        target = Path(place["mount"])
+        if (
+            not label(name)
+            or not target.is_absolute()
+            or not target.name.startswith("allmachine-")
+            or target.name != place["source"]
+            or mount_info(target) != ("fuse.sshfs", place["source"])
+        ):
+            raise ValueError("The folder name or mount could not be verified.")
+        records = self._records()
+        with self._directory() as fd:
+            for entry, record in records.items():
+                if record[0] == str(target) and self._signature(fd, entry) == record:
+                    return self.folder / entry
+            limit = os.fpathconf(fd, "PC_NAME_MAX")
+            for number in range(1, 1001):
+                suffix = "" if number == 1 else f" ({number})"
+                stem = (
+                    name[: 128 - len(suffix)]
+                    .encode()[: limit - len(suffix)]
+                    .decode(errors="ignore")
+                )
+                entry = stem.rstrip() + suffix
+                try:
+                    os.symlink(target, entry, dir_fd=fd)
+                except FileExistsError:
+                    continue
+                record = self._signature(fd, entry)
+                if not record or record[0] != str(target):
+                    raise ValueError("Shortcut changed while connecting.")
+                records[entry] = record
+                try:
+                    private_json(self.state, records)
+                except OSError:
+                    if self._signature(fd, entry) == record:
+                        os.unlink(entry, dir_fd=fd)
+                    raise
+                return self.folder / entry
+        raise ValueError("No free shortcut name in ~/allmachine-mounts.")
+
+    def remove(self, target=None):
+        """Remove one disconnected mount's links, or prune stale links at startup."""
+        records = self._records()
+        if not records:
+            return
+        with self._directory() as fd:
+            for entry, record in list(records.items()):
+                path = Path(record[0])
+                if target is not None and path != Path(target):
+                    continue
+                if self._signature(fd, entry) == record:
+                    if target is None and mount_info(path) == ("fuse.sshfs", path.name):
+                        continue
+                    os.unlink(entry, dir_fd=fd)
+                del records[entry]
+            private_json(self.state, records)
 
 
 class Share:

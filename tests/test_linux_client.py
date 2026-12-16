@@ -20,6 +20,89 @@ TOKEN = "temporary-setup"
 SOURCE = "192.168.10.8:/pool/projects"
 
 
+class MountLinkTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.links = client.MountLinks(self.home / ".config", self.home)
+        self.live = {}
+        mounts = patch("allmachine.client.mount_info", side_effect=self.live.get)
+        mounts.start()
+        self.addCleanup(mounts.stop)
+
+    def place(self, name):
+        target = self.home / ("allmachine-" + name)
+        target.mkdir()
+        self.live[target] = ("fuse.sshfs", target.name)
+        return dict(
+            kind="share", root=str(target), mount=str(target), source=target.name
+        )
+
+    def test_multiple_mounts_restart_and_disconnect(self):
+        one, two = self.place("one"), self.place("two")
+        first = self.links.add("Game Assets", one)
+        second = self.links.add("Projects", two)
+        self.assertEqual(first, self.home / "allmachine-mounts/Game Assets")
+        self.assertTrue(first.is_symlink())
+        self.assertEqual(first.readlink(), Path(one["mount"]))
+        self.assertEqual(self.links.add("Game Assets", one), first)
+        (first / "saved.txt").write_text("ok")
+        del self.live[first.readlink()]
+        restarted = client.MountLinks(self.home / ".config", self.home)
+        restarted.remove()
+        self.assertFalse(first.is_symlink())
+        self.assertTrue(second.is_symlink())
+        self.assertEqual((Path(one["mount"]) / "saved.txt").read_text(), "ok")
+        restarted.remove(two["mount"])
+        self.assertFalse(second.is_symlink())
+
+    def test_existing_entries_and_replaced_shortcuts_are_preserved(self):
+        one = self.place("one")
+        folder = self.links.folder
+        folder.mkdir()
+        (folder / "Games").write_text("mine")
+        (folder / "Games (2)").mkdir()
+        (folder / "Games (3)").symlink_to(self.home / "missing")
+        shortcut = self.links.add("Games", one)
+        self.assertEqual(shortcut, folder / "Games (4)")
+        shortcut.unlink()
+        shortcut.symlink_to(self.home / "other")
+        self.links.remove(one["mount"])
+        self.assertEqual(shortcut.readlink(), self.home / "other")
+        self.assertEqual((folder / "Games").read_text(), "mine")
+        self.assertTrue((folder / "Games (2)").is_dir())
+        self.assertTrue((folder / "Games (3)").is_symlink())
+        other = self.links.add("Projects", one)
+        other.unlink()
+        other.write_text("keep")
+        self.links.remove(one["mount"])
+        self.assertEqual(other.read_text(), "keep")
+
+    def test_refuse_unverified_mounts_paths_and_redirected_folder(self):
+        place = self.place("work")
+        for bad in ("..", "/tmp/elsewhere", "../outside", "a/b"):
+            with self.assertRaises(ValueError):
+                self.links.add(bad, place)
+        with self.assertRaises(ValueError):
+            self.links.add("Wrong", dict(place, source="other"))
+        self.links.folder.symlink_to(self.home)
+        with self.assertRaises(OSError):
+            self.links.add("Projects", place)
+        self.assertFalse((self.home / "Projects").is_symlink())
+        self.live.clear()
+        with self.assertRaises(ValueError):
+            self.links.add("Projects", place)
+
+    def test_unrecorded_link_rolled_back(self):
+        place = self.place("work")
+        with patch("allmachine.client.private_json", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.links.add("Projects", place)
+        self.assertFalse((self.links.folder / "Projects").is_symlink())
+        self.assertTrue(Path(place["root"]).is_dir())
+
+
 class ClientTests(unittest.TestCase):
     def test_existing_install(self):
         with tempfile.TemporaryDirectory() as d:
@@ -116,7 +199,7 @@ class NativeWorkflowTest(unittest.TestCase):
     def test_gui_and_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "Work" / "Example").mkdir(parents=True)
+            (root / "allmachine-test" / "Example").mkdir(parents=True)
             cert, key = root / "test.crt", root / "test.key"
             subprocess.run(
                 [
@@ -145,9 +228,11 @@ class NativeWorkflowTest(unittest.TestCase):
             sock = socket.socket()
             sock.bind(("127.0.0.1", 0))
             url = f"https://127.0.0.1:{sock.getsockname()[1]}"
-            config = dict(url=url, storage={"nas": str(root / "Work")})
+            config = dict(url=url, storage={"nas": str(root / "allmachine-test")})
             app = create_app(config, root / "jobs.sqlite", setup_token=TOKEN)
-            mount = dict(fstype="nfs4", source=SOURCE, target=str(root / "Work"))
+            mount = dict(
+                fstype="nfs4", source=SOURCE, target=str(root / "allmachine-test")
+            )
             server = uvicorn.Server(
                 uvicorn.Config(
                     app,
@@ -172,7 +257,9 @@ class NativeWorkflowTest(unittest.TestCase):
                 self.fail("Timed out in the native client workflow")
 
             client.private_json(root / "preferences.json", dict(check_updates=False))
-            win = linux.Window(root, root, dict(url=url))
+            with patch.object(Path, "home", return_value=root):
+                win = linux.Window(root, root, dict(url=url))
+            shortcut = root / "allmachine-mounts/Shared"
             win.show()
             thread.start()
             try:
@@ -224,7 +311,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertEqual(win.key_path.stat().st_mode & 0o777, 0o600)
                     from unittest.mock import MagicMock
 
-                    folder = str(root / "Work")
+                    folder = str(root / "allmachine-test")
                     source = "allmachine-test"
                     tunnel = MagicMock()
                     tunnel.start.return_value = dict(
@@ -232,17 +319,38 @@ class NativeWorkflowTest(unittest.TestCase):
                     )
                     with (
                         patch("allmachine.client.Share", return_value=tunnel),
+                        patch(
+                            "allmachine.client.mount_info",
+                            return_value=("fuse.sshfs", source),
+                        ),
                         patch("allmachine.client.requirements", return_value=[]),
                     ):
                         win.connect_button.click()
                         wait(lambda: win.connections)
                         self.assertEqual(len(win.cfg["shares"]), 1)
+                        self.assertEqual(shortcut.readlink(), Path(folder))
                         win.drop_share("Shared")
+                        self.assertFalse(shortcut.is_symlink())
                         win.auto_mount()
                         wait(lambda: win.connections)
                         self.assertEqual(tunnel.start.call_count, 2)
+                        self.assertEqual(shortcut.readlink(), Path(folder))
+                        self.assertEqual(win.connections["Shared"]["root"], folder)
+                        win.forget()
+                        self.assertFalse(shortcut.is_symlink())
+                        self.assertFalse(win.cfg["shares"])
+                        mounted = []
+                        identity = win.locations.currentData()["share"]
+                        win.background(
+                            lambda: win.project_mount(identity), mounted.append
+                        )
+                        wait(lambda: mounted)
+                        self.assertEqual(mounted[0]["root"], folder)
+                        self.assertEqual(shortcut.readlink(), Path(folder))
+                        self.assertFalse(win.cfg["shares"])
                     win.refresh_places()
                     wait(lambda: win.files.count())
+                    self.assertIn(str(shortcut), win.source_text.text())
                     win.worker_source.setCurrentIndex(1)
                     win.task_set()["Example"] = {
                         "Check": client.approve_task(
@@ -288,6 +396,7 @@ class NativeWorkflowTest(unittest.TestCase):
                     wait(lambda: not win.running())
                     win.sign_out()
                     self.assertIsNone(win.portal)
+                    self.assertFalse(shortcut.is_symlink())
             finally:
                 win.stop_event.set()
                 if win.worker:

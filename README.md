@@ -26,7 +26,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 | Section | What you can do |
 | --- | --- |
 | Connection | Choose a server, sign in and choose browser access, project access or worker setup. |
-| Projects | Select a location and click **Connect folder**. Open the mounted projects in your file manager or editor. |
+| Projects | Select a location and click **Connect folder**. Find connected locations under `~/allmachine-mounts/` and open projects in your file manager or editor. |
 | Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
 | Worker | Register a machine, choose a project folder, enable remote work or share the current desktop. |
 | Preferences | Choose the editor, LAN or public route, tray behavior and updates. Check or install connection tools. |

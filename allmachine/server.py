@@ -10,17 +10,19 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse, JSONResponse, Response
-from starlette.routing import Route, WebSocketRoute
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
 
-from . import registry
+from . import agent, registry
 from .accounts import Accounts, transaction
 from .common import label, web_url
 from .download import client_zip, launcher_update
+from .remote import Desktops
 from .shares import Shares
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
-from .worker import Resources
+from .worker import Resources, system_details
 
 ASSETS = Path(__file__).with_name("web")
 MAX_LOG = 8192
@@ -42,6 +44,7 @@ class Queue:
         # A restart requires workers to announce their mounts again.
         self.live = {}
         self.metrics = {}
+        self.systems = {"vm": system_details()} if self.storage.roots else {}
         self.monitoring = set()
         self.local_resources = Resources()
         with transaction(path) as db:
@@ -50,6 +53,8 @@ class Queue:
                 id INTEGER PRIMARY KEY, machine TEXT, project TEXT, task TEXT,
                 status TEXT, created INTEGER, updated INTEGER, log TEXT DEFAULT ''
             )""")
+
+        self.agents = agent.AgentJobs(path)
 
     def update_local(self):
         if self.storage.roots:
@@ -61,6 +66,7 @@ class Queue:
         self.update_local()
         now = int(time.time())
         with transaction(self.path) as db:
+            self.agents.expire(db)
             machines = []
             for key, info in self.machines.items():
                 seen, projects, mounted = self.live.get(key, (0, {}, False))
@@ -74,6 +80,8 @@ class Queue:
                         online=now - seen < self.sites.general["offline_seconds"],
                         mounted=mounted,
                         monitoring=key in self.monitoring,
+                        work=key in self.agents.sessions
+                        and agent.permitted(self.sites),
                         metrics=self.metrics.get(key, {})
                         if now - seen < self.sites.general["offline_seconds"]
                         else {},
@@ -83,7 +91,8 @@ class Queue:
             jobs = [
                 dict(row)
                 for row in db.execute(
-                    "SELECT * FROM jobs ORDER BY id DESC LIMIT ?",
+                    """SELECT jobs.*, agent_jobs.id IS NOT NULL AS agent, agent_jobs.exit_code
+                        FROM jobs LEFT JOIN agent_jobs USING(id) ORDER BY jobs.id DESC LIMIT ?""",
                     (self.sites.general["history_limit"],),
                 )
             ]
@@ -152,8 +161,30 @@ class Queue:
         with transaction(self.path) as db:
             if not registry.authorized(self.machines.get(machine), auth):
                 raise HTTPException(401, "Unknown worker")
-            self.live[machine] = now, offered if mounted else {}, mounted
+            self.agents.expire(db)
+            self.agents.observe(
+                machine,
+                body.get("work_session") if agent.permitted(self.sites) else None,
+            )
+            self.live[machine] = (
+                (0 if body.get("stopped") is True else now),
+                offered if mounted else {},
+                mounted,
+            )
             self.metrics[machine] = metrics
+            self.systems.pop(machine, None)
+            details = body.get("system")
+            if metrics and isinstance(details, dict):
+                system = {
+                    k: details[k]
+                    for k in ("os", "architecture", "version")
+                    if label(details.get(k))
+                }
+                if type(details.get("cpus")) is int and 0 < details["cpus"] < 100000:
+                    system["cpus"] = details["cpus"]
+                if mounted and label(body.get("folder")):
+                    system["folder"] = body["folder"]
+                self.systems[machine] = system
             self.monitoring.discard(machine)
             if not mounted and body.get("monitoring") is True:
                 self.monitoring.add(machine)
@@ -166,7 +197,7 @@ class Queue:
                 ):
                     raise HTTPException(400, "Invalid result")
                 # Only the assigned worker can update its running job. Retries are harmless.
-                db.execute(
+                updated = db.execute(
                     """UPDATE jobs SET status=?,log=?,updated=?
                     WHERE id=? AND machine=? AND status='running'""",
                     (
@@ -177,6 +208,17 @@ class Queue:
                         machine,
                     ),
                 )
+                if (
+                    updated.rowcount
+                    and type(report.get("exit_code")) is int
+                    and -256 <= report["exit_code"] <= 255
+                ):
+                    db.execute(
+                        "UPDATE agent_jobs SET exit_code=? WHERE id=?",
+                        (report["exit_code"], report["id"]),
+                    )
+                return {}
+            if body.get("stopped") is True:
                 return {}
             # Never rerun an uncertain job after an interrupted request or power failure.
             db.execute(
@@ -185,12 +227,28 @@ class Queue:
                 (now, machine),
             )
             item = db.execute(
-                """SELECT id,project,task FROM jobs WHERE machine=?
+                """SELECT id,machine,project,task FROM jobs WHERE machine=?
                 AND status='queued' ORDER BY id LIMIT 1""",
                 (machine,),
             ).fetchone()
             if item:
-                if not mounted or item["task"] not in offered.get(item["project"], []):
+                if item["id"] in self.agents.pending:
+                    job = self.agents.claim(item)
+                    if job and (
+                        not item["project"] or item["project"] in self.live[machine][1]
+                    ):
+                        db.execute(
+                            "UPDATE jobs SET status='running',updated=? WHERE id=?",
+                            (now, item["id"]),
+                        )
+                        return {"job": job}
+                    db.execute(
+                        "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
+                        (now, item["id"]),
+                    )
+                elif not mounted or item["task"] not in offered.get(
+                    item["project"], []
+                ):
                     db.execute(
                         "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
                         (now, item["id"]),
@@ -234,6 +292,15 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     storage = Storage(db_path, config)
     shares = Shares(sites, storage, accounts)
     queue = Queue(db_path, machines, storage, sites)
+    desktops = Desktops(accounts, sites, queue)
+    queue.screens = desktops.online
+    from .updates import VERSION
+
+    queue.details = dict(
+        version=VERSION,
+        profile=config.get("desktop_profile", "clean"),
+        packages=config.get("apt_packages", "").split(),
+    )
     stream = (
         Desktop(accounts, sites, config["desktop_key"])
         if config.get("desktop_key")
@@ -317,6 +384,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         lan=sites.direct.origin if direct else None,
                         certificate=cert["pem"] if direct else None,
                         primary=sites.network["primary"],
+                        can_share=sites.general["remote_access"] != "off",
+                        agent_commands=agent.permitted(sites),
                         can_register=bool(
                             admin and sites.network["primary"].startswith("https://")
                         ),
@@ -324,6 +393,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             if action == "state":
                 state = await run_in_threadpool(queue.snapshot)
+                for machine in state["machines"]:
+                    screen = desktops.online.get(machine["id"])
+                    if screen and site.secure and sites.permits("remote_access", user):
+                        machine["remote"] = "busy" if screen.viewing else "ready"
                 if not operator:
                     for m in state["machines"]:
                         m.update(
@@ -367,6 +440,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else [],
                         configuration=sites.describe() if admin else None,
                         container=dict(
+                            desktop_profile=config.get("desktop_profile", "clean"),
+                            apt_packages=config.get("apt_packages", ""),
                             project_gid=config.get("project_gid", 1000),
                             bind_address=config.get("bind_address", "127.0.0.1"),
                             lan_ip=config.get("lan_ip") or "",
@@ -511,6 +586,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if name not in (
             "index.html",
             "app.js",
+            "remote.html",
+            "remote.js",
             "style.css",
             "settings.js",
             "admin.js",
@@ -522,6 +599,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]
     if not demo:
         routes.append(WebSocketRoute("/api/share", shares.tunnel))
+        routes.append(WebSocketRoute("/api/screen", desktops.host))
+        routes.append(WebSocketRoute("/api/remote/{machine}", desktops.view))
+        novnc = Path(config.get("novnc", "/opt/allmachine/novnc"))
+        if novnc.is_dir():
+            routes.append(Mount("/novnc", StaticFiles(directory=novnc)))
     if stream:
         routes.extend(
             [
@@ -531,6 +613,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             ]
         )
     app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
+
+    app.state.queue = queue
 
     async def headers(request, call_next):
         request.state.site = sites.resolve(request)

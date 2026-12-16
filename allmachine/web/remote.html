@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote desktop · Allmachine</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/remote.js"></script>
+</head>
+<body class="remote">
+<header>
+  <a href="/" class="brand">Allmachine</a>
+  <strong id="machine"></strong>
+  <span id="connection" role="status">Connecting…</span>
+  <span class="space"></span>
+  <button id="retry" hidden>Reconnect</button>
+  <button id="view" disabled>View only</button>
+  <button id="full">Full screen</button>
+  <button id="disconnect">Disconnect</button>
+</header>
+<div id="screen"></div>
+</body></html>

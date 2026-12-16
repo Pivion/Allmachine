@@ -8,6 +8,7 @@ from pathlib import Path
 
 import uvicorn
 
+from . import agent
 from .common import load
 from .local_tls import certificate
 from .server import create_app
@@ -28,6 +29,7 @@ async def serve(app, tls):
         access_log=False,
         lifespan="off",
     )
+    broker = await agent.listen(app.state.queue)
     servers = [Listener(uvicorn.Config(app, port=8790, **options))]
     if tls:
         servers.append(Listener(uvicorn.Config(app, port=8791, **options, **tls)))
@@ -42,6 +44,8 @@ async def serve(app, tls):
     try:
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        broker.close()
+        await broker.wait_closed()
         stop()
         await asyncio.gather(*tasks)
 
@@ -55,6 +59,8 @@ def main():
     config = dict(
         url=os.environ["PUBLIC_URL"],
         local=True,
+        desktop_profile=os.environ.get("DESKTOP_PROFILE", "clean"),
+        apt_packages=os.environ.get("APT_PACKAGES", ""),
         lan_ip=lan_ip,
         lan_cert=public_cert,
         lan_port=int(os.environ.get("LAN_HTTPS_PORT", "8791")),

@@ -51,9 +51,20 @@ function resourceSummary(machine){
 }
 function draw() {
   const {machines,jobs,demo,desktop}=current;
-  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(jobs.filter(j=>j.project && ["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
   if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
   const ready=m=>m.online && m.mounted && Object.hasOwn(m.projects,project);
+  function machineStatus(m){
+    if(!m.online) return m.remote?"Desktop online · Worker stopped":"Offline";
+    if(m.monitoring) return m.work?"Work enabled · Home directory":"Online · Monitoring only";
+    if(!m.mounted) return m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable";
+    if(!project) return "Storage connected · No projects";
+    if(!ready(m)) return "Project not in this folder";
+    if(demo)return "Ready · Local process";
+    if(m.id==="vm")return "Ready · Storage connected";
+    if(m.work)return "Work enabled · Project connected";
+    return m.projects[project].length?"Project connected · Tasks ready":"Project connected · No tasks";
+  }
   const selected=machines.find(m=>m.id===target) || machines.find(ready) || machines[0];
   target=selected.id;
   if (project) sessionStorage.project=project;
@@ -83,7 +94,7 @@ function draw() {
   $("#machines").replaceChildren(...machines.map(m=>{
     const button=el("button",undefined,"machine");
     const text=el("span",m.name);
-    text.append(el("small",!m.online?"Offline":m.monitoring?"Online · Monitoring only":!m.mounted?(m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable"):!ready(m)?"Project unavailable":demo?"Ready · Local process":m.id==="vm" && current.storage!=="nas"?"Ready · Storage connected":"Ready · NAS mounted"));
+    text.append(el("small",machineStatus(m)));
     const usage=resourceSummary(m);
     if(usage)text.append(el("small",usage,"usage"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
@@ -91,7 +102,7 @@ function draw() {
     button.onclick=()=>choose(project,m.id);
     return button;
   }));
-  const history=jobs.filter(j=>j.project===project);
+  const history=jobs.filter(j=>j.project===project || (!j.project && j.machine===target));
   const active=history.some(j=>["running","queued"].includes(j.status));
   const actions=$("#actions");
   actions.replaceChildren();
@@ -115,8 +126,17 @@ function draw() {
       };
       actions.append(button);
     });
-  } else actions.append(el("small","Select a ready machine to run tasks."));
-  if(selected.screen) {
+  } else if(!selected.work) actions.append(el("small","Select a ready machine to run tasks."));
+  if(selected.online && selected.work)actions.append(el("small","Server agents can run commands here · "+selected.id));
+  if(selected.remote==="ready"){
+    const link=el("a","Open remote desktop ↗","primary");
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    link.href="/remote.html?machine="+encodeURIComponent(selected.id);
+    actions.append(link);
+  }else if(selected.remote==="busy"){
+    actions.append(el("small","Remote desktop in use"));
+  }else if(selected.screen) {
     const link=el("a","Open remote screen ↗");
     link.target="_blank";
     link.rel="noopener noreferrer";
@@ -134,7 +154,7 @@ function draw() {
     const date=new Date(j.created*1000);
     const when=el("time",date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
     when.dateTime=date.toISOString();
-    const info=el("span",j.task+" · "+(host?.name||j.machine));
+    const info=el("span",j.task+" · "+(host?.name||j.machine)+(j.agent && !j.project?" · Home":"")+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
     const status=el("span",unknown?"Connection lost":j.status,"status "+j.status);
     summary.append(info,el("small",undefined),status);
     summary.children[1].append(when);

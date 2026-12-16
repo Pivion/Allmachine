@@ -345,6 +345,22 @@ def packages(missing, exists=os.path.isfile):
                 "xdg-open": "xdg-utils",
                 "venv": python,
             }
+            mapping.update(
+                wayland_vnc={
+                    "dnf": "tigervnc-wayland-server",
+                    "apt-get": "tigervnc-scraping-server",
+                    "pacman": "tigervnc",
+                    "zypper": "tigervnc",
+                    "apk": "tigervnc",
+                }[manager],
+                x11_vnc={
+                    "dnf": "tigervnc-x11-server",
+                    "apt-get": "tigervnc-scraping-server",
+                    "pacman": "tigervnc",
+                    "zypper": "tigervnc",
+                    "apk": "tigervnc",
+                }[manager],
+            )
             names = [name for key, name in mapping.items() if key in missing]
             return [program, *options, *names] if names else []
     if any(tool != "websockets" for tool in missing):
@@ -355,7 +371,7 @@ def packages(missing, exists=os.path.isfile):
     return []
 
 
-def setup_tools(missing, terminal=False):
+def setup_tools(missing, terminal=False, screen=False):
     def install(command):
         if not command:
             return
@@ -400,7 +416,9 @@ def setup_tools(missing, terminal=False):
             timeout=240,
         )
         importlib.invalidate_caches()
-    remaining = requirements()
+    remaining = (
+        (["websockets"] if not websocket_client() else []) if screen else requirements()
+    )
     if remaining:
         raise ValueError("Still missing " + ", ".join(remaining))
 
@@ -615,3 +633,192 @@ class Share:
             self.target.rmdir()
         except OSError:
             pass
+
+
+def wayland():
+    return os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(
+        os.environ.get("WAYLAND_DISPLAY")
+    )
+
+
+def screen_server():
+    prefix = "w0" if wayland() else "x0"
+    local = Path.home() / ".local/share/allmachine/tools" / (prefix + "vncserver")
+    return (
+        shutil.which(prefix + "vncserver")
+        or shutil.which(prefix + "tigervncserver")
+        or (str(local) if local.is_file() and os.access(local, os.X_OK) else None)
+    )
+
+
+def setup_screen():
+    missing = []
+    if not screen_server():
+        missing.append("wayland_vnc" if wayland() else "x11_vnc")
+    if not websocket_client():
+        missing.append("websockets")
+    if missing:
+        setup_tools(missing, screen=True)
+    if not screen_server():
+        raise ValueError(
+            "This distribution needs TigerVNC with "
+            + ("w0vncserver for Wayland." if wayland() else "x0vncserver for X11.")
+        )
+
+
+def screen_command(binary, path):
+    return [
+        binary,
+        "-rfbport",
+        "-1",
+        "-rfbunixpath",
+        str(path),
+        "-rfbunixmode",
+        "0600",
+        "-SecurityTypes",
+        "None",
+        *(
+            ["-SendCutText=0", "-AcceptCutText=0"]
+            if Path(binary).name.startswith("x0")
+            else []
+        ),
+    ]
+
+
+class ScreenShare:
+    """Visible, local opt-in for one existing desktop. No inbound network listener."""
+
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self.process = None
+
+    def stop(self):
+        self.stop_event.set()
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+
+    def pipe(self, ws, path, notify):
+        import socket
+
+        with socket.socket(socket.AF_UNIX) as desktop:
+            desktop.connect(str(path))
+            notify("Remote desktop in use · Stop sharing to disconnect")
+
+            def upload():
+                try:
+                    while not self.stop_event.is_set():
+                        data = desktop.recv(65536)
+                        if not data:
+                            break
+                        ws.send(data)
+                except Exception:
+                    pass
+                finally:
+                    ws.close()
+
+            thread = threading.Thread(target=upload, daemon=True)
+            thread.start()
+            try:
+                while not self.stop_event.is_set():
+                    try:
+                        data = ws.recv(timeout=0.5)
+                    except TimeoutError:
+                        continue
+                    if not isinstance(data, bytes):
+                        break
+                    desktop.sendall(data)
+            finally:
+                try:
+                    desktop.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                thread.join(3)
+
+    def serve(self, machine, cert, notify):
+        url = address(machine["server"])
+        target = urlsplit(url)
+        context = trusted_context(cert) if cert else ssl.create_default_context()
+        connect = websocket_client()
+        binary = screen_server()
+        if not connect or not binary:
+            raise ValueError("Install the desktop sharing components first.")
+        with tempfile.TemporaryDirectory(prefix="allmachine-screen-") as temp:
+            path = Path(temp) / "display"
+            self.process = subprocess.Popen(
+                screen_command(binary, path),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                notify(
+                    "Waiting for desktop access · Approve any Linux screen-sharing prompt"
+                )
+                for _ in range(600):
+                    if self.stop_event.wait(0.2):
+                        return
+                    if self.process.poll() is not None or path.is_socket():
+                        break
+                if self.process.poll() is not None or not path.is_socket():
+                    raise ValueError(
+                        "TigerVNC could not start. Check the display and screen-sharing permission."
+                    )
+                while not self.stop_event.is_set():
+                    if self.process.poll() is not None:
+                        raise ValueError("Linux stopped desktop sharing.")
+                    try:
+                        with connect(
+                            "wss://" + target.netloc + "/api/screen",
+                            origin=url,
+                            ssl=context,
+                            proxy=None,
+                            compression=None,
+                            max_size=1024 * 1024,
+                            open_timeout=8,
+                            close_timeout=2,
+                            user_agent_header="Allmachine-Launcher/"
+                            + VERSION
+                            + " (Linux)",
+                        ) as ws:
+                            if (
+                                not isinstance(ws.socket, ssl.SSLSocket)
+                                or ws.socket.server_hostname != target.hostname
+                                or ws.request.headers["Host"] != target.netloc
+                                or ws.request.path != "/api/screen"
+                            ):
+                                raise ValueError("Unexpected desktop destination.")
+                            ws.send(
+                                json.dumps(
+                                    dict(
+                                        machine=machine["machine"], key=machine["token"]
+                                    )
+                                )
+                            )
+                            if ws.recv(timeout=8) != "ready":
+                                raise ValueError("Desktop registration was refused.")
+                            notify("Desktop shared · Waiting for a dashboard viewer")
+                            while (
+                                not self.stop_event.is_set()
+                                and self.process.poll() is None
+                            ):
+                                try:
+                                    if ws.recv(timeout=1) == "start":
+                                        self.pipe(ws, path, notify)
+                                    break
+                                except TimeoutError:
+                                    continue
+                    except ValueError:
+                        raise
+                    except Exception:
+                        if not self.stop_event.is_set():
+                            notify(
+                                "Reconnecting desktop · Check server access and registration"
+                            )
+                    self.stop_event.wait(2)
+            finally:
+                self.stop()
+                try:
+                    self.process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()

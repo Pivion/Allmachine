@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """A desktop-native application chooser for the shared Selkies session."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -19,7 +20,7 @@ win.connect("destroy", Gtk.main_quit)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 win.add(box)
 title = Gtk.Label(xalign=0)
-title.set_markup("<big><b>Open an agent</b></big>")
+title.set_markup("<big><b>Allmachine workspace</b></big>")
 box.pack_start(title, False, False, 2)
 status = Gtk.Label(xalign=0)
 status.set_line_wrap(True)
@@ -69,10 +70,38 @@ for name, cmd in [
     ("Projects", ["pcmanfm-qt", "/mnt/projects"]),
     ("All storage folders", ["pcmanfm-qt", "/opt/allmachine/workspace/locations"]),
 ]:
+    if os.environ.get("DESKTOP_PROFILE") != "bundled" and cmd[0] != "pcmanfm-qt":
+        continue
     btn = Gtk.Button(label=name)
     btn.set_size_request(340, 48)
     btn.connect("clicked", launch, cmd)
     box.pack_start(btn, False, False, 0)
+
+
+def guide(_):
+    dialog = Gtk.Dialog(title="Using Allmachine with any agent", transient_for=win)
+    dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+    dialog.set_default_size(580, 420)
+    contents = Path("/opt/allmachine/container/allmachine/SKILL.md").read_text()
+    view = Gtk.TextView(
+        editable=False,
+        wrap_mode=Gtk.WrapMode.WORD,
+        left_margin=18,
+        right_margin=18,
+        top_margin=18,
+    )
+    view.get_buffer().set_text(contents)
+    scroll = Gtk.ScrolledWindow()
+    scroll.add(view)
+    dialog.get_content_area().pack_start(scroll, True, True, 0)
+    dialog.show_all()
+    dialog.run()
+    dialog.destroy()
+
+
+guide_button = Gtk.Button(label="Guide for any agent")
+guide_button.connect("clicked", guide)
+box.pack_start(guide_button, False, False, 0)
 box.pack_start(status, False, False, 0)
 win.show_all()
 Gtk.main()

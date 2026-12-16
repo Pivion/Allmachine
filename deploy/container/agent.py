@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Run development jobs from the Allmachine desktop."""
+
+import argparse
+import json
+import socket
+import sys
+import time
+from pathlib import Path
+
+
+def request(body):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(12)
+        conn.connect("/opt/allmachine/workspace/agent.sock")
+        conn.sendall(json.dumps(body).encode() + b"\n")
+        data = json.loads(conn.makefile("rb").readline(1024 * 1024))
+    if "error" in data:
+        raise SystemExit(data["error"])
+    return data
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="allmachine",
+        description="List work machines, run a command or check a job.",
+    )
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list")
+    commands.add_parser("guide")
+    commands.add_parser("context")
+    status = commands.add_parser("status")
+    status.add_argument("id", type=int)
+    run = commands.add_parser(
+        "run",
+        usage="allmachine run MACHINE [--project PROJECT] [--wait SECONDS] -- PROGRAM [ARG ...]",
+    )
+    run.add_argument("machine")
+    run.add_argument("--project", default="")
+    run.add_argument("--wait", type=int, default=60)
+    parts = sys.argv[1:]
+    sep = parts.index("--") if "--" in parts else len(parts)
+    args = vars(parser.parse_args(parts[:sep]))
+    wait = args.pop("wait", 0)
+    if args["action"] == "run":
+        args["argv"] = parts[sep + 1 :]
+        if not args["argv"]:
+            run.error("Supply a command after --")
+    if args["action"] == "guide":
+        print(Path("/opt/allmachine/container/allmachine/SKILL.md").read_text())
+        return
+    if args["action"] == "context":
+        print(
+            json.dumps(
+                dict(
+                    location="Allmachine shared server desktop",
+                    cwd=str(Path.cwd()),
+                    default=str(Path.home() / "Projects"),
+                    **request(args),
+                ),
+                ensure_ascii=False,
+            )
+        )
+        return
+    reply = request(args)
+    until = time.monotonic() + wait
+    if wait and "id" in reply:
+        print("Allmachine job", reply["id"], file=sys.stderr, flush=True)
+    while reply.get("status") in ("queued", "running") and time.monotonic() < until:
+        time.sleep(1)
+        reply = request(dict(action="status", id=reply["id"]))
+    print(json.dumps(reply, ensure_ascii=False))
+    if reply.get("status") in ("failed", "unavailable", "interrupted"):
+        raise SystemExit(reply.get("exit_code") or 1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        raise SystemExit("Allmachine desktop connection failed. " + str(exc)) from None

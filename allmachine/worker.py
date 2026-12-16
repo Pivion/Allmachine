@@ -2,6 +2,8 @@
 
 import json
 import os
+import platform
+import secrets
 import shutil
 import signal
 import ssl
@@ -19,6 +21,21 @@ from urllib.request import (
 )
 
 from .common import label, projects, web_url
+
+
+def system_details():
+    from .updates import VERSION
+
+    try:
+        system = platform.freedesktop_os_release()["PRETTY_NAME"]
+    except (OSError, KeyError):
+        system = platform.system()
+    return dict(
+        os=system[:120],
+        architecture=platform.machine(),
+        cpus=os.cpu_count() or 1,
+        version=VERSION,
+    )
 
 
 class Resources:
@@ -106,11 +123,29 @@ def command(config, project, task):
     return args
 
 
-def run_job(config, job, output, *, demo=False):
+def run_job(config, job, output, *, demo=False, exit_codes=None):
     """Keep only a bounded tail, independent of dashboard availability."""
     try:
-        args = command(config, job["project"], job["task"])
-        cwd = projects(config, demo=demo)[job["project"]]
+        if "argv" in job:
+            args = job["argv"]
+            if (
+                not config.get("work_session")
+                or job.get("work_session") != config["work_session"]
+                or not isinstance(args, list)
+                or not 1 <= len(args) <= 256
+                or any(not isinstance(s, str) or "\0" in s for s in args)
+                or not args[0]
+                or len(json.dumps(args)) > 24000
+            ):
+                raise ValueError("This worker session did not enable agent commands.")
+            cwd = (
+                projects(config, demo=demo)[job["project"]]
+                if job["project"]
+                else Path.home()
+            )
+        else:
+            args = command(config, job["project"], job["task"])
+            cwd = projects(config, demo=demo)[job["project"]]
         proc = subprocess.Popen(
             args,
             cwd=cwd,
@@ -122,7 +157,18 @@ def run_job(config, job, output, *, demo=False):
                 k: v
                 for k, v in os.environ.items()
                 if k
-                in ("PATH", "HOME", "LANG", "USER", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
+                in (
+                    "PATH",
+                    "HOME",
+                    "LANG",
+                    "USER",
+                    "XDG_CACHE_HOME",
+                    "XDG_RUNTIME_DIR",
+                    "DISPLAY",
+                    "WAYLAND_DISPLAY",
+                    "XAUTHORITY",
+                    "DBUS_SESSION_BUS_ADDRESS",
+                )
             },
         )
         timed_out = threading.Event()
@@ -143,6 +189,8 @@ def run_job(config, job, output, *, demo=False):
             code = proc.wait()
         finally:
             timer.cancel()
+        if exit_codes is not None:
+            exit_codes.append(code)
         if timed_out.is_set():
             output.append(b"\nTime limit reached")
             return False
@@ -153,6 +201,10 @@ def run_job(config, job, output, *, demo=False):
 
 
 def serve(config, *, demo=False, stop=None, notify=None):
+    config = dict(config)
+    config.pop("work_session", None)
+    if config.get("agent_work") is True and not demo:
+        config["work_session"] = secrets.token_hex(24)
     url = web_url(config["url"], origin=True, demo=demo)
     if not label(config["machine"]) or len(config["token"]) < 32:
         raise ValueError("Check worker ID and secret")
@@ -161,9 +213,11 @@ def serve(config, *, demo=False, stop=None, notify=None):
             command(config, p, t)
     stop = stop or threading.Event()
     resources = Resources()
+    details = system_details()
     job = None
     thread = None
     result = []
+    exit_codes = []
     output = deque(maxlen=32)
 
     def publish(text):
@@ -173,12 +227,6 @@ def serve(config, *, demo=False, stop=None, notify=None):
     while not stop.is_set() or job:
         try:
             names = projects(config, demo=demo) if config.get("root") else {}
-            if config.get("approved_only"):
-                names = {
-                    name: path
-                    for name, path in names.items()
-                    if name in config["tasks"]
-                }
             offered = {p: list(config["tasks"].get(p, {})) for p in names}
             mounted = bool(config.get("root"))
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -193,14 +241,21 @@ def serve(config, *, demo=False, stop=None, notify=None):
             mounted=mounted,
             monitoring=not bool(config.get("root")),
         )
+        if config.get("work_session") and not stop.is_set():
+            body["work_session"] = config["work_session"]
         if config.get("metrics", True):
             body["metrics"] = resources.read()
+            body["system"] = details
+            if mounted and label(config.get("name")):
+                body["folder"] = config["name"]
         if job:
             status = (
                 "running" if thread.is_alive() else ("success" if result else "failed")
             )
             tail = b"".join(output.copy())[-8192:].decode(errors="replace")
             body["report"] = dict(id=job["id"], status=status, log=tail)
+            if exit_codes and status != "running":
+                body["report"]["exit_code"] = exit_codes[0]
         try:
             reply = tick(url, config["token"], body, config.get("certificate"))
         except (OSError, ValueError) as exc:
@@ -211,7 +266,9 @@ def serve(config, *, demo=False, stop=None, notify=None):
             stop.wait(0.5 if demo else 5)
             continue
         publish(
-            "Connected · monitoring only"
+            "Work enabled · agent commands allowed"
+            if config.get("work_session")
+            else "Connected · monitoring only"
             if not config.get("root")
             else ("Connected" if mounted else "Storage unavailable")
         )
@@ -238,10 +295,11 @@ def serve(config, *, demo=False, stop=None, notify=None):
                     pass
                 break
             result.clear()
+            exit_codes.clear()
             output.clear()
 
             def execute(job=job):
-                if run_job(config, job, output, demo=demo):
+                if run_job(config, job, output, demo=demo, exit_codes=exit_codes):
                     result.append(True)
 
             thread = threading.Thread(target=execute)
@@ -252,3 +310,20 @@ def serve(config, *, demo=False, stop=None, notify=None):
             thread.join(1)
         else:
             stop.wait(0.5 if demo else 3)
+
+    if config.get("work_session"):
+        try:
+            tick(
+                url,
+                config["token"],
+                dict(
+                    machine=config["machine"],
+                    projects={},
+                    mounted=False,
+                    monitoring=True,
+                    stopped=True,
+                ),
+                config.get("certificate"),
+            )
+        except (OSError, ValueError):
+            pass

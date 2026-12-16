@@ -1,7 +1,11 @@
 name: allmachine
 services:
   allmachine:
-    build: .
+    build:
+      context: .
+      args:
+        DESKTOP_PROFILE: ${DESKTOP_PROFILE:-clean}
+        APT_PACKAGES: ${APT_PACKAGES:-}
     image: allmachine:local
     restart: unless-stopped
     init: true

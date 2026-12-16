@@ -1,5 +1,7 @@
-FROM ghcr.io/selkies-project/selkies/desktop@sha256:71fc0a6836c60675ddb6d326e865de866178b5dd4964efc9229e59ab26278c41
+ARG DESKTOP_PROFILE=clean
+FROM ghcr.io/selkies-project/selkies/desktop@sha256:71fc0a6836c60675ddb6d326e865de866178b5dd4964efc9229e59ab26278c41 AS base
 USER root
+FROM base AS bundled
 RUN set -eu; \
     curl -fsSL --retry 3 https://downloads.claude.ai/claude-desktop/key.asc -o /usr/share/keyrings/claude-desktop-archive-keyring.asc; \
     gpg --batch --show-keys --with-colons /usr/share/keyrings/claude-desktop-archive-keyring.asc | grep -q '^fpr:::::::::31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'; \
@@ -14,6 +16,10 @@ RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y /tmp/chatgpt_amd64.deb; \
     dpkg-query -W chatgpt claude-desktop; \
     apt-get clean; rm -f /tmp/chatgpt_amd64.deb
+FROM base AS clean
+RUN mkdir /tmp/app-sources && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/app-sources/ && \
+    apt-get -o Dir::Etc::sourceparts=/tmp/app-sources -o Acquire::Retries=3 update
+FROM ${DESKTOP_PROFILE} AS runtime
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt; \
     apt-get clean; \
@@ -26,9 +32,24 @@ WORKDIR /opt/allmachine
 RUN sed -i "s/ --public --port=/ --port=/" /etc/selkies-entrypoint.sh && ! grep -q " --public " /etc/selkies-entrypoint.sh
 COPY requirements.txt .
 RUN /opt/allmachine/venv/bin/pip install --no-cache-dir -r requirements.txt
+RUN curl -fsSL --retry 3 https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz -o /tmp/novnc.tgz && \
+    echo '32689f18d6abe96bc6530828a6bd0b9ae33bda07c083a6575ed255b5a8f2e903  /tmp/novnc.tgz' | sha256sum -c - && \
+    mkdir -p /opt/allmachine/novnc && tar -xzf /tmp/novnc.tgz --strip-components=1 -C /opt/allmachine/novnc && \
+    chmod -R a+rX /opt/allmachine/novnc && rm /tmp/novnc.tgz
+ARG DESKTOP_PROFILE
+ARG APT_PACKAGES=""
+ENV DESKTOP_PROFILE=$DESKTOP_PROFILE APT_PACKAGES=$APT_PACKAGES
+RUN set -eu; \
+    if [ -n "$APT_PACKAGES" ]; then \
+    python3 -c 'import os,re; names=os.environ["APT_PACKAGES"].split(); assert names and all(re.fullmatch("[a-z0-9][a-z0-9+.-]*",n) and not n.endswith("-") for n in names)' && \
+    mkdir /tmp/ubuntu-only && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu-only/ && \
+    apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only -o Acquire::Retries=3 update && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only install -y --no-install-recommends $APT_PACKAGES && apt-get clean; \
+    fi
 COPY allmachine ./allmachine
 COPY deploy/container ./container
-RUN chmod -R a+rX allmachine container && install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
+RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \
+    install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8790

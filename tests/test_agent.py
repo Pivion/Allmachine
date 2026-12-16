@@ -1,0 +1,209 @@
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from starlette.exceptions import HTTPException
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from allmachine import client, worker
+from allmachine.server import create_app
+
+URL = "https://work.example.org"
+ORIGIN = {"origin": URL}
+KEY = "a" * 42
+DESKTOP = "wss://work.example.org/api/remote/client"
+HOST = "wss://work.example.org/api/screen"
+
+
+class AgentTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "Parent" / "Project").mkdir(parents=True)
+        self.app = create_app(
+            dict(
+                url=URL,
+                storage={"local": str(self.root / "Parent")},
+                machines={"client": dict(name="Desktop", token=KEY)},
+            ),
+            self.root / "db.sqlite",
+            setup_token="bootstrap",
+        )
+        self.q = self.app.state.queue
+        self.c = self.enterContext(TestClient(self.app, base_url=URL))
+        self.c.post(
+            "/api/setup",
+            headers=ORIGIN,
+            json=dict(name="owner", password="test-only-password", token="bootstrap"),
+        ).raise_for_status()
+        self.c.post(
+            "/api/storage",
+            headers=ORIGIN,
+            json=dict(op="add", storage=dict(name="Projects", kind="local")),
+        ).raise_for_status()
+        self.body = dict(
+            action="run",
+            machine="client",
+            project="Project",
+            argv=[sys.executable, "-c", "print('allmachine-ok')"],
+        )
+
+    def request(self, **kwargs):
+        return self.q.agents.request(self.q, kwargs)
+
+    def offer(self, session=None):
+        return self.q.tick(
+            dict(
+                machine="client",
+                projects={"Project": []},
+                mounted=True,
+                work_session=session,
+            ),
+            "Bearer " + KEY,
+        )
+
+    def test_scoped_context_and_policy(self):
+        self.offer()
+        data = self.request(action="context")
+        self.assertEqual(data["project_locations"], {"Project": "Projects"})
+        self.assertNotIn(KEY, str(data))
+        self.assertEqual(self.request(action="list")["machines"], [])
+        with self.assertRaises(HTTPException):
+            self.request(**self.body)
+        self.offer("a" * 34)
+        self.assertEqual(self.request(action="list")["machines"][0]["id"], "client")
+        self.q.sites.general["task_access"] = "admin"
+        with self.assertRaises(HTTPException):
+            self.request(**self.body)
+        self.q.sites.general["agent_context"] = False
+        with self.assertRaises(HTTPException):
+            self.request(action="context")
+
+    def test_session_and_approval(self):
+        self.offer("a" * 34)
+        given = self.request(**self.body)
+        self.assertEqual(self.offer("b" * 34), {})
+        self.assertEqual(
+            self.request(action="status", id=given["id"])["status"], "unavailable"
+        )
+        self.assertFalse(
+            worker.run_job({}, dict(work_session="a" * 34, argv=["true"]), [])
+        )
+        self.assertEqual(
+            self.c.post("/api/jobs", headers=ORIGIN, json=self.body).status_code, 400
+        )
+        self.request(**self.body)
+        self.q.sites.general["agent_commands"] = False
+        self.assertEqual(self.offer("b" * 34), {})
+
+    def test_worker_result(self):
+        self.offer("e" * 40)
+        job = self.request(**self.body)
+        payload = self.offer("e" * 40)["job"]
+        self.assertNotIn("allmachine-ok", str(self.request(action="context")))
+        logs = []
+        codes = []
+        with patch(
+            "allmachine.worker.projects",
+            return_value={"Project": self.root / "Parent" / "Project"},
+        ):
+            self.assertTrue(
+                worker.run_job(
+                    dict(work_session="e" * 40), payload, logs, exit_codes=codes
+                )
+            )
+        self.assertEqual(codes, [0])
+        self.assertEqual(logs, [b"allmachine-ok\n"])
+        self.q.tick(
+            dict(
+                machine="client",
+                mounted=True,
+                projects={"Project": []},
+                work_session="e" * 40,
+                report=dict(
+                    id=job["id"], status="success", log="allmachine-ok", exit_code=0
+                ),
+            ),
+            "Bearer " + KEY,
+        )
+        res = self.request(action="status", id=job["id"])
+        self.assertEqual(res["exit_code"], 0)
+        self.assertEqual(res["log"], "allmachine-ok")
+        self.assertNotIn("allmachine-ok", str(self.request(action="context")))
+
+    def test_worker_home_without_mount(self):
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        config = dict(url=URL, machine="client", token=KEY, tasks={}, agent_work=True)
+
+        def local_tick(url, token, body, cert):
+            return self.q.tick(body, "Bearer " + token)
+
+        with patch("allmachine.worker.tick", side_effect=local_tick):
+            thread = threading.Thread(
+                target=worker.serve, args=(config,), kwargs={"stop": stop}, daemon=True
+            )
+            thread.start()
+            try:
+                for _ in range(50):
+                    if self.request(action="list")["machines"]:
+                        break
+                    time.sleep(0.05)
+                job = self.request(**{**self.body, "project": ""})
+                for _ in range(100):
+                    res = self.request(action="status", id=job["id"])
+                    if res["status"] == "success":
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(res["log"], "allmachine-ok\n")
+            finally:
+                stop.set()
+                thread.join(3)
+            self.assertEqual(self.request(action="list")["machines"], [])
+
+    def test_desktop_relay(self):
+        with self.c.websocket_connect(HOST, headers=ORIGIN) as host:
+            host.send_json(dict(machine="client", key=KEY))
+            self.assertEqual(host.receive_text(), "ready")
+            state = self.c.get("/api/state").json()
+            self.assertEqual(
+                next(m for m in state["machines"] if m["id"] == "client")["remote"],
+                "ready",
+            )
+            with (
+                self.assertRaises(WebSocketDisconnect),
+                self.c.websocket_connect(
+                    DESKTOP, headers={"origin": "https://other.invalid"}
+                ),
+            ):
+                pass
+            with self.c.websocket_connect(DESKTOP, headers=ORIGIN) as view:
+                self.assertEqual(host.receive_text(), "start")
+                host.send_bytes(b"RFB 003.008\n")
+                self.assertEqual(view.receive_bytes(), b"RFB 003.008\n")
+                view.send_bytes(b"hello")
+                self.assertEqual(host.receive_bytes(), b"hello")
+                with (
+                    self.assertRaises(WebSocketDisconnect),
+                    self.c.websocket_connect(DESKTOP, headers=ORIGIN),
+                ):
+                    pass
+                self.c.post("/api/logout", headers=ORIGIN, json={}).raise_for_status()
+                with self.assertRaises(WebSocketDisconnect):
+                    view.receive_bytes()
+
+    def test_screen_never_listens_on_tcp(self):
+        argv = client.screen_command("w0vncserver", self.root / "display")
+        self.assertNotIn("-SendCutText=0", argv)
+        self.assertEqual(argv[argv.index("-rfbport") + 1], "-1")
+        self.assertEqual(argv[argv.index("-rfbunixmode") + 1], "0600")
+        with self.c.websocket_connect(HOST, headers=ORIGIN) as host:
+            host.send_json(dict(machine="client", key="invalid"))
+            with self.assertRaises(WebSocketDisconnect):
+                host.receive_text()

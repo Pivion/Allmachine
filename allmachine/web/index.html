@@ -75,6 +75,10 @@
       <label>Download Linux client<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
       <small class="wide">Grants read and write access to every configured storage folder through the Linux app. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
+      <label>Open client desktops<select name="remote_access"></select></label>
+      <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
+      <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
+      <small class="wide">Everyone on the shared desktop can run commands as the Linux user on each work-enabled PC. Desktop users must also be allowed to run tasks. Each PC controls work mode and screen sharing independently.</small>
       <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
       <small class="wide">The update feed contains only public launcher code. Existing sessions keep their original expiration. Desktop users share the same windows and signed-in agents.</small>
@@ -94,7 +98,7 @@
   </section>
   <section class="pane" id="machinePane" hidden>
     <h2>Worker machines</h2>
-    <p>Register a Linux computer for builds and tests. The worker owner approves task commands on that computer.</p>
+    <p>Register a Linux computer for builds and tests. Enable work mode or share the screen from the Linux client. Agents can read the built-in guide with the allmachine guide command.</p>
     <div id="workerList"></div>
     <h3 id="workerTitle">Add machine</h3>
     <form id="workerForm" class="fields">
@@ -112,7 +116,9 @@
       <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
       <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
       <label>Bind address without LAN<input name="bind_address" required></label>
-      <small class="wide">Merge these lines into your .env beside compose.yaml, then run docker compose up -d. Changing the LAN IP generates a new certificate.</small>
+      <label>Desktop applications<select name="desktop_profile"><option value="clean">Clean desktop · no agents</option><option value="bundled">Codex, Claude Code and Hermes</option></select></label>
+      <label>Additional Ubuntu packages<input name="apt_packages" placeholder="git cmake ninja-build"></label>
+      <small class="wide">Use space-separated package names. Rebuilding keeps the desktop home and its existing user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
       <button class="primary">Download settings</button>
     </form>
     <h3>Attach a host folder</h3>
@@ -190,7 +196,7 @@
     <div class="remote">
       <span class="monitor" aria-hidden="true"></span>
       <strong>Agent desktop</strong>
-      <small>Codex · Claude Code · Hermes</small>
+      <small>Shared Ubuntu workspace</small>
       <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open desktop ↗</a>
       <a id="directDesktop" target="_blank" rel="noopener noreferrer" hidden>Open over LAN ↗</a>
       <small id="nodesk">Desktop unavailable</small>

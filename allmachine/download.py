@@ -126,10 +126,15 @@ your choices and reconnects after sign-in. Files stay on the server.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
-Register a worker using an admin login or import a private worker config
-from the dashboard. Select monitoring only or choose a connected folder and
-approve individual tasks here. Commands from imported files are ignored.
-The tray keeps the app active until Quit. Stop the worker before updating.
+Register the computer under Worker or import a private registration.
+Use Share desktop to make your open Linux session available from the
+dashboard. Linux may ask to install TigerVNC or approve screen access.
+
+Enable work allows anyone on the server desktop to run any command as
+your user, including outside project folders. Only enable it on a trusted
+server. Choose a project folder if needed and start the worker.
+Leave work mode off to restrict dashboard execution to named tasks.
+Stop the worker and desktop sharing before updating.
 
 The launcher checks the original HTTPS server for newer versions. Use
 Preferences to update or disable checks. Your settings are preserved.

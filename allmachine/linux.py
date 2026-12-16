@@ -154,6 +154,7 @@ class Window(W.QWidget if W else object):
         self.pending = SimpleQueue()
         self.sampler = Resources()
         self.worker = None
+        self.screen = None
         self.stop_event = threading.Event()
         self.info = None
         self.installing = False
@@ -420,6 +421,8 @@ class Window(W.QWidget if W else object):
             )
         ):
             return
+        if self.screen:
+            self.screen.stop()
         self.close_shares()
         self.generation += 1
         portal = self.portal
@@ -976,10 +979,25 @@ class Window(W.QWidget if W else object):
         p.addLayout(self.registration)
         self.worker_note = text("", "subtle")
         p.addWidget(self.worker_note)
+        self.screen_btn = button("Share desktop", self.toggle_screen)
+        self.screen_state = text("Desktop sharing is off", "subtle")
+        p.addLayout(row(self.screen_btn, (self.screen_state, 1)))
         self.worker_source = W.QComboBox()
         self.worker_source.currentIndexChanged.connect(self.render_tasks)
         p.addWidget(text("Approved shared folder"))
         p.addWidget(self.worker_source)
+        self.agent_work = checkbox(
+            "Enable work · allow server agents to run any command on this PC",
+            self.cfg.get("agent_work", False),
+        )
+        p.addWidget(self.agent_work)
+        p.addWidget(
+            text(
+                "Commands run as your Linux user, including outside the project. Anyone on the shared server desktop can submit them. Stop the worker to turn off access.",
+                "subtle",
+            )
+        )
+        self.agent_work.toggled.connect(self.change_work)
         self.tasks = W.QListWidget()
         self.tasks.setMinimumHeight(78)
         p.addWidget(self.tasks, 1)
@@ -993,7 +1011,8 @@ class Window(W.QWidget if W else object):
             row(self.new_task, self.del_task, None, text("Timeout"), self.timeout)
         )
         self.metrics = checkbox(
-            "Report CPU, memory and disk usage", self.cfg["worker_metrics"]
+            "Report system details, CPU, memory and disk usage",
+            self.cfg["worker_metrics"],
         )
         self.auto_worker = checkbox(
             "Start worker after signing in", self.cfg.get("auto_worker", False)
@@ -1006,7 +1025,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.worker_state)
         p.addWidget(
             text(
-                "Only approve trusted build tools and projects. Operators can run approved tasks and read their output. Stop the worker before editing.",
+                "Named tasks remain available from the dashboard. Agent commands require work mode. Stop the worker to edit permissions.",
                 "subtle",
             )
         )
@@ -1014,6 +1033,71 @@ class Window(W.QWidget if W else object):
         self.metrics.toggled.connect(self.save_worker_choices)
         self.timeout.valueChanged.connect(self.save_worker_choices)
         self.worker_source.currentIndexChanged.connect(self.save_worker_choices)
+
+    def sharing(self):
+        return self.screen is not None
+
+    def toggle_screen(self):
+        if self.screen:
+            self.screen.stop()
+            self.screen_state.setText("Stopping desktop sharing…")
+            return
+        if (
+            not self.portal
+            or not self.machine
+            or self.machine["server"] != self.portal.url
+        ):
+            self.report("Sign in and register this computer under Worker first.", True)
+            return
+        if not choose(
+            "Share this desktop?",
+            "Authorized dashboard users will be able to see and control your current Linux session until you stop sharing or quit. Allmachine will offer to install missing TigerVNC components. Approve the Linux screen-sharing prompt if shown.",
+        ):
+            return
+        screen = client.ScreenShare()
+        self.screen = screen
+        machine = dict(self.machine)
+        cert = self.portal.certificate
+        self.screen_state.setText("Preparing desktop sharing…")
+        self.worker_controls()
+
+        def notify(message):
+            def update(text):
+                if self.screen is screen:
+                    self.screen_state.setText(text)
+                    self.tray.setToolTip("Allmachine · " + text)
+
+            self.pending.put((update, message))
+
+        def share():
+            if not client.screen_server() or not client.websocket_client():
+                notify("Installing missing desktop-sharing components…")
+                client.setup_screen()
+            if not screen.stop_event.is_set():
+                screen.serve(machine, cert, notify)
+
+        def done(error):
+            if self.screen is screen:
+                self.screen = None
+                self.screen_state.setText(
+                    str(error) if error else "Desktop sharing is off"
+                )
+                self.tray.setToolTip("Allmachine")
+                self.worker_controls()
+                if error:
+                    self.failed(error)
+
+        self.background(share, done, done)
+
+    def change_work(self, enabled):
+        if enabled and not choose(
+            "Enable work on this PC?",
+            "All users and agents on the shared server desktop will be able to run any command as your Linux account while this worker is running. They can read, change or delete files outside the project. Only enable this for a server and users you trust.",
+        ):
+            self.agent_work.setChecked(False)
+            return
+        self.cfg["agent_work"] = enabled
+        self.save()
 
     def running(self):
         return bool(self.worker and self.worker.is_alive())
@@ -1029,7 +1113,17 @@ class Window(W.QWidget if W else object):
         self.import_btn.setEnabled(
             not active and not registered and not self.registering
         )
-        self.clear_key.setEnabled(registered and not active)
+        self.screen_btn.setText("Stop sharing" if self.sharing() else "Share desktop")
+        self.screen_btn.setEnabled(
+            self.sharing()
+            or bool(
+                valid
+                and self.portal
+                and self.profile.get("can_share")
+                and not self.installing
+            )
+        )
+        self.clear_key.setEnabled(registered and not active and not self.sharing())
         self.machine_id.setEnabled(not registered)
         self.machine_name.setEnabled(not registered)
         if registered:
@@ -1049,6 +1143,7 @@ class Window(W.QWidget if W else object):
         self.worker_source.setEnabled(not active)
         for obj in [self.new_task, self.del_task]:
             obj.setEnabled(not active and bool(self.worker_source.currentData()))
+        self.agent_work.setEnabled(not active)
         self.timeout.setEnabled(not active)
         self.metrics.setEnabled(not active)
         self.update_btn.setEnabled(
@@ -1124,6 +1219,7 @@ class Window(W.QWidget if W else object):
         ):
             self.key_path.unlink(missing_ok=True)
             self.machine = {}
+            self.agent_work.setChecked(False)
             self.cfg["tasks"] = {}
             self.auto_worker.setChecked(False)
             self.save()
@@ -1135,7 +1231,9 @@ class Window(W.QWidget if W else object):
             return
         self.worker_source.blockSignals(True)
         self.worker_source.clear()
-        self.worker_source.addItem("Monitoring only · no task execution", None)
+        self.worker_source.addItem(
+            "No project folder · use home for agent commands", None
+        )
         for item in self.cfg["places"] + list(self.connections.values()):
             if item["kind"] in ("share", "nas"):
                 self.worker_source.addItem(item["name"] + " · " + item["root"], item)
@@ -1295,7 +1393,7 @@ class Window(W.QWidget if W else object):
             timeout=self.timeout.value(),
             metrics=self.metrics.isChecked(),
             certificate=certificate,
-            approved_only=True,
+            agent_work=self.agent_work.isChecked(),
         )
         self.stop_event = threading.Event()
         stop = self.stop_event
@@ -1434,6 +1532,9 @@ class Window(W.QWidget if W else object):
         if not self.info:
             self.check_update()
             return
+        if self.sharing():
+            self.report("Stop desktop sharing before updating.", True)
+            return
         if self.running() or not choose(
             "Install update",
             "Install launcher "
@@ -1471,6 +1572,7 @@ class Window(W.QWidget if W else object):
             ("Show Allmachine", self.restore),
             ("Dashboard", self.open_dashboard),
             ("Agent desktop", self.open_desktop),
+            ("Stop desktop sharing", lambda: self.screen and self.screen.stop()),
             ("Quit", self.quit),
         ]:
             self.menu.addAction(name).triggered.connect(fn)
@@ -1532,6 +1634,8 @@ class Window(W.QWidget if W else object):
             "Close any open project files first. Disconnect shared folders and quit?",
         ):
             return
+        if self.screen:
+            self.screen.stop()
         self.close_shares()
         self.closing = True
         self.tray.hide()

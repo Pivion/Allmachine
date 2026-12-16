@@ -69,6 +69,9 @@ DEFAULTS = dict(
     task_access="operator",
     client_access="viewer",
     share_access="admin",
+    remote_access="admin",
+    agent_commands=True,
+    agent_context=True,
     client_address="current",
     history_limit=25,
     offline_seconds=20,
@@ -88,12 +91,23 @@ def validate_general(data):
             raise HTTPException(
                 400, f"Choose {key.replace('_', ' ')} from {low} to {high}."
             )
-    for key in ("desktop_access", "task_access", "client_access", "share_access"):
+    for key in (
+        "desktop_access",
+        "task_access",
+        "client_access",
+        "share_access",
+        "remote_access",
+    ):
         roles = ("operator", "admin", "off")
         if data[key] not in roles and not (
             key == "client_access" and data[key] == "viewer"
         ):
             raise HTTPException(400, "Choose a valid access level.")
+    if (
+        type(data["agent_commands"]) is not bool
+        or type(data["agent_context"]) is not bool
+    ):
+        raise HTTPException(400, "Choose whether to enable agent commands.")
     if type(data["updates"]) is not bool:
         raise HTTPException(400, "Choose whether to offer launcher updates.")
     if data["client_address"] not in ("current", "primary"):

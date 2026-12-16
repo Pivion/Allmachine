@@ -102,5 +102,7 @@ def manage(queue, body):
         if op != "update":
             queue.live.pop(machine, None)
             queue.metrics.pop(machine, None)
+            queue.systems.pop(machine, None)
             queue.monitoring.discard(machine)
+            queue.agents.sessions.pop(machine, None)
     return result

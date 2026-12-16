@@ -2,6 +2,19 @@
 
 Allmachine runs as one service in [compose.yaml](../compose.yaml). The dashboard serves both the app and the authenticated desktop. Its HTTP listener uses port 8790 and the optional direct LAN HTTPS listener uses port 8791. Selkies listens on loopback inside the container. The dashboard authenticates desktop HTTP and WebSocket requests under `/desktop/`.
 
+## Desktop applications and Ubuntu packages
+
+The default `DESKTOP_PROFILE=clean` builds an Ubuntu workspace without installing agents or creating vendor-specific agent configurations. To keep the earlier ChatGPT, Claude Desktop and Hermes setup, use `DESKTOP_PROFILE=bundled`. The latter downloads the first two vendor packages during build and prepares Hermes in the persistent desktop home. Switching profiles leaves user-installed software, desktop shortcuts and preferences in that home untouched.
+
+APT can inspect Ubuntu packages inside the desktop. System installs require root. Add space-separated Ubuntu package names through **Settings → Docker** or in `.env` and rebuild on the Docker host. For example, these settings build a clean C++ development desktop.
+
+```dotenv
+DESKTOP_PROFILE=clean
+APT_PACKAGES=build-essential cmake ninja-build
+```
+
+Apply with `docker compose up -d --build` after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
+
 ## Set up the web address
 
 The default URL is `http://127.0.0.1:8790`. Use a dedicated hostname with HTTPS for other machines. Set the following values in a private `.env` file beside `compose.yaml`. Substitute your own hostname and storage group.
@@ -115,11 +128,33 @@ Allow WebSocket upgrades and long connections through your HTTPS reverse proxy. 
 ### Run a worker
 
 1. On the powerful machine, sign in with an administrator account. Use **Worker → Register** to create a unique ID and display name. Alternatively, an admin can register the machine under **Settings → Machines** and supply a private worker file. **Import file** reads its identity and key only. Keep the primary server URL consistent across both devices.
-2. Start with **Monitoring only**, or choose a connected folder. **Add task** allows a project, task name, absolute executable and arguments. Only approve trusted tools and code. Use an unprivileged user. Arguments are passed directly without shell expansion.
-3. Choose whether to report CPU, memory and disk usage or start the worker after signing in. Click **Start worker**. Only approved projects and tasks are advertised. Start tasks from the dashboard on the laptop. Stop the worker to edit tasks. Stopping lets the current job finish.
+2. Choose a connected folder for project jobs. The worker advertises project names even when they have no named tasks. Use **Add task** to authorize a specific executable with fixed arguments for dashboard users. Leave **Enable work** off for this limited mode.
+3. For agent commands, check **Enable work**, review the warning and click **Start worker**. All people and programs on the server desktop can run arbitrary commands as this Linux user while the worker is enabled. A project sets the working directory. It does not confine processes. This includes access to files outside the project. Use a separate unprivileged Linux account if appropriate. **Stop worker** stops accepting commands and waits for active work to finish. Review the saved option before enabling automatic startup.
 4. Supported desktops show a system tray icon. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
 
 The worker key lives in a user-private `~/.config/allmachine/machine.json`. Forgetting the registration removes that computer's local copy. Revoke or rotate it under **Settings → Machines**. Commands and mount choices live in `preferences.json`. Keep secrets out of task arguments and output. Existing workers can still use [worker.example.toml](worker.example.toml) with `python3 run-worker.py /path/to/worker.toml`, or adapt the [user service](allmachine-worker.service) for a checkout. Run one worker per ID.
+
+### Any agent on the server desktop
+
+Read **Guide for any agent** in the launcher or run `allmachine guide`. The same [SKILL.md](container/allmachine/SKILL.md) is in the desktop user's `~/.agents/skills/allmachine` directory. The bundled profile also installs the guide in the Claude Code and Hermes skill directories. Existing user-authored skills are preserved. Other tools can load the Markdown directly. For a tool without automatic discovery, tell it to run `allmachine guide` and `allmachine context` first.
+
+```sh
+allmachine context
+allmachine list
+allmachine run desktop --project "My Game" -- cmake --build build
+allmachine run desktop --project "My Game" --wait 0 -- ctest --test-dir build
+allmachine status 42
+```
+
+Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, tasks, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, every role allowed to open the server desktop must also have task access.
+
+A command with no project runs in the client's home. Executables and arguments are sent directly without implicit shell expansion. The runner is noninteractive. Unclaimed commands expire after 30 seconds or a worker session change. The tool normally waits 60 seconds, then returns the job ID if still active. Use `status` for the outcome, exit code and output tail. Only the executable name is recorded in job history. Output is visible to operators and admins. Avoid secrets in commands and output.
+
+### Open a client desktop
+
+In **Worker** on the registered Linux computer, select **Share desktop**. The client can install missing TigerVNC components on supported distributions. X11 requires x0vncserver and Wayland requires w0vncserver with a compatible compositor or RemoteDesktop portal. Some releases lack Wayland packages. Grant any desktop permission prompt locally. The existing session must remain open. Sharing can run independently from the worker and stops on sign-out or quit.
+
+In the HTTPS dashboard, select the machine and choose **Open remote desktop**. Only one viewer connects at a time. Use **View only**, **Full screen** or **Disconnect** in the viewer. **Stop sharing** in the client or tray removes access. **Settings → General → Open client desktops** grants access to admins by default. All connections go through the Allmachine HTTPS endpoint. The Linux client runs [TigerVNC](https://github.com/TigerVNC/tigervnc) over a private Unix socket with TCP disabled and opens an outbound secure WebSocket. The browser uses [noVNC](https://github.com/novnc/noVNC) from the image. No VNC port or additional proxy configuration is needed when the existing proxy handles WebSockets. The server and TLS-terminating proxies are trusted with screen and input data.
 
 ### Launcher updates
 

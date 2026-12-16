@@ -67,6 +67,8 @@ try:
             env={
                 "HOME": str(state),
                 "PUBLIC_URL": url,
+                "DESKTOP_PROFILE": os.environ.get("DESKTOP_PROFILE", "clean"),
+                "APT_PACKAGES": os.environ.get("APT_PACKAGES", ""),
                 "LAN_IP": os.environ.get("LAN_IP", ""),
                 "LAN_HTTPS_PORT": os.environ.get("LAN_HTTPS_PORT", "8791"),
                 "BIND_ADDRESS": os.environ.get("BIND_ADDRESS", "127.0.0.1"),

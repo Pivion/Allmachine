@@ -2,7 +2,7 @@
 
 Open a shared development desktop from a browser. Keep your project folders on a NAS or on the Docker host. Switch between your laptop and desktop without syncing files.
 
-One Linux container runs the dashboard and [Selkies](https://docs.selkies.io/latest/start/). Open **Agent desktop** to launch [Codex in ChatGPT](https://learn.chatgpt.com/docs/linux/linux-app), [Claude Code in Claude Desktop](https://support.claude.com/en/articles/10065433-install-claude-desktop), [Hermes Desktop](https://hermesagent.com/docs/user-guide/desktop) or the Projects folder. Each provider has its own sign-in or model settings.
+One container runs the dashboard and [Selkies](https://docs.selkies.io/latest/start/). Fresh installs start with a clean Ubuntu desktop. Choose your own applications. The built-in Allmachine tool and [agent guide](deploy/container/allmachine/SKILL.md) work with any agent that can run local commands. The optional bundled profile includes Codex in ChatGPT, Claude Code in Claude Desktop and Hermes Desktop.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 
 1. Enter the one-time token, username and password to create the administrator. The token rotates if you restart before setup. Storage can wait.
 2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
-3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. Hermes installs in the background on first startup.
+3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. **Guide for any agent** shows the instructions for using the workspace.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
 5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Existing installations can use the built-in updater.
 
@@ -28,12 +28,21 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 | Connection | Choose a server, sign in and choose browser access, project access or worker setup. |
 | Projects | Select a location and click **Connect folder**. Open the mounted projects in your file manager or editor. |
 | Machines | Check CPU, RAM and system disk usage on this PC and reporting workers. |
-| Worker | Register this machine, start monitoring, or allow specific tasks for a connected project folder. |
+| Worker | Register a machine, choose a project folder, enable remote work or share the current desktop. |
 | Preferences | Choose the editor, LAN or public route, tray behavior and updates. Check or install connection tools. |
 
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
 Allmachine serves both NAS and server-local folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
+
+## Using another machine
+
+In the Linux app, open **Worker** and register the computer. These features are independent and off by default.
+
+- **Enable work** and click **Start worker** to allow arbitrary commands from the shared desktop as your Linux user. This includes files outside project folders. Trust everyone and every app with access to that desktop before enabling it. For limited use, leave work mode off and approve individual named dashboard tasks.
+- **Share desktop** lets an authorized dashboard user select this computer and click **Open remote desktop**. Approve any Linux screen-sharing prompt. Stop sharing to disconnect.
+
+Agents can run `allmachine guide` for instructions, `allmachine context` for a live JSON snapshot or `allmachine list` for available work machines. See [running commands and sharing screens](deploy/README.md#run-a-worker).
 
 ## Access and persistence
 
@@ -62,4 +71,4 @@ python3 -m venv .venv
 ./demo --port 8791
 ```
 
-The container builds with vendor packages and installs Hermes into its persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).
+Only the optional bundled profile downloads vendor apps and installs Hermes into the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).

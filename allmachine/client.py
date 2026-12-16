@@ -13,8 +13,8 @@ def launch(config):
     from pathlib import Path
     from tkinter import ttk
 
-    portal = web_url(config["url"], origin=True, demo=True)
-    desktop = web_url(config["desktop"], demo=True) + "/"
+    portal = web_url(config["url"], origin=True, demo=True, lan=True)
+    desktop = web_url(config["desktop"], demo=True, lan=True) + "/"
     editor = config.get("editor", [])
     if editor and (not isinstance(editor, list) or not Path(editor[0]).is_absolute()):
         raise ValueError("Set editor to an argument array with an absolute executable")

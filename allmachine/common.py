@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import tomllib
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,7 +12,20 @@ def load(path):
         return tomllib.load(f)
 
 
-def web_url(value, *, demo=False, origin=False):
+LAN_NETWORKS = tuple(
+    IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def private_ipv4(value):
+    try:
+        address = IPv4Address(value)
+    except ValueError:
+        return False
+    return any(address in block for block in LAN_NETWORKS)
+
+
+def web_url(value, *, demo=False, origin=False, lan=False):
     parsed = urlsplit(value)
     if (
         not parsed.hostname
@@ -24,9 +38,13 @@ def web_url(value, *, demo=False, origin=False):
             "Expected an HTTPS URL without credentials or query parameters"
         )
     if parsed.scheme != "https" and not (
-        demo and parsed.scheme == "http" and parsed.hostname == "127.0.0.1"
+        parsed.scheme == "http"
+        and (
+            (demo and parsed.hostname == "127.0.0.1")
+            or (lan and private_ipv4(parsed.hostname) and parsed.port == 8790)
+        )
     ):
-        raise ValueError("HTTPS required outside the loopback demo")
+        raise ValueError("Expected HTTPS or an explicitly enabled local address")
     if origin and parsed.path not in ("", "/"):
         raise ValueError("Use a dedicated hostname, without a URL path")
     return value.rstrip("/")

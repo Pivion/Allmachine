@@ -71,7 +71,7 @@ function renderStorage(container,roots,selected) {
         feedback.textContent="Enter a server name and absolute export path without spaces.";
         return;
       }
-      const volume="nas_"+crypto.randomUUID().replaceAll("-","").slice(0,12);
+      const volume="nas_"+Array.from(crypto.getRandomValues(new Uint8Array(6)), b=>b.toString(16).padStart(2,"0")).join("");
       const override={services:{allmachine:{volumes:[volume+":/storage/nas"]}},volumes:{[volume]:{driver:"local",driver_opts:{type:"nfs",o:"addr="+server+",nfsvers=4,rw,hard",device:":"+path}}}};
       const link=el("a");
       link.download="compose.override.yaml";

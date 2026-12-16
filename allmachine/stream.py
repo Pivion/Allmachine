@@ -3,7 +3,6 @@
 import asyncio
 import base64
 from contextlib import suppress
-from urllib.parse import urlsplit
 
 import aiohttp
 from starlette.concurrency import run_in_threadpool
@@ -11,21 +10,20 @@ from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 
 class Desktop:
-    def __init__(self, accounts, cookie, origin, password):
+    def __init__(self, accounts, sites, password):
         self.accounts = accounts
-        self.cookie = cookie
-        self.origin = origin
-        self.host = urlsplit(origin).netloc
+        self.sites = sites
+        # The internal Selkies listener always expects the primary origin.
         auth = base64.b64encode(("ubuntu:" + password).encode()).decode()
         self.headers = {
-            "Host": self.host,
+            "Host": sites.public_host,
             "Authorization": "Basic " + auth,
-            "Origin": origin,
+            "Origin": sites.public.origin,
         }
         self.base = "http://127.0.0.1:8080"
 
     def allowed(self, conn):
-        user = self.accounts.user(conn.cookies.get(self.cookie, ""))
+        user = self.accounts.user(conn.cookies.get(conn.state.site.cookie, ""))
         return user and user["role"] in ("admin", "operator")
 
     async def http(self, request):
@@ -37,7 +35,7 @@ class Desktop:
             )
         if (
             request.method not in ("GET", "HEAD")
-            and request.headers.get("origin") != self.origin
+            and request.headers.get("origin") != request.state.site.origin
         ):
             return Response(status_code=403)
         if request.url.path == "/desktop":
@@ -81,9 +79,10 @@ class Desktop:
             return PlainTextResponse("Desktop is starting. Refresh shortly.", 503)
 
     async def websocket(self, ws):
+        ws.state.site = self.sites.resolve(ws)
         if (
-            ws.headers.get("host") != self.host
-            or ws.headers.get("origin") != self.origin
+            ws.state.site is None
+            or ws.headers.get("origin") != ws.state.site.origin
             or not await run_in_threadpool(self.allowed, ws)
         ):
             await ws.close(code=1008)

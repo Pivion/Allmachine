@@ -1,5 +1,6 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
+$("#lanNotice").hidden=location.protocol!=="http:" || location.hostname==="127.0.0.1";
 const el = (tag,text,cls) => {
   const node=document.createElement(tag);
   if(text!==undefined) node.textContent=text;

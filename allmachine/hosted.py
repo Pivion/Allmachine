@@ -16,6 +16,7 @@ def main():
     config = dict(
         url=os.environ["PUBLIC_URL"],
         local=True,
+        lan_ip=os.environ.get("LAN_IP"),
         machines=machines,
         desktop_key=os.environ.pop("DESKTOP_KEY"),
         link="/opt/allmachine/workspace/projects",

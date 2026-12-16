@@ -67,6 +67,7 @@ try:
             env={
                 "HOME": str(state),
                 "PUBLIC_URL": url,
+                "LAN_IP": os.environ.get("LAN_IP", ""),
                 "DESKTOP_KEY": internal,
                 "PATH": "/usr/bin:/bin",
                 "PYTHONUNBUFFERED": "1",

@@ -11,9 +11,10 @@ services:
       - seccomp=./deploy/chromium-seccomp.json
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
+      LAN_IP: ${LAN_IP:-}
       PROJECT_GID: ${PROJECT_GID:-1000}
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:8790:8790"
+      - "${LAN_IP:-${BIND_ADDRESS:-127.0.0.1}}:8790:8790"
     volumes:
       - agent-home:/home/ubuntu
       - dashboard-data:/var/lib/allmachine

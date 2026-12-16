@@ -28,6 +28,12 @@ Configure the proxy yourself. Preserve the original Host and Origin, route the w
 
 Run `docker compose config --quiet` and `docker compose up -d --build`. Use the latest setup token from `docker compose logs allmachine | grep 'Allmachine setup token' | tail -1`. Limit log access to administrators. Once the first admin is created, the token expires. Keep a second trusted admin for recovery.
 
+### Optional direct LAN access
+
+Set `LAN_IP` in `.env` to a private IPv4 address assigned to the Docker host. For example, `LAN_IP=192.168.1.20` publishes [the dashboard](http://192.168.1.20:8790) at that exact address after `docker compose up -d --build`. This replaces the port binding specified by `BIND_ADDRESS`. The app accepts this additional hostname from private IPv4 clients. The original `PUBLIC_URL` remains available to the proxy on its Docker network. Downloaded launchers use the address you visited.
+
+Direct HTTP sends passwords, setup tokens and session data without encryption. Use it only on a trusted network. Prefer the HTTPS address for sign-ins and the desktop. Some browser features require a secure context. Keep port 8790 off the internet. Remove `LAN_IP` and recreate the container to turn direct access off.
+
 ## Choose where projects live
 
 Attach only the folders the shared desktop may access. **Storage selection changes the Projects shortcut and project list.** Desktop users can still open any other attached volume. Back up files and close open projects before changing storage. Active queued or running tasks block a change. Each top-level folder becomes a project. Hidden folders, symlinks and names starting with a hyphen are skipped.

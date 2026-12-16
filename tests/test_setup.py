@@ -64,6 +64,58 @@ class SetupTest(unittest.TestCase):
     def setup(self, storage=LOCAL):
         return self.send("setup", {**OWNER, "storage": storage, "token": KEY})
 
+    def test_direct_lan_and_public_login(self):
+        ip = "192.168.10.5"
+        local = f"http://{ip}:8790"
+        app = create_app({**self.cfg, "lan_ip": ip}, self.db, setup_token=KEY)
+        with TestClient(app, base_url=local, client=("192.168.10.6", 50000)) as direct:
+            self.assertEqual(direct.get("/").status_code, 200)
+            self.assertTrue(direct.get("/api/bootstrap").json()["setup"])
+            body = {**OWNER, "storage": LOCAL, "token": KEY}
+            self.send("setup", body, 403, direct)
+            result = direct.post("/api/setup", json=body, headers={"origin": local})
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("allmachine-session", result.cookies)
+            self.assertEqual(direct.get("/api/state").json()["desktop"], "/desktop/")
+            with ZipFile(io.BytesIO(direct.get("/api/client").content)) as download:
+                self.assertEqual(
+                    json.loads(download.read("Allmachine/site.json"))["url"], local
+                )
+            self.assertEqual(
+                direct.post(
+                    "/api/logout", json={}, headers={"origin": local}
+                ).status_code,
+                200,
+            )
+            self.assertEqual(direct.get("/api/state").status_code, 401)
+        with TestClient(app, base_url=URL) as public:
+            response = self.send("login", OWNER, client=public)
+            self.assertIn("__Host-allmachine", response.cookies)
+            self.assertIn("secure", response.headers["set-cookie"].lower())
+            self.assertEqual(public.get("/api/state").status_code, 200)
+
+    def test_lan_restricted_to_explicit_private_address_and_peer(self):
+        lan = "192.168.10.5"
+        host = lan + ":8790"
+        self.assertEqual(self.client.get("/", headers={"host": host}).status_code, 400)
+        for ip in ("0.0.0.0", "203.0.113.1", "example.com", "127.0.0.1"):
+            with self.assertRaises(ValueError):
+                create_app({**self.cfg, "lan_ip": ip}, self.db, setup_token=KEY)
+        app = create_app({**self.cfg, "lan_ip": lan}, self.db, setup_token=KEY)
+        for peer, addr in (
+            ("203.0.113.1", host),
+            ("192.168.10.6", "192.168.10.7:8790"),
+        ):
+            with TestClient(
+                app, base_url="http://" + addr, client=(peer, 50000)
+            ) as client:
+                self.assertEqual(
+                    client.get(
+                        "/", headers={"X-Forwarded-For": "192.168.10.6"}
+                    ).status_code,
+                    400,
+                )
+
     def test_setup_once_and_persist(self):
         self.assertTrue(self.client.get("/api/bootstrap").json()["setup"])
         self.send("storage-check", {"token": "wrong", "storage": NAS}, 401)

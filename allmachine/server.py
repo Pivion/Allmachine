@@ -4,7 +4,6 @@ import hmac
 import json
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -16,6 +15,7 @@ from starlette.routing import Route, WebSocketRoute
 from .accounts import SESSION_SECONDS, Accounts, transaction
 from .common import label, web_url
 from .download import client_zip
+from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
 
@@ -182,8 +182,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     origin = web_url(
         config["url"], demo=demo or config.get("local", False), origin=True
     )
-    secure = origin.startswith("https://")
-    cookie = "__Host-allmachine" if secure else "allmachine-session"
+    sites = Sites(origin, config.get("lan_ip"))
     machines = dict(config.get("machines", {}))
     tokens = []
     for mid, info in machines.items():
@@ -202,7 +201,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     storage = Storage(db_path, config)
     queue = Queue(db_path, machines, storage)
     stream = (
-        Desktop(accounts, cookie, origin, config["desktop_key"])
+        Desktop(accounts, sites, config["desktop_key"])
         if config.get("desktop_key")
         else None
     )
@@ -211,7 +210,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
 
     async def api(request):
         action = request.path_params["action"]
-        sid = request.cookies.get(cookie, "")
+        site = request.state.site
+        sid = request.cookies.get(site.cookie, "")
         if action == "bootstrap" and request.method == "GET":
             return JSONResponse(
                 dict(
@@ -255,7 +255,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             if action == "client":
                 return Response(
-                    client_zip(origin, desktop if not demo else origin),
+                    client_zip(site.origin, desktop if not demo else site.origin),
                     media_type="application/zip",
                     headers={
                         "Content-Disposition": 'attachment; filename="Allmachine-Linux.zip"'
@@ -265,7 +265,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
 
         if request.method != "POST":
             raise HTTPException(405)
-        if action != "worker" and request.headers.get("origin") != origin:
+        if action != "worker" and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
@@ -311,11 +311,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             )
             response = JSONResponse({})
             response.set_cookie(
-                cookie,
+                site.cookie,
                 token,
                 max_age=SESSION_SECONDS,
                 httponly=True,
-                secure=secure,
+                secure=site.secure,
                 samesite="strict",
             )
             return response
@@ -325,7 +325,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             await run_in_threadpool(accounts.logout, sid)
             response = JSONResponse({})
             response.delete_cookie(
-                cookie, secure=secure, httponly=True, samesite="strict"
+                site.cookie, secure=site.secure, httponly=True, samesite="strict"
             )
             return response
         if action == "jobs":
@@ -363,7 +363,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
 
     async def headers(request, call_next):
-        if request.headers.get("host") != urlsplit(origin).netloc:
+        request.state.site = sites.resolve(request)
+        if request.state.site is None:
             return JSONResponse(
                 {"error": "Unexpected hostname. Check the public URL."}, status_code=400
             )

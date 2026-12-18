@@ -270,8 +270,10 @@ label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
 .terminal button{background:#193c37;color:#def3eb;border-color:#47776a}
 .terminal #terminalMachine{overflow-wrap:anywhere;min-width:0}
 #terminalStatus{font-size:13px;color:#99cfbd}
-#console{min-height:0;flex:1;padding:12px}
-#console .xterm{height:100%}
+/* The fit addon sizes rows from this element's full height and subtracts only the
+   .xterm padding, so the padding must sit on .xterm or the last rows are clipped. */
+#console{min-height:0;min-width:0;flex:1;margin:0;overflow:hidden}
+#console .xterm{height:100%;padding:12px}
 
 #integrationsDialog{width:min(650px,95vw);max-width:95vw;max-height:92dvh}
 #integrationsDialog h2{margin:0;overflow-wrap:anywhere}

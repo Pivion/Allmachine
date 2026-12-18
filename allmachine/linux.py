@@ -122,6 +122,11 @@ def checkbox(title, value=False):
     return w
 
 
+# How long a confirmation may wait after services were paused for it. Nobody may
+# be at the PC, for example when the action was started through remote desktop.
+PROMPT_SECONDS = 120
+
+
 def choose(title, question):
     return (
         W.QMessageBox.question(
@@ -871,20 +876,46 @@ class Window(W.QWidget if W else object):
                 return
             self.cancel_pause.hide()
             self.refresh_controls()
+            question, expired, expire = prompt, [], C.QTimer(self)
+            expire.setSingleShot(True)
+            if prompt and (stop_worker or stop_screen or stop_terminal):
+                # An unanswered prompt would keep this PC offline and the
+                # launcher busy until someone reaches the screen.
+                minutes = max(1, round(PROMPT_SECONDS / 60))
+                wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
+                question = (
+                    prompt[0],
+                    f"{prompt[1]} Without an answer in {wait}, this is canceled and paused services resume.",
+                )
+
+                def give_up():
+                    box = W.QApplication.activeModalWidget()
+                    if isinstance(box, W.QMessageBox):
+                        expired.append(True)
+                        box.reject()
+
+                expire.timeout.connect(give_up)
+                expire.start(int(PROMPT_SECONDS * 1000))
             try:
                 accepted = (
                     current()
                     and not self.pause_canceled
-                    and (not prompt or choose(*prompt))
+                    and (not prompt or choose(*question))
                 )
             finally:
+                expire.stop()
+                expire.deleteLater()
                 self.pausing = False
                 self.stack.setEnabled(True)
                 self.refresh_controls()
             if not current():
                 return
             if not accepted:
-                self.report("Canceled.")
+                self.report(
+                    "No answer on this PC, so nothing was changed. Paused services are resuming."
+                    if expired
+                    else "Canceled."
+                )
                 resume()
                 return
             if stop_worker or stop_screen or stop_terminal:

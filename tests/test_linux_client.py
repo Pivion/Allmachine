@@ -17,6 +17,8 @@ from starlette.testclient import TestClient
 from allmachine import client, linux, worker
 from allmachine.server import create_app
 
+REAL_CHOOSE = linux.choose
+
 USER = {"name": "demo-admin", "password": "testing-only-password"}
 TOKEN = "temporary-setup"
 SOURCE = "192.168.10.8:/pool/projects"
@@ -661,6 +663,26 @@ class ServiceControlsTest(unittest.TestCase):
         w.screen_btn.click()
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
+
+    def test_unanswered_prompt_resumes_paused_services(self):
+        w = self.win
+        self.both()
+        done = []
+        with (
+            patch.object(linux, "choose", REAL_CHOOSE),
+            patch.object(linux, "PROMPT_SECONDS", 0.3),
+        ):
+            w.pause_for(
+                lambda resume: done.append(resume),
+                worker=True,
+                desktop=True,
+                prompt=("Install update", "Install and restart?"),
+            )
+            self.proceed.set()
+            self.wait(lambda: not w.pausing and w.running() and w.sharing())
+        self.assertEqual(done, [])
+        self.assertIn("No answer", w.notice.text())
+        self.assertTrue(w.local_command(dict(op="status"))["worker"])
 
     def test_shortcut_preferences_move_and_restore(self):
         w = self.win

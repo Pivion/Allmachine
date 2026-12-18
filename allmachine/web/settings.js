@@ -126,6 +126,20 @@ async function settings(message=""){
     $(".shell").hidden=true;
     $("#account").textContent=current.me.name+" · "+current.me.role;
     renderAdmin(data);
+    const sessions=data.saved_logins||[];
+    $("#savedSessions").replaceChildren(...(sessions.length?sessions.map(item=>{
+      const row=el("div",undefined,"member");
+      const details=el("div",undefined,"entryInfo");
+      details.append(el("strong",item.name+" · "+item.device+" · "+(item.kind==="cli"?"Headless":"Desktop")),
+        el("small",item.origin+" · Last used "+new Date(item.last_used*1000).toLocaleString()),
+        el("small","Expires "+new Date(item.expires*1000).toLocaleString()));
+      row.append(details,actionButton("Revoke",async()=>{
+        if(!confirm("Sign "+item.name+" out on "+item.device+"? Connected folders will disconnect."))return;
+        await request("revoke-launcher",{id:item.id});
+        await settings("Saved sign-in revoked.");
+      },"remove"));
+      return row;
+    }):[el("small",location.protocol==="https:"?"No saved launcher sign-ins.":"Open the HTTPS dashboard to manage launcher sign-ins.")]));
     $("#members").replaceChildren(...data.users.map(u=>{
       const row=el("div",undefined,"member");
       row.append(el("strong",u.name));

@@ -210,6 +210,142 @@ class ShareTests(unittest.TestCase):
         self.profile = self.portal.call("client-info")
         self.identity = self.profile["locations"][0]["share"]
 
+    def managed_launcher(self):
+        from allmachine import headless, updates
+        from allmachine.common import DEVICE_SWITCHES
+
+        self.online()
+        record = self.portal.call(
+            "machine", dict(op="create", id="managed", name="Managed")
+        )
+        state = dict(
+            kind="cli",
+            applied=0,
+            checked=0,
+            grants=dict(remote_config=True, remote_updates=False),
+            settings={k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")},
+        )
+        self.device = dict(
+            machine="managed", server=self.url, token=record["key"], managed=state
+        )
+        client.device_poll(self.device)
+        home = self.root / "ManagedHome"
+        home.mkdir(mode=0o700)
+        self.config = home / "cli"
+        self.enterContext(patch.object(headless, "HOME", home))
+        self.enterContext(patch.object(headless, "CONFIG", self.config))
+        self.enterContext(patch.object(headless, "UNIT", home / "unused"))
+        self.enterContext(patch.object(headless, "KEY", self.config / "machine.json"))
+        client.private_json(headless.KEY, self.device)
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("getpass.getpass", return_value=USER["password"]),
+        ):
+            headless.dispatch(
+                headless.parser().parse_args(["login", "--user", USER["name"]])
+            )
+        self.record = headless.credentials(self.device)
+        self.assertIsNotNone(self.record)
+        self.assertNotIn(USER["password"], client.login_path(self.config).read_text())
+        self.assertEqual(client.login_path(self.config).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(
+            self.portal.call("settings")["installations"]["managed"]["version"],
+            updates.VERSION,
+        )
+        self.args = headless.parser().parse_args(["run"])
+        self.control = dict(user=USER["name"], machine="managed")
+
+    def test_managed_publication_reconnect_and_revoke_parent(self):
+        from allmachine import headless
+
+        self.managed_launcher()
+        parent = self.root / "Projects"
+        (parent / "Games" / "Prototype" / "Game").mkdir(parents=True)
+        client.change_parent(self.config, self.device, USER["name"], path=parent)
+        folders = headless.Folders(self.device, self.args)
+        self.addCleanup(folders.close)
+        folders.start()
+        folders.refresh()
+        data = self.portal.call("settings")["installations"]["managed"]["folders"]
+        self.assertNotIn(str(parent), str(data))
+        source = next(iter(data["roots"]))
+        self.portal.call(
+            "device-folders",
+            dict(**self.control, source=source, op="publish", path="Games/Prototype"),
+        )
+        folders.refresh()
+
+        def present():
+            return any(
+                x.get("machine") == "managed" and x["name"] == "Prototype · managed"
+                for x in self.portal.call("client-info")["locations"]
+            )
+
+        def until(expected):
+            for _ in range(75):
+                if present() == expected:
+                    return
+                time.sleep(0.1)
+            self.fail("Publication failed to change state")
+
+        until(True)
+        folders.close()
+        until(False)
+        folders.start()
+        folders.refresh()
+        until(True)
+        client.change_parent(self.config, self.device, USER["name"], remove=source)
+        folders.refresh()
+        until(False)
+        self.assertFalse(
+            self.portal.call("settings")["installations"]["managed"]["folders"][
+                "requests"
+            ]
+        )
+        headless.signout(self.device)
+        folders.refresh()
+        self.assertIsNone(folders.portal)
+        self.assertFalse(client.login_path(self.config).exists())
+
+    @unittest.skipUnless(
+        os.environ.get("TEST_FUSE") == "1", "requires a Linux desktop FUSE session"
+    )
+    def test_managed_mount_restarts_then_disconnects(self):
+        from allmachine import headless
+        from allmachine.common import projects
+
+        self.managed_launcher()
+        folders = headless.Folders(self.device, self.args)
+        self.addCleanup(folders.close)
+        folders.start()
+        folders.refresh()
+        result = self.portal.call(
+            "device-folders", dict(**self.control, op="mount", source=self.identity)
+        )
+        folders.refresh()
+        self.assertEqual(folders.available(), [self.identity])
+        folders.close()
+        self.assertEqual(headless.credentials(self.device), self.record)
+        folders = headless.Folders(self.device, self.args)
+        self.addCleanup(folders.close)
+        folders.start()
+        folders.refresh()
+        (projects(folders.mount(self.identity))["Game"] / "managed.txt").write_text(
+            "reconnected"
+        )
+        self.assertEqual((self.folder / "Game/managed.txt").read_text(), "reconnected")
+        self.portal.call(
+            "device-folders",
+            dict(**self.control, op="remove", id=result["requests"][0]["id"]),
+        )
+        folders.refresh()
+        self.assertFalse(folders.available())
+        self.assertFalse((headless.HOME / "allmachine-mounts" / "Shared").is_symlink())
+        self.portal.call("revoke-launcher", dict(id=self.record["id"]))
+        with self.assertRaises(PermissionError):
+            folders.refresh()
+        self.assertIsNone(headless.credentials(self.device))
+
     def test_prefer_lan_and_retry_public(self):
         import ssl
         from unittest.mock import Mock

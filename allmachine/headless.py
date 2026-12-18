@@ -28,7 +28,7 @@ CONFIG = HOME / ".config/allmachine/cli"
 KEY = CONFIG / "machine.json"
 BIN = HOME / ".local/bin/allmachine"
 UNIT = HOME / ".config/systemd/user/allmachine-cli.service"
-SERVICE = """[Unit]
+OLD_SERVICE = """[Unit]
 Description=Allmachine Linux launcher
 After=network-online.target
 
@@ -45,6 +45,20 @@ UMask=0077
 [Install]
 WantedBy=default.target
 """
+# SSHFS needs the distribution's setuid fusermount3. Retain the service
+# restriction for command and terminal threads and their descendants.
+SERVICE = OLD_SERVICE.replace("NoNewPrivileges=yes\n", "")
+
+
+def restricted(func, *args):
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS, per Linux thread
+        raise OSError(ctypes.get_errno(), "Unable to restrict the service thread.")
+    return func(*args)
+
+
 DEFAULTS = dict(
     worker=True,
     metrics=True,
@@ -133,7 +147,9 @@ def systemctl(*args, check=True):
 def setup_unit():
     if not BIN.is_file():
         raise ValueError("Use the installer first.")
-    if UNIT.is_symlink() or (UNIT.exists() and UNIT.read_text() != SERVICE):
+    if UNIT.is_symlink() or (
+        UNIT.exists() and UNIT.read_text() not in (SERVICE, OLD_SERVICE)
+    ):
         raise ValueError("Existing service file differs. Review " + str(UNIT))
     UNIT.parent.mkdir(parents=True, exist_ok=True)
     UNIT.write_text(SERVICE)
@@ -144,7 +160,7 @@ def autostart(enabled):
     if enabled and not UNIT.exists():
         setup_unit()
     if UNIT.exists():
-        if UNIT.is_symlink() or UNIT.read_text() != SERVICE:
+        if UNIT.is_symlink() or UNIT.read_text() not in (SERVICE, OLD_SERVICE):
             raise ValueError(
                 "The user service was changed locally. Review it before changing automatic startup."
             )
@@ -293,13 +309,157 @@ def install_tools(*, terminal=False, mount=False, publish=False):
     if terminal:
         missing.extend(client.terminal_requirements())
     if publish:
-        if not client.publisher_python():
-            missing.append("paramiko")
-        if not client.websocket_client():
-            missing.append("websockets")
+        missing.extend(client.publishing_tools())
     if missing:
         client.setup_tools(
             sorted(set(missing)), terminal=True, screen=not mount, headless=True
+        )
+
+
+def credentials(machine):
+    return client.saved_login(CONFIG, machine["server"], machine=machine)
+
+
+def signout(machine):
+    record = credentials(machine)
+    if record:
+        client.forget_saved(CONFIG, record)
+        try:
+            client.Portal(machine["server"], machine.get("certificate")).call(
+                "forget-launcher", dict(secret=record["secret"])
+            )
+        except (ValueError, OSError):
+            print(
+                "Signed out locally. Revoke the saved sign-in in My account when the server is available."
+            )
+            return
+    print("Signed out. Folder connections will close on the next poll.")
+
+
+def preferences(machine, user):
+    path = CONFIG / "folders.json"
+    if not machine.get("token"):
+        return dict(mounts={}, publications={})
+    scope = client.folder_scope(machine, user)
+    if path.exists():
+        data = json.loads(path.read_text())
+        if data.get("scope") == scope:
+            return data
+    return dict(scope=scope, mounts={}, publications={})
+
+
+def remember_mounts(prefs, profile, names, machine):
+    for name in names:
+        matches = [
+            x
+            for x in profile["locations"]
+            if x.get("share")
+            and x["name"] == name
+            and (not x.get("machine") or x["machine"] != machine.get("machine"))
+        ]
+        if len(matches) != 1:
+            raise ValueError("Choose one available folder by its exact name: " + name)
+        prefs["mounts"][matches[0]["share"]] = name
+
+
+def folder_command(machine, args):
+    action = args.action
+    if action == "logout":
+        return signout(machine)
+    record = credentials(machine)
+    if action in ("login", "folders"):
+        if (
+            action == "folders"
+            and record
+            and (not args.user or record["user"] == args.user.lower())
+        ):
+            portal = client.Portal(machine["server"], machine.get("certificate"))
+            profile = portal.restore(CONFIG, record)
+        else:
+            portal, profile = login(
+                machine["server"], machine.get("certificate"), args.user
+            )
+        try:
+            if action == "login":
+                if args.mount:
+                    install_tools(mount=True)
+                elif client.folder_control(machine) and client.requirements(
+                    headless=True
+                ):
+                    print(
+                        "For dashboard mounts, run allmachine tools --mount on this server."
+                    )
+                prefs = preferences(machine, profile["me"]["name"])
+                remember_mounts(prefs, profile, args.mount, machine)
+                if not portal.remember(CONFIG, profile, "cli", machine):
+                    raise ValueError(
+                        "Persistent launcher sign-in is disabled in the dashboard."
+                    )
+                client.private_json(CONFIG / "folders.json", prefs)
+                print(
+                    "Saved the sign-in for",
+                    profile["me"]["name"],
+                    "· No password stored. A running launcher will reconnect automatically.",
+                )
+                if (
+                    UNIT.is_file()
+                    and not UNIT.is_symlink()
+                    and UNIT.read_text() == OLD_SERVICE
+                ):
+                    setup_unit()
+                    print(
+                        "Updated the user service for SSHFS. Run allmachine service restart when idle to enable mounts."
+                    )
+            for loc in profile["locations"]:
+                if loc.get("share"):
+                    print(
+                        loc["name"],
+                        "·",
+                        loc["kind"],
+                        "·",
+                        "online" if loc["available"] else "offline",
+                    )
+        finally:
+            if not portal.saved:
+                portal.logout()
+        return
+    if not record:
+        raise ValueError("Run allmachine login first.")
+    user = record["user"]
+    if action in ("unmount", "unpublish"):
+        prefs = preferences(machine, user)
+        if action == "unmount":
+            prefs["mounts"] = {
+                k: v for k, v in prefs["mounts"].items() if v != args.name
+            }
+        else:
+            prefs["publications"].pop(
+                str(Path(args.path).expanduser().absolute()), None
+            )
+        client.private_json(CONFIG / "folders.json", prefs)
+        print("Saved. The launcher will apply this change on the next poll.")
+        return
+    if action == "approve-root":
+        path = args.path.expanduser().absolute()
+        client.local_folder(path)
+        print(
+            "Dashboard admins can share existing subfolders under",
+            path,
+            "when Remote configuration is on. Folder users can edit and delete files.",
+        )
+        if args.desktop:
+            print("Admins may also grant everyone on the shared desktop edit access.")
+        if input("Type yes to approve: ").strip().lower() != "yes":
+            return
+        install_tools(publish=True)
+        client.change_parent(CONFIG, machine, user, path=path, desktop=args.desktop)
+    if action == "remove-root":
+        client.change_parent(CONFIG, machine, user, remove=args.id)
+    for key, item in client.approved_roots(CONFIG, machine, user).items():
+        print(key, item["path"], "· Shared desktop allowed" if item["desktop"] else "")
+    if not client.folder_control(machine):
+        print(
+            "Remote configuration is off. Enable it in allmachine config-menu to use these approvals."
         )
 
 
@@ -308,36 +468,40 @@ class Folders:
         self.machine = machine
         self.args = args
         self.tunnels = {}
-        self.publishers = []
-        self.locations = {}
+        self.publishers = {}
+        self.status = {}
         self.portal = None
         self.links = client.MountLinks(CONFIG, HOME)
+        self.once = None
 
     def start(self):
         args = self.args
+        self.links.remove()
         if not (args.mount or args.publish or args.publish_desktop):
             return
         install_tools(
             mount=bool(args.mount), publish=bool(args.publish or args.publish_desktop)
         )
-        self.portal, self.profile = login(
-            self.machine["server"], self.machine.get("certificate"), args.user
-        )
-        self.links.remove()
-        self.user = self.profile["me"]["name"]
-        for name in args.mount:
-            item = next(
-                (
-                    x
-                    for x in self.profile["locations"]
-                    if x.get("share") and x["name"] == name
-                ),
-                None,
+        record = credentials(self.machine)
+        if (
+            record
+            and not args.once
+            and (not args.user or record["user"] == args.user.lower())
+        ):
+            self.restore(record)
+        else:
+            self.portal, self.profile = login(
+                self.machine["server"], self.machine.get("certificate"), args.user
             )
-            if not item:
-                raise ValueError("Folder unavailable: " + name)
-            self.locations[item["share"]] = name
-        self.refresh()
+        self.user = self.profile["me"]["name"]
+        prefs = (
+            preferences(self.machine, self.user)
+            if not args.once
+            else dict(mounts={}, publications={})
+        )
+        remember_mounts(prefs, self.profile, args.mount, self.machine)
+        if not self.portal.saved and self.machine.get("token") and not args.once:
+            self.portal.remember(CONFIG, self.profile, "cli", self.machine)
         for value in args.publish + args.publish_desktop:
             path = Path(value).expanduser().absolute()
             allow = value in args.publish_desktop
@@ -349,6 +513,10 @@ class Folders:
             print("Folder users can edit or delete files in", path)
             if allow:
                 print("Everyone on the shared desktop can edit these files too.")
+            if self.portal.saved:
+                print(
+                    "Sharing will resume after restarts until you unpublish or sign out."
+                )
             if input("Type yes to share this folder: ").lower() != "yes":
                 continue
             opt = dict(
@@ -359,48 +527,134 @@ class Folders:
                 directory=directory,
                 id=secrets.token_hex(16),
             )
-            pub = client.FolderPublisher(
-                dict(root=str(path), publication=opt), self.machine
-            )
-            self.publishers.append(pub)
-            threading.Thread(
-                target=pub.serve,
-                args=(self.portal, self.profile, args.route, print),
-                daemon=True,
-            ).start()
+            prefs["publications"][str(path)] = dict(root=str(path), publication=opt)
+        if self.portal.saved:
+            client.private_json(CONFIG / "folders.json", prefs)
+        else:
+            self.once = prefs
+        self.refresh()
+
+    def restore(self, record):
+        portal = client.Portal(self.machine["server"], self.machine.get("certificate"))
+        self.profile = portal.restore(CONFIG, record)
+        self.user = self.profile["me"]["name"]
+        self.portal = portal
+
+    def publish(self, item):
+        pub = client.FolderPublisher(item, self.machine)
+        self.publishers[item["root"]] = pub
+        portal, profile = self.portal, self.profile
+        pub.message = ""
+
+        def notify(message):
+            pub.message = str(message)
+            print(message, flush=True)
+
+        def share():
+            try:
+                pub.serve(portal, profile, self.args.route, notify)
+            except Exception as exc:
+                notify(exc)
+            finally:
+                pub.stopped.set()
+
+        threading.Thread(target=share, daemon=True).start()
 
     def refresh(self):
+        if self.args.once and self.once is None:
+            return
+        if self.once is None:
+            record = credentials(self.machine)
+            if self.portal and self.portal.saved != record:
+                self.close()
+            if not record:
+                return
+            if not self.portal:
+                self.restore(record)
         if not self.portal:
             return
         self.profile = self.portal.call("client-info")
-        for identity, name in self.locations.items():
-            tunnel = self.tunnels.get(identity)
-            if tunnel and tunnel.alive():
-                continue
-            if tunnel:
+        prefs = self.once or preferences(self.machine, self.user)
+        mounts, pubs, status = {}, {}, {}
+        if not self.args.once:
+            try:
+                mounts, pubs, status = client.folder_plan(
+                    CONFIG, self.machine, self.portal, self.profile, self.status
+                )
+            except PermissionError:
+                raise
+            except (OSError, ValueError) as exc:
+                print("Folder management:", exc, flush=True)
+        self.status = status
+        available = {
+            x.get("share") for x in self.profile["locations"] if x.get("available")
+        }
+        locations = {k: v for k, v in prefs["mounts"].items() if k in available}
+        publishing = (
+            dict(prefs["publications"]) if self.profile.get("can_publish") else {}
+        )
+        for key, item in mounts.items():
+            if item["share"] in locations:
+                status[key] = "Already local"
+            elif client.requirements(headless=True):
+                status[key] = "Install tools"
+            else:
+                locations[item["share"]] = item["name"]
+        for key, item in pubs.items():
+            if item["root"] in publishing:
+                status[key] = "Already local"
+            else:
+                publishing[item["root"]] = item
+        for path, pub in list(self.publishers.items()):
+            if pub.item != publishing.get(path) or pub.stopped.is_set():
+                self.publishers.pop(path).stop()
+        for identity, tunnel in list(self.tunnels.items()):
+            if identity not in locations or not tunnel.alive():
+                self.tunnels.pop(identity)
                 self.links.remove(str(tunnel.target))
                 tunnel.stop()
-                self.tunnels.pop(identity)
-            if not any(
-                x.get("share") == identity and x["available"]
-                for x in self.profile["locations"]
-            ):
+                tunnel.cleanup()
+        for path, item in publishing.items():
+            if path not in self.publishers:
+                self.publish(item)
+        for identity, name in locations.items():
+            if identity in self.tunnels:
                 continue
-            tunnel = client.Share(self.portal.url, identity, self.user)
-            place = tunnel.start(self.portal, self.profile, self.args.route)
-            self.tunnels[identity] = tunnel
-            print("Mounted", self.links.add(name, place), flush=True)
+            try:
+                tunnel = client.Share(self.portal.url, identity, self.user)
+                place = tunnel.start(self.portal, self.profile, self.args.route)
+                self.tunnels[identity] = tunnel
+                print("Mounted", self.links.add(name, place), flush=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print("Could not connect", name, exc, flush=True)
+        for key, item in mounts.items():
+            if item["share"] in self.tunnels and status[key] == "Unavailable":
+                status[key] = "Connected"
+        for key, item in pubs.items():
+            pub = self.publishers.get(item["root"])
+            if pub and pub.item == item:
+                status[key] = (
+                    "Shared"
+                    if pub.message == "Shared through Allmachine"
+                    else "Starting"
+                )
 
     def close(self):
-        for pub in self.publishers:
+        for pub in self.publishers.values():
             pub.stop()
+        self.publishers.clear()
         for t in self.tunnels.values():
             t.stop()
             t.cleanup()
+        self.tunnels.clear()
         if self.portal:
             self.links.remove()
-            with contextlib.suppress(Exception):
-                self.portal.logout()
+            if not self.portal.saved:
+                with contextlib.suppress(Exception):
+                    self.portal.logout()
+        self.portal = None
+        self.status = {}
+        self.once = None
 
     def available(self):
         return list(self.tunnels)
@@ -471,7 +725,9 @@ class Runtime:
                 except Exception as exc:
                     self.notify("terminal", str(exc))
 
-            self.term_thread = threading.Thread(target=terminal, daemon=True)
+            self.term_thread = threading.Thread(
+                target=restricted, args=(terminal,), daemon=True
+            )
             self.term_thread.start()
         if work == self.work_options and (
             not settings["worker"]
@@ -496,8 +752,13 @@ class Runtime:
         )
         self.worker_stop = threading.Event()
         self.worker_thread = threading.Thread(
-            target=client.start_worker,
-            args=(cfg, self.worker_stop, lambda msg: self.notify("worker", msg)),
+            target=restricted,
+            args=(
+                client.start_worker,
+                cfg,
+                self.worker_stop,
+                lambda msg: self.notify("worker", msg),
+            ),
         )
         self.worker_thread.start()
 
@@ -525,7 +786,7 @@ class Runtime:
             if new["applied"] != old["applied"] or (
                 self.terminal_status.startswith("Terminal in use")
                 or self.worker_status.startswith("Running")
-                or self.folders.portal
+                or self.folders.once is not None
             ):
                 new["checked"] = old["checked"]
             else:
@@ -550,11 +811,11 @@ class Runtime:
                 except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                     print("Device management:", exc, flush=True)
                 try:
+                    self.folders.machine = self.machine
                     self.folders.refresh()
                 except PermissionError:
                     print("Session expired. Closing shared folders.", flush=True)
-                    self.stop.set()
-                    break
+                    self.folders.close()
                 except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                     print("Folder sync:", exc, flush=True)
             else:
@@ -594,7 +855,8 @@ def run(machine, args):
         finally:
             runtime.close()
     if runtime.reexec:
-        os.execv(str(BIN), [str(BIN), *sys.argv[1:]])
+        # Do not resolve a remembered mount again by name after a remote update.
+        os.execv(str(BIN), [str(BIN), "run", "--route", args.route])
 
 
 def parser():
@@ -637,10 +899,38 @@ def parser():
         "update", help="Update the installed CLI from the configured server"
     )
     p.add_argument("--check", action="store_true")
+    p = sub.add_parser(
+        "login",
+        help="Save a revocable sign-in for folders and reconnect after restarts",
+    )
+    p.add_argument("--user")
+    p.add_argument("--mount", action="append", default=[], metavar="NAME")
+    sub.add_parser("logout", help="Revoke the saved folder sign-in on this machine")
+    sub.add_parser("roots", help="List approved parent directories")
+    p = sub.add_parser(
+        "approve-root",
+        help="Allow admins to share subfolders inside a dedicated local directory",
+    )
+    p.add_argument("path", type=Path)
+    p.add_argument(
+        "--desktop", action="store_true", help="Also allow shared desktop access"
+    )
+    sub.add_parser("remove-root", help="Remove a parent approval").add_argument("id")
+    sub.add_parser("unmount", help="Forget a locally remembered mount").add_argument(
+        "name"
+    )
+    sub.add_parser("unpublish", help="Forget a locally shared folder").add_argument(
+        "path"
+    )
     p = sub.add_parser("folders", help="Sign in and list available folders")
     p.add_argument("--user")
     p = sub.add_parser("run", help="Run enabled services until Ctrl+C")
     p.add_argument("--user", help="Dashboard username for folders")
+    p.add_argument(
+        "--once",
+        action="store_true",
+        help="Use a temporary folder sign-in and choices for this run",
+    )
     p.add_argument("--route", choices=["auto", "remote", "direct"], default="auto")
     p.add_argument(
         "--mount",
@@ -717,8 +1007,9 @@ def dispatch(args):
             ):
                 print("Canceled.")
                 return
-            if UNIT.is_file() and UNIT.read_text() == SERVICE:
+            if UNIT.is_file() and UNIT.read_text() in (SERVICE, OLD_SERVICE):
                 autostart(False)
+            signout(machine)
             KEY.unlink()
             print(
                 "Local registration forgotten. Revoke the machine in Settings → Machines."
@@ -732,6 +1023,7 @@ def dispatch(args):
             machine=machine["machine"],
             server=machine["server"],
             settings=options(machine),
+            signed_in_as=(credentials(machine) or {}).get("user"),
         )
         path = CONFIG / "state.json"
         if path.exists():
@@ -741,22 +1033,17 @@ def dispatch(args):
         print(json.dumps(report, indent=2))
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
-    if action == "folders":
-        portal, profile = login(
-            machine["server"], machine.get("certificate"), args.user
-        )
-        try:
-            for loc in profile["locations"]:
-                if loc.get("share"):
-                    print(
-                        loc["name"],
-                        "·",
-                        loc["kind"],
-                        "·",
-                        "online" if loc["available"] else "offline",
-                    )
-        finally:
-            portal.logout()
+    if action in (
+        "login",
+        "logout",
+        "folders",
+        "approve-root",
+        "remove-root",
+        "roots",
+        "unmount",
+        "unpublish",
+    ):
+        return folder_command(machine, args)
     if action == "update":
         if upgrade(machine, args.check):
             print("Restart the launcher to use the update.")
@@ -769,7 +1056,7 @@ def dispatch(args):
             autostart(options(machine)["autostart"])
             op = "start"
         if op == "remove":
-            if UNIT.is_file() and UNIT.read_text() == SERVICE:
+            if UNIT.is_file() and UNIT.read_text() in (SERVICE, OLD_SERVICE):
                 systemctl("disable", "--now", UNIT.name)
                 UNIT.unlink()
                 systemctl("daemon-reload")

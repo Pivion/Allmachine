@@ -20,7 +20,7 @@ Use a Linux Docker Engine supporting API 1.47 and volume subpaths. Only the mana
 
 ### Upgrade from 0.5.x
 
-Keep the same Compose project name. The manager adopts the existing `<project>_agent-home` volume for the default desktop. The dashboard keeps its accounts, queue, storage and saved graphics settings. Remove any extra home mount on the dashboard. Review overrides for the new folder propagation settings below. Make a recovery copy before upgrading. Keep `dashboard-data`, `projects`, the default home and additional `<project>_home-<id>` volumes. Do not remove volumes during updates. After an image upgrade, use **Apply update** for each desktop when ready. Changes inside the old container outside its persistent home or mapped storage are discarded on recreation.
+Keep the same Compose project name. The manager adopts the existing `<project>_agent-home` volume for the default desktop. The dashboard keeps its accounts, queue, storage and saved graphics settings. Remove any extra home mount on the dashboard. Review overrides for the new folder propagation settings below. Make a recovery copy before upgrading. Keep `dashboard-data`, `projects`, the default home and additional `<project>_home-<id>` volumes. Do not remove volumes during updates. After an image upgrade, use **Apply image update** for each desktop when ready. Changes inside the old container outside its persistent home or mapped storage are discarded on recreation.
 
 ## Desktop applications and Ubuntu packages
 
@@ -29,6 +29,10 @@ Open **Settings → Desktops → App catalog** to browse the available apps. **A
 Select **New desktop → Choose apps** or **Recreate** on an existing desktop. Search by name, package or category. **Defaults** restores the starting selection for this image. **Clear** keeps the core system, required dependencies and packages built into the image outside the managed application set. Each desktop supports up to 64 optional choices. Packages required by the image are marked as included. User-installed programs in the home can persist separately. **Installed applications** in the desktop launcher lists applications registered with Linux. Command-line tools run from a terminal.
 
 The manager applies the selection in the new desktop container. It removes deselected optional desktop packages and uses Ubuntu or the configured vendor source for missing packages. Internet access is required for downloads. A saved marker avoids reinstalling packages on an ordinary restart. If a replacement fails during system package setup, the manager attempts to recover the previous container. If a first install fails, the desktop stays listed so you can change the choices with **Recreate** or remove it. Hermes is prepared separately as the desktop user after startup. Deselecting it stops automatic preparation and removes managed shortcuts while retaining user files.
+
+**Update apps** is an on-demand action for one desktop. Save open work before confirming. The manager waits for an idle workspace, recreates the selected desktop from the installed image and starts it using the same home and catalog choices. Even selected packages already present in the image are checked against the configured repositories. Codex uses the vendor's current Debian package. An existing Hermes installation runs its own updater and desktop build as the desktop user. The dashboard records the last successful check. Ordinary restarts reuse the installed packages.
+
+The replacement discards manual changes outside the home and mounted storage. A failed replacement can restore the old container, but changes that Hermes has already made in the persistent home remain. Keep a backup. This action does not update the host, unrelated packages or tools installed manually in the home. **Apply image update** uses the server image and can reset applications to the versions in that image. Choose **Update apps** to apply that image and refresh selected apps together.
 
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
 
@@ -178,15 +182,31 @@ After installation, run `allmachine config-menu` over SSH. Use the arrow keys to
 | `allmachine run` | Run in the foreground until Ctrl+C. |
 | `allmachine service install` | Install and start the systemd user service. |
 | `allmachine service status` | Check the service. Start, stop, restart and remove are also supported. |
-| `allmachine folders` | Sign in and list shared folders available to your account. |
+| `allmachine login` | Sign in once for folder access. Add `--mount Projects` to remember a share by identity. The running service picks up the sign-in. |
+| `allmachine logout` | Revoke this login and disconnect folders. The machine stays registered. |
+| `allmachine folders` | List shared folders using the saved sign-in or a temporary login. |
+| `allmachine approve-root ~/Projects` | Approve a local parent for remote sharing. Add `--desktop` to permit separate desktop grants under this parent. |
+| `allmachine roots` | List approved parents and IDs. Remove one with `allmachine remove-root ID`. |
+| `allmachine unmount Projects` | Forget a locally remembered mount. Remove dashboard requests in Machines. |
+| `allmachine unpublish /srv/source` | Stop a locally remembered publication. Files stay in place. |
+| `allmachine tools --mount --publish` | Set up tools for mounting shared folders and serving local ones. |
 | `allmachine run --mount Projects` | Connect a named folder under `~/allmachine-mounts` and make its projects available to an enabled worker. Repeat the flag to connect several. |
-| `allmachine run --publish /srv/source` | Share a specific local folder with authorized users for this session after local confirmation. Use `--publish-desktop` to also allow the shared desktop to edit it. |
+| `allmachine run --publish /srv/source` | Share a specific local folder after local confirmation. Add `--once` to limit sharing to this session. Use `--publish-desktop` to also allow the shared desktop to edit it. |
 | `allmachine update --check` | Check the configured server. Use `allmachine update` to install a newer version. |
 | `allmachine forget` | Forget the local registration after stopping the launcher. |
 
-Run one worker per machine ID. The configured installer starts a systemd user service where available. To use interactive folder access, first stop that service with `allmachine service stop`, then use `allmachine run` with the folder options. Sign-in remains in memory. Ctrl+C closes the mounts and lets the active command finish. Restart your service with `allmachine service start` when done. Folder mounts require SSHFS, FUSE and a private Linux runtime directory. The launcher can install the missing tools. Without a user service manager, run in the foreground or use your preferred service supervisor.
+Run one worker per machine ID. The configured installer starts a systemd user service where available. Leave that service running for `allmachine login` and dashboard management. On an upgrade from 0.6.3, the login command recognizes the original unmodified unit and updates it so the Linux FUSE helper can mount folders. Restart the user service once when prompted and idle. Worker commands and terminal processes still run with Linux no-new-privileges enabled. Custom service files stay untouched.
 
-For a file-based install, download the CLI from **Integrations** and run `python3 allmachine-cli.pyz install`. Then register or import a key and start the launcher. The headless installation uses `~/.config/allmachine/cli` independently of the graphical launcher.
+For foreground use, stop the service with `allmachine service stop`, then use `allmachine run` with folder options. The launcher remembers connections and confirmed publications for that account and registration when persistent sign-in is available. Use `--once` for temporary choices. Ctrl+C closes mounts and lets the active command finish. Restart your service with `allmachine service start` when done. Folder mounts need SSHFS, FUSE and a private Linux runtime directory. A user service starts when the user's service manager starts. Boot-time access without an interactive login depends on the system's user-service configuration.
+
+### Manage folders from the dashboard
+
+1. Enable **Remote configuration** locally. Sign in with an account that has folder access. On a headless machine use `allmachine login` and run `allmachine tools --mount` if needed. The worker and terminal can stay off.
+2. As an administrator, open **Settings → Machines → Folders** over HTTPS. **Connect folder** mounts a shared location on the selected machine. Choose **Refresh** to see its status after the next launcher poll. **Disconnect** removes a dashboard request. A connection made independently on the machine stays under local control.
+3. To serve files from that machine, approve a dedicated parent under **Folders → Approved parents** or run `allmachine approve-root /srv/projects`. The dashboard receives the parent name and a random identifier. Enter an existing relative path such as `Games/Prototype`. Folder users can edit and delete files under the chosen subfolder. The parent itself cannot be selected. Paths through symbolic links, hidden directories or nested mounts are rejected. A replaced folder requires a new request.
+4. To allow shared desktop edits, enable that permission on the parent locally and explicitly select it again in the dashboard when sharing. Server desktop mounts and account access must also be enabled. **Stop sharing** ends that publication. Removing the parent approval locally ends all managed publications under it at the next check.
+
+Remote configuration also grants admins the power to enable a terminal and worker commands as the local Linux user. Parent approvals constrain the folder sharing controls. They cannot restrict what a shell running as that user can access. Enable remote configuration only for trusted administrators.
 
 ### Open a browser terminal
 
@@ -200,11 +220,9 @@ For a file-based install, download the graphical client ZIP from **Integrations*
 
 In **Preferences → Connection**, use your HTTPS domain for access at home and away. The launcher obtains the LAN certificate automatically when direct LAN access is available. If signing in directly by private IP with a self-signed certificate, get the verified file from **Settings → This browser → Download LAN certificate** on your trusted dashboard. The LAN certificate picker appears only for private IPv4 addresses. Browser-only mode skips folder mounts.
 
-Under **Login**, sign in with your dashboard account. Optionally choose **Remember password in the Linux keyring**. This requires `secret-tool` and a working Secret Service keyring. The launcher can offer to install the command-line tool. A successful login saves the password for that server address and username in the keyring. After an update, leave the password field empty and click **Sign in** to use it. Enter a replacement to update it, or use **Forget password** to remove it. Without a keyring, sign in manually. Browser sign-in is separate.
+Under **Login**, select **Keep me signed in after updates and restarts** and sign in once. Both launchers use a user-private sign-in file scoped to the HTTPS server and account. The server stores a hash. The launcher restores folder access without saving a password. A restored session cannot manage the dashboard, register machines or open browser terminals. For a new registration, sign out and sign in directly. **Remember password in the Linux keyring** remains an independent option using Secret Service and `secret-tool`. **Forget password** removes the keyring entry.
 
-Launchers from version 0.6.0 renew their HTTPS session every 15 minutes while connected, including in the tray. Under **Settings → General**, admins can disable **Keep Linux launchers signed in while connected**. A session then expires at its current deadline. Browser sessions keep their fixed duration. The default is 12 hours.
-
-Renewal uses the current session and requires no saved password. If the machine sleeps or loses connectivity past the session deadline, or an admin changes the account, sign in again under **Login**. The worker uses its own registration and can stay running. The launcher pauses folder and desktop sharing until sign-in. Close files before signing out.
+Under **Settings → General**, set the offline limit from 1 to 365 days. The default is 30 days. Connected launchers renew every 15 minutes. Disabling renewal revokes saved sign-ins. Browser sessions retain their own timeout. Use **Settings → My account → Saved launcher sign-ins** to revoke a single sign-in. Admins can revoke other accounts' saved sign-ins. Password resets and account changes also end existing sign-ins. Once revoked or expired, sign in again on the machine. Save open files before disconnecting. Machine registration and worker permissions are independent.
 
 ### Connect storage
 

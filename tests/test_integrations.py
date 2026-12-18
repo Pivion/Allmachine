@@ -170,6 +170,174 @@ class IntegrationTests(unittest.TestCase):
             info["id"], self.admin.get("/api/settings").json()["installations"]
         )
 
+    def test_new_registration_links_existing_sign_in(self):
+        self.post("login", dict(**OWNER, launcher=True), who=self.browser)
+        saved = self.post(
+            "remember-launcher", dict(kind="desktop", device="Linux"), who=self.browser
+        )
+        self.post(
+            "machine", dict(op="create", id="newpc", name="New PC"), who=self.browser
+        )
+        self.assertEqual(
+            self.admin.get("/api/settings").json()["saved_logins"][0]["machine"],
+            "newpc",
+        )
+        self.post("machine", dict(op="delete", id="newpc"))
+        self.post("resume-launcher", saved, 401, self.new_browser())
+
+    def test_scoped_login_session_and_rotation(self):
+        import sqlite3
+        from contextlib import closing
+
+        from allmachine.accounts import digest
+
+        opts = dict(machine="testpc", kind="cli", device="Linux", key=KEY)
+        self.post("remember-launcher", opts, 403)
+        self.post("login", dict(**OWNER, launcher=True), who=self.browser)
+        self.post("remember-launcher", dict(opts, key="incorrect"), 403, self.browser)
+        saved = self.post("remember-launcher", opts, who=self.browser)
+        with closing(sqlite3.connect(self.root / "db.sqlite")) as db:
+            self.assertEqual(
+                db.execute("SELECT secret FROM launcher_logins").fetchone()[0],
+                digest(saved["secret"]),
+            )
+        details = self.admin.get("/api/settings").json()
+        self.assertNotIn(saved["secret"], str(details))
+        self.assertEqual(details["saved_logins"][0]["id"], saved["id"])
+        restored = self.new_browser()
+        self.post("resume-launcher", dict(secret="x" * 64), 401, restored)
+        self.post("resume-launcher", saved, who=restored)
+        self.assertEqual(restored.get("/api/settings").status_code, 403)
+        self.assertEqual(set(restored.get("/api/state").json()), {"machines"})
+        self.post("machine", dict(op="rotate", id="testpc"), 403, restored)
+        self.post("remember-launcher", opts, 403, restored)
+        self.post("renew-launcher", {}, who=restored)
+        self.post("machine", dict(op="rotate", id="testpc"))
+        for browser in (restored, self.browser):
+            self.assertEqual(browser.get("/api/client-info").status_code, 401)
+        self.post("resume-launcher", saved, 401, restored)
+
+    def test_saved_session_disabled_or_expired(self):
+        from allmachine.accounts import transaction
+
+        opts = dict(kind="desktop", device="Workstation")
+        self.post("login", dict(**OWNER, launcher=True), who=self.browser)
+        saved = self.post("remember-launcher", opts, who=self.browser)
+        with transaction(self.root / "db.sqlite") as db:
+            db.execute("UPDATE launcher_logins SET expires=0")
+        self.post("resume-launcher", saved, 401, self.new_browser())
+        self.post("login", dict(**OWNER, launcher=True), who=self.browser)
+        saved = self.post("remember-launcher", opts, who=self.browser)
+        general = self.admin.get("/api/settings").json()["configuration"]["general"]
+        self.post(
+            "configure",
+            dict(section="general", values=dict(general, renew_launchers=False)),
+        )
+        self.post("resume-launcher", saved, 401, self.new_browser())
+        self.assertFalse(self.admin.get("/api/settings").json()["saved_logins"])
+        self.assertEqual(self.browser.get("/api/client-info").status_code, 401)
+
+    def test_folder_permission_and_path_limits(self):
+        poll = dict(
+            machine="testpc",
+            kind="cli",
+            key=KEY,
+            version=updates.VERSION,
+            applied=0,
+            checked=0,
+            remote_config=True,
+            remote_updates=False,
+            settings={k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")},
+        )
+        sync = dict(
+            machine="testpc",
+            key=KEY,
+            roots=[dict(id="a" * 32, name="Games", desktop=False)],
+            shares=[],
+        )
+        self.post("folder-sync", sync, 403)
+        self.post("device-poll", poll)
+        self.post("folder-sync", dict(sync, key="bad"), 403)
+        self.post("folder-sync", sync)
+        self.post(
+            "manage",
+            dict(
+                name="guest", password=OWNER["password"], op="create", role="operator"
+            ),
+        )
+        self.post(
+            "login", dict(name="guest", password=OWNER["password"]), who=self.browser
+        )
+        body = dict(
+            machine="testpc", op="publish", source="a" * 32, user="owner", path="One"
+        )
+        self.post("device-folders", body, 403, self.browser)
+        for path in (
+            "",
+            "/tmp",
+            "../secret",
+            "foo//bar",
+            "foo/../secret",
+            ".ssh",
+            "./secret",
+        ):
+            self.post("device-folders", dict(body, path=path), 400)
+        self.post("device-folders", dict(body, desktop=True), 403)
+        self.post("device-folders", dict(body, user="guest"), 409)
+        self.post("device-folders", dict(body, source="b" * 32), 409)
+        self.post("device-folders", body)
+        self.assertEqual(len(self.post("folder-sync", sync)["requests"]), 1)
+        self.post("device-poll", dict(poll, remote_config=False))
+        self.post("folder-sync", sync, 403)
+        self.post("device-poll", poll)
+        self.assertFalse(self.post("folder-sync", sync)["requests"])
+
+    def test_child_directory_and_pinning(self):
+        config = self.root / "cli"
+        parent = self.root / "Projects"
+        child = parent / "Game"
+        child.mkdir(parents=True)
+        (parent / "link").symlink_to(self.root)
+        machine = dict(machine="testpc", token=KEY, server=URL)
+        client.change_parent(config, machine, "owner", path=parent)
+        roots = client.approved_roots(config, machine, "owner")
+        self.assertFalse(
+            client.approved_roots(config, dict(machine, token="changed"), "owner")
+        )
+        self.assertFalse(client.approved_roots(config, machine, "guest"))
+
+        def publication(**kwargs):
+            request = dict(
+                source=next(iter(roots)), id="c" * 32, desktop=False, path="Game"
+            )
+            return client.managed_publication(
+                config, machine, "owner", roots, dict(request, **kwargs)
+            )
+
+        self.assertEqual(publication()["root"], str(child))
+        for path in (
+            "",
+            "..",
+            "../Projects/Game",
+            "link/Projects/Game",
+            "/",
+            "/etc",
+            "Ghost",
+            "Game/.config",
+        ):
+            with self.assertRaises((ValueError, OSError)):
+                publication(path=path)
+        with self.assertRaises(ValueError):
+            publication(desktop=True)
+        child.rename(parent / "Previous")
+        child.mkdir()
+        with self.assertRaises(ValueError):
+            publication()
+        parent.rename(self.root / "Previous")
+        child.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            publication(id="d" * 32)
+
     def test_local_settings_ignore_unsolicited_remote_changes(self):
         settings = {k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")}
         managed = dict(

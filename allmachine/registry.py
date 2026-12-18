@@ -38,7 +38,7 @@ def load_registry(db, machines):
             )
 
 
-def manage(queue, body):
+def manage(queue, body, *, launcher_session=None):
     op, machine = body.get("op"), body.get("id")
     if (
         not label(machine)
@@ -101,6 +101,13 @@ def manage(queue, body):
             queue.machines[machine] = dict(name=name, screen=screen, key_hash=digest)
         if op != "update":
             db.execute("DELETE FROM device_profiles WHERE machine=?", (machine,))
+            db.execute("DELETE FROM launcher_logins WHERE machine=?", (machine,))
+            if op == "create" and launcher_session:
+                db.execute(
+                    """UPDATE launcher_logins SET machine=? WHERE machine IS NULL AND
+                  id IN (SELECT login FROM launcher_sessions WHERE token=?)""",
+                    (machine, launcher_session),
+                )
             queue.live.pop(machine, None)
             queue.metrics.pop(machine, None)
             queue.systems.pop(machine, None)

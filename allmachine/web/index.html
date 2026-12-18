@@ -15,7 +15,7 @@
 </head>
 <body>
 <header>
-  <div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</div>
+  <a class="brand" href="/" aria-label="Allmachine home"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</a>
   <span id="mode"></span>
   <span class="space"></span>
   <button hidden id="integrations">Integrations</button>
@@ -89,8 +89,9 @@
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
       <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
       <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
-      <label class="wide check"><input name="renew_launchers" type="checkbox">Keep Linux launchers signed in while connected</label>
-      <small class="wide">Connected launchers renew every 15 minutes. Turning this off lets their current sessions expire. Browser sessions always use the fixed sign-in period.</small>
+      <label class="wide check"><input name="renew_launchers" type="checkbox">Allow launcher sign-in renewal and saved sessions</label>
+      <label>Keep saved sign-ins while offline (days)<input name="launcher_days" type="number" min="1" max="365" required></label>
+      <small class="wide">Launchers renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
       <small class="wide">The update feed contains only public launcher code. Desktop users share the same windows and signed-in agents.</small>
       <button class="primary">Save general settings</button>
@@ -124,7 +125,7 @@
       <h2>Desktops</h2>
       <div class="controls"><button id="showCatalog">App catalog</button><button id="refreshDesktops">Refresh</button><button id="newDesktop" class="primary">+ New desktop</button></div>
     </div>
-    <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts.</p>
+    <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps checks and installs updates for selected apps when you choose. This recreates the desktop and closes its windows.</p>
     <p id="desktopWarning" hidden></p>
     <div id="desktopProgress" role="status" hidden></div>
     <div id="desktopList"></div>
@@ -193,6 +194,9 @@
       <label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
       <button>Change password</button>
     </form>
+    <h3>Saved launcher sign-ins</h3>
+    <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and worker permissions stay separate.</p>
+    <div id="savedSessions"></div>
   </section>
   <section class="pane" id="storagePane" hidden>
     <h2>Project storage</h2>
@@ -223,6 +227,28 @@
   <div id="folderList"></div>
   <p id="folderStatus" role="status"></p>
   <div class="controls"><button id="folderCancel">Cancel</button><button id="folderSelect" class="primary">Use this folder</button></div>
+</dialog>
+<dialog id="machineFolders" aria-labelledby="folderMachine">
+  <div class="settingHead">
+    <h2 id="folderMachine"></h2>
+    <button id="closeFolders">Close</button>
+  </div>
+  <div class="controls"><small id="folderUser"></small><button id="reloadFolders">Refresh</button></div>
+  <p id="folderNotice" role="status"></p>
+  <div id="folderRequests"></div>
+  <form id="requestMount">
+    <label>Connect a shared folder on this machine<select id="mountSource" required></select></label>
+    <small>Available under ~/allmachine-mounts while the launcher is connected.</small>
+    <button class="primary">Connect folder</button>
+  </form>
+  <form id="requestPublish">
+    <label>Share from an approved parent<select id="publishSource" required></select></label>
+    <label>Existing subfolder<input id="publishPath" placeholder="Games/Prototype" maxlength="512" required></label>
+    <small>Users with folder access can edit and delete these files. The parent stays private.</small>
+    <label class="check" id="allowDesktopRow"><input type="checkbox" id="allowDesktop">Also allow everyone on the shared desktop to edit these files</label>
+    <button class="primary">Share subfolder</button>
+  </form>
+  <p>Approve parent folders locally under Folders → Approved parents, or run <code>allmachine approve-root PATH</code> on a headless server.</p>
 </dialog>
 <dialog id="integrationsDialog" aria-labelledby="integrationsTitle">
   <div class="settingHead">
@@ -260,7 +286,7 @@
           <label class="check"><input name="remote_config" type="checkbox">Remote configuration</label>
           <label class="check"><input name="remote_updates" type="checkbox">Remote updates</label>
         </div>
-        <p>Remote configuration lets admins enable any service later, including command and terminal access. Updates are separate. Login and server settings stay local.</p>
+        <p>Remote configuration lets admins enable services including commands and terminal access. They can connect shared folders and share subfolders of locally approved parents. Updates are separate. Login and server settings stay local.</p>
       </div>
       <small id="installConsent">Approve remote access on the destination machine. Use one command per machine.</small>
     </div>

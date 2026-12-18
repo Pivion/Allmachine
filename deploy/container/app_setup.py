@@ -77,6 +77,14 @@ def install(missing):
         folder = Path(tmp)
         folder.chmod(0o755)
         shutil.copyfile(UBUNTU, folder / "ubuntu.sources")
+        # Browser repositories and their trust anchors come from the image.
+        # Ubuntu's firefox transitional snap package cannot run in this desktop.
+        for package, source in (
+            ("google-chrome-stable", "google-linux.sources"),
+            ("firefox", "mozilla.sources"),
+        ):
+            if package in missing:
+                shutil.copyfile(Path(UBUNTU).with_name(source), folder / source)
         args = sorted(missing)
         if "code" in missing:
             vendor_source(
@@ -142,6 +150,10 @@ def install(missing):
                 text=True,
                 errors="replace",
             )
+            if name == "firefox" and (
+                "snapd" in cache or "transitional package" in cache.lower()
+            ):
+                raise ValueError("Mozilla Firefox package unavailable")
             if "Package: " + name not in cache.splitlines():
                 raise ValueError("Package unavailable")
         run(*opts, "install", "--no-install-recommends", "--no-remove", "-y", *args)
@@ -162,7 +174,31 @@ def plan(apps, installed):
     return remove, missing
 
 
-def configure():
+def update_hermes(desk):
+    # The Hermes installation belongs to the desktop user. Never execute
+    # programs from a persistent home with the setup process's privileges.
+    program = Path(desk["cwd"]) / ".local/bin/hermes"
+    if not program.is_file():
+        return  # The normal first-run installer handles a new home.
+    if desk["user"] != 1000 or desk["group"] != 1000:
+        raise ValueError("Expected the desktop user.")
+    report("Updating Hermes Desktop")
+    env = dict(
+        desk["env"],
+        MAKEFLAGS="-j2",
+        PATH=str(program.parent) + ":/usr/local/bin:/usr/bin:/bin",
+    )
+    for args in (["update", "--yes"], ["desktop", "--build-only"]):
+        subprocess.run(
+            [str(program), *args],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            timeout=420,
+            **dict(desk, env=env),
+        )
+
+
+def configure(desk):
     choices = validate_packages(json.loads(os.environ["DESKTOP_APPS"]))
     if MARKER.is_file() and json.loads(MARKER.read_text()) == choices:
         report("Ready")
@@ -171,10 +207,18 @@ def configure():
     if remove:
         report("Removing unselected applications")
         run("dpkg", "--remove", *sorted(remove))
+    refresh = os.environ.get("DESKTOP_UPDATE_APPS") == "1"
+    if refresh:
+        missing.update(set(choices) - {"hermes"})
     if missing:
-        report("Installing " + ", ".join(sorted(missing))[:220])
+        report(
+            ("Updating " if refresh else "Installing ")
+            + ", ".join(sorted(missing))[:220]
+        )
         install(missing)
     if any(plan(choices, installed_packages())):
         raise RuntimeError("The chosen applications require conflicting packages")
+    if refresh and "hermes" in choices:
+        update_hermes(desk)
     MARKER.write_text(json.dumps(choices))
     report("Ready")

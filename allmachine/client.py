@@ -7,6 +7,8 @@ import io
 import json
 import os
 import platform
+import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -243,12 +245,62 @@ def trusted_context(pem):
     return ctx
 
 
+def login_path(config):
+    return Path(config) / "sign-in.json"
+
+
+def saved_login(config, server, user=None, machine=None):
+    """Only read a regular, user-private file for the exact trusted origin."""
+    try:
+        fd = os.open(login_path(config), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_size > 4096
+        ):
+            raise ValueError("Check permissions on the saved launcher sign-in.")
+        record = json.load(f)
+    if not isinstance(record, dict) or record.get("server") != address(server):
+        return None
+    if (
+        not label(record.get("user"))
+        or not isinstance(record.get("secret"), str)
+        or len(record["secret"]) != 64
+    ):
+        raise ValueError("Invalid launcher sign-in. Forget it and sign in again.")
+    if user and record["user"] != user.lower():
+        return None
+    if record.get("machine") and (machine or {}).get("machine") != record["machine"]:
+        return None
+    return record
+
+
+def forget_saved(config, record):
+    # A CLI command may have replaced the sign-in while the service was running.
+    path = login_path(config)
+    try:
+        if (
+            not path.is_symlink()
+            and json.loads(path.read_text()).get("id") == record["id"]
+        ):
+            path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+
+
 class Portal:
     """Isolated in-memory dashboard login. Never forward a login across hosts."""
 
     def __init__(self, url, certificate=None):
         self.url = address(url)
         self.certificate = certificate
+        self.saved = None
+        self.saved_dir = None
         self.cookies = http.cookiejar.CookieJar()
         self.renew_after = None
         handlers = [DirectOnly(), HTTPCookieProcessor(self.cookies)]
@@ -263,6 +315,15 @@ class Portal:
         self.opener = build_opener(*handlers)
 
     def call(self, endpoint, data=None):
+        try:
+            return self._request(endpoint, data)
+        except PermissionError:
+            if endpoint != "client-info" or not self.saved:
+                raise
+            self.resume(self.saved_dir, self.saved)
+            return self._request("client-info")
+
+    def _request(self, endpoint, data=None):
         # The launcher's normal status poll drives renewal. Do not retry
         # rejected credentials or sign in again with a stored password.
         if (
@@ -305,10 +366,72 @@ class Portal:
         self.call("login", dict(name=name, password=password, launcher=True))
         return self.call("client-info")
 
+    def remember(self, config, profile, kind, machine=None):
+        if not profile.get("persistent_days"):
+            return False
+        hostname = socket.gethostname()[:100]
+        body = dict(kind=kind, device=hostname if label(hostname) else "Linux")
+        if machine and machine.get("server") == self.url:
+            body.update(machine=machine["machine"], key=machine["token"])
+        old = saved_login(config, self.url, machine=machine)
+        response = self.call("remember-launcher", body)
+        record = dict(
+            id=response["id"],
+            secret=response["secret"],
+            server=self.url,
+            user=profile["me"]["name"],
+            machine=body.get("machine"),
+        )
+        try:
+            private_json(login_path(config), record)
+        except OSError:
+            # A failed disk write must not leave a reusable grant behind.
+            try:
+                self.call("forget-launcher", dict(secret=record["secret"]))
+            except (OSError, ValueError):
+                pass
+            raise
+        self.saved, self.saved_dir = record, config
+        if old and old["id"] != record["id"]:
+            try:
+                self.call("forget-launcher", dict(secret=old["secret"]))
+            except (OSError, ValueError):
+                pass
+        return True
+
+    def resume(self, config, record):
+        if record["server"] != self.url:
+            raise ValueError("Saved server does not match.")
+        self.renew_after = None
+        try:
+            self._request("resume-launcher", dict(secret=record["secret"]))
+        except PermissionError:
+            forget_saved(config, record)
+            self.saved = None
+            raise
+        self.saved, self.saved_dir = record, config
+
+    def restore(self, config, record):
+        self.resume(config, record)
+        profile = self._request("client-info")
+        if profile["me"]["name"] != record["user"]:
+            self.logout()
+            raise PermissionError("The saved account changed. Sign in again.")
+        return profile
+
+    def forget_local(self):
+        if self.saved:
+            forget_saved(self.saved_dir, self.saved)
+
     def logout(self):
         try:
-            self.call("logout", {})
+            if self.saved:
+                self.forget_local()
+                self.call("forget-launcher", dict(secret=self.saved["secret"]))
+            else:
+                self.call("logout", {})
         finally:
+            self.saved = None
             self.cookies.clear()
             self.renew_after = None
 
@@ -567,6 +690,15 @@ def publisher_python():
     return helper_python("paramiko")
 
 
+def publishing_tools():
+    missing = []
+    if not publisher_python():
+        missing.append("paramiko")
+    if not websocket_client():
+        missing.append("websockets")
+    return missing
+
+
 def terminal_python():
     return helper_python("terminado")
 
@@ -630,6 +762,185 @@ def local_folder(root):
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError("Choose a local directory.")
     return [info.st_dev, info.st_ino]
+
+
+def folder_scope(machine, user):
+    return dict(
+        server=machine["server"],
+        machine=machine["machine"],
+        user=user,
+        registration=hashlib.sha256(machine["token"].encode()).hexdigest(),
+    )
+
+
+def approved_roots(config, machine, user):
+    path = config / "approved-parents.json"
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text())
+    return data["roots"] if data.get("scope") == folder_scope(machine, user) else {}
+
+
+def change_parent(config, machine, user, *, path=None, desktop=False, remove=None):
+    roots = approved_roots(config, machine, user)
+    if remove:
+        if remove not in roots:
+            raise ValueError("Select an approved parent.")
+        del roots[remove]
+    else:
+        directory = local_folder(path)
+        if len(roots) >= 32 or any(
+            r["path"] == str(path) or Path(r["path"]).name == path.name
+            for r in roots.values()
+        ):
+            raise ValueError(
+                "Choose a different parent name or remove the previous approval first."
+            )
+        roots[secrets.token_hex(16)] = dict(
+            path=str(path), directory=directory, desktop=desktop
+        )
+    private_json(
+        config / "approved-parents.json",
+        dict(scope=folder_scope(machine, user), roots=roots),
+    )
+
+
+def folder_control(machine):
+    return machine.get("managed", {}).get("grants", {}).get("remote_config") is True
+
+
+def child_directory(parent, relative):
+    """Walk below the locally approved inode without following links or submounts."""
+    if (
+        not isinstance(relative, str)
+        or len(relative) > 512
+        or not all(label(part) for part in relative.split("/"))
+    ):
+        raise ValueError("Choose an existing subfolder.")
+    root = Path(parent["path"])
+    if local_folder(root) != parent["directory"]:
+        raise ValueError("Approved parent has changed.")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+
+    def mount(fd):
+        with open(f"/proc/self/fdinfo/{fd}") as info:
+            for line in info:
+                if line.startswith("mnt_id:"):
+                    return line
+        raise ValueError("Cannot verify mount.")
+
+    fd = os.open(root, flags)
+    try:
+        info = os.fstat(fd)
+        if [info.st_dev, info.st_ino] != parent["directory"]:
+            raise ValueError("Parent replaced.")
+        original = mount(fd)
+        for part in relative.split("/"):
+            nxt = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            if mount(fd) != original:
+                raise ValueError("Nested mounts cannot be shared.")
+        info = os.fstat(fd)
+        directory = [info.st_dev, info.st_ino]
+        if directory != local_folder(root / relative):
+            raise ValueError("Folder replaced.")
+        return root / relative, directory
+    finally:
+        os.close(fd)
+
+
+def managed_publication(config, machine, user, roots, request):
+    parent = roots[request["source"]]
+    if (
+        type(request["desktop"]) is not bool
+        or request["desktop"]
+        and parent.get("desktop") is not True
+    ):
+        raise ValueError("Desktop access not approved.")
+    path, directory = child_directory(parent, request["path"])
+    nonce = request["id"]
+    if not isinstance(nonce, str) or not re.fullmatch("[0-9a-f]{32}", nonce):
+        raise ValueError("Invalid folder request.")
+    # Keep the first accepted inode across restarts. A replacement needs a new request.
+    pin = config / "managed-folders" / (nonce + ".json")
+    record = dict(
+        parent=request["source"],
+        root=str(path),
+        directory=directory,
+        desktop=request["desktop"],
+    )
+    if pin.exists():
+        if json.loads(pin.read_text()) != record:
+            raise ValueError("Folder changed.")
+    else:
+        private_json(pin, record)
+    return dict(
+        root=str(path),
+        kind="local",
+        name=path.name,
+        parent=request["source"],
+        publication=dict(
+            machine=machine["machine"],
+            server=machine["server"],
+            user=user,
+            desktop=request["desktop"],
+            directory=directory,
+            id=nonce,
+        ),
+    )
+
+
+def folder_plan(config, machine, portal, profile, status):
+    """Validate both sides of each request again on every launcher poll."""
+    if (
+        not folder_control(machine)
+        or machine.get("server") != portal.url
+        or not profile.get("can_publish")
+    ):
+        return {}, {}, {}
+    user = profile["me"]["name"]
+    roots = approved_roots(config, machine, user)
+    offers = {
+        x["share"]: x
+        for x in profile["locations"]
+        if x.get("share")
+        and x.get("machine") != machine["machine"]
+        and label(x["name"])
+    }
+    response = portal.call(
+        "folder-sync",
+        dict(
+            machine=machine["machine"],
+            key=machine["token"],
+            status=status,
+            roots=[
+                dict(id=k, name=Path(v["path"]).name, desktop=v["desktop"])
+                for k, v in roots.items()
+            ],
+            shares=[dict(id=k, name=v["name"]) for k, v in list(offers.items())[:128]],
+        ),
+    )
+    mounts, publications, results = {}, {}, {}
+    for r in response["requests"]:
+        key = r["id"]
+        results[key] = "Unavailable"
+        if r["op"] == "mount":
+            item = offers.get(r["source"])
+            if item and item.get("available"):
+                mounts[key] = item
+        elif r["op"] == "publish" and (
+            not r.get("desktop") or profile.get("desktop_mounts")
+        ):
+            try:
+                publications[key] = managed_publication(config, machine, user, roots, r)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                results[key] = "Check folder"
+    if publications and publishing_tools():
+        for key in publications:
+            results[key] = "Install tools"
+        publications.clear()
+    return mounts, publications, results
 
 
 def folder_connection(origin, pem, endpoint):
@@ -1197,7 +1508,7 @@ def provision(path, kind, target, prepare=None):
         print(
             "Dashboard administrators can change settings later, including automatic startup, monitoring, unrestricted agent commands, remote terminal"
             + (" and desktop control" if kind == "client" else "")
-            + ", even if currently off. This grants access to this Linux account.",
+            + ", even if currently off. This grants access to this Linux account. Folder controls can connect shared folders and publish subfolders of locally approved parents.",
             flush=True,
         )
     if any(

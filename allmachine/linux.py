@@ -170,6 +170,7 @@ class Window(W.QWidget if W else object):
         self.nearby = False
         self.closing = False
         self.polling = False
+        self.resume_at = 0 if client.login_path(config_dir).is_file() else None
         self.generation = 0
         self.pausing = False
         self.auto_pending = False
@@ -187,6 +188,10 @@ class Window(W.QWidget if W else object):
         self.tunnels = {}
         self.publishers = {}
         self.publish_status = {}
+        self.managed_shares = {}
+        self.managed_publications = {}
+        self.folder_status = {}
+        self.folder_generation = 0
         self.mount_links = client.MountLinks(config_dir, Path.home())
         self.shortcuts = {}
         self.setting_up = False
@@ -381,7 +386,18 @@ class Window(W.QWidget if W else object):
         self.session_note = text("", "subtle")
         self.session_note.hide()
         p.addWidget(self.session_note)
-        self.remember = checkbox("Remember password in the Linux keyring")
+        self.stay = checkbox(
+            "Keep me signed in after updates and restarts",
+            self.cfg.get("persist_login", True),
+        )
+        p.addWidget(self.stay)
+        p.addWidget(
+            text(
+                "Saves a revocable sign-in on this PC. Manage it in Dashboard → Settings → My account.",
+                "subtle",
+            )
+        )
+        self.remember = checkbox("Also save password in the Linux keyring")
         self.remember.clicked.connect(self.prepare_keyring)
         self.forget_password_btn = button("Forget password", self.forget_password)
         self.username.textChanged.connect(self.login_changed)
@@ -489,6 +505,7 @@ class Window(W.QWidget if W else object):
             self.cert_path,
             self.cert_button,
             self.remember,
+            self.stay,
         ]
         p.addWidget(text("Server address", "section"))
         p.addWidget(self.server)
@@ -547,9 +564,10 @@ class Window(W.QWidget if W else object):
         if filename:
             self.cert_path.setText(filename)
 
-    def sign_in(self):
+    def sign_in(self, *, automatic=False):
         if self.portal or not self.login.isEnabled():
             return
+        self.resume_at = None
         try:
             url = client.address(self.server.text())
             name = self.username.text().strip()
@@ -560,8 +578,14 @@ class Window(W.QWidget if W else object):
             )
             identity = [url, name.lower()]
             saved = identity in self.cfg.get("saved_logins", [])
-            remember = self.remember.isChecked()
-            if not name or (not password and not saved):
+            remember = self.remember.isChecked() and not automatic
+            persistent = self.stay.isChecked()
+            record = None
+            if automatic:
+                record = client.saved_login(self.path.parent, url, name, self.machine)
+                if not record or not persistent:
+                    return
+            if not name or (not automatic and not password and not saved):
                 raise ValueError("Enter your username and password.")
             portal = client.Portal(
                 url, Path(cert_path).read_text() if cert_path else None
@@ -577,6 +601,9 @@ class Window(W.QWidget if W else object):
         mode = self.mode.currentData()
 
         def connect():
+            if record:
+                profile = portal.restore(self.path.parent, record)
+                return profile, client.reachable(profile), None
             profile = portal.sign_in(
                 name, password or client.login_keyring("lookup", *identity)
             )
@@ -586,6 +613,21 @@ class Window(W.QWidget if W else object):
                     client.login_keyring("store", *identity, password)
                 except ValueError:
                     warning = "Signed in, but the password could not be saved. Check your Linux keyring."
+            if not persistent:
+                previous = client.saved_login(
+                    self.path.parent, url, machine=self.machine
+                )
+                if previous:
+                    client.forget_saved(self.path.parent, previous)
+                    try:
+                        portal.call("forget-launcher", dict(secret=previous["secret"]))
+                    except (OSError, ValueError):
+                        warning = "Revoke the previous sign-in under My account."
+            if persistent and profile.get("persistent_days"):
+                try:
+                    portal.remember(self.path.parent, profile, "desktop", self.machine)
+                except (OSError, ValueError):
+                    warning = "Signed in for this session. Could not save the sign-in on this PC."
             return profile, client.reachable(profile), warning
 
         def connected(result):
@@ -596,7 +638,13 @@ class Window(W.QWidget if W else object):
                 self.cfg.setdefault("saved_logins", []).append(identity)
             self.forget_password_btn.setEnabled(True)
             self.login_changed()
-            self.cfg.update(server=url, username=name, mode=mode, cert_path=cert_path)
+            self.cfg.update(
+                server=url,
+                username=name,
+                mode=mode,
+                cert_path=cert_path,
+                persist_login=persistent,
+            )
             self.save()
             self.server.setText(url)
             for field in self.auth_fields:
@@ -632,7 +680,18 @@ class Window(W.QWidget if W else object):
                 field.setEnabled(True)
             self.login.setEnabled(True)
             self.forget_password_btn.setEnabled(True)
-            self.failed(exc)
+            if (
+                automatic
+                and isinstance(exc, OSError)
+                and not isinstance(exc, PermissionError)
+            ):
+                self.resume_at = time.monotonic() + 15
+                self.report(
+                    "Could not restore sign-in. Retrying when the server is available.",
+                    True,
+                )
+            else:
+                self.failed(exc)
 
         self.background(connect, connected, fail)
 
@@ -736,7 +795,7 @@ class Window(W.QWidget if W else object):
             # Expired browser credentials do not revoke the machine key.
             self.pause_desktop()
             self.pause_terminal()
-            self.finish_sign_out()
+            self.finish_sign_out(expired=True)
             return
         prompt = None
         if (
@@ -758,7 +817,7 @@ class Window(W.QWidget if W else object):
             prompt=prompt,
         )
 
-    def finish_sign_out(self):
+    def finish_sign_out(self, *, expired=False):
         self.auto_pending = False
         self.close_shares()
         self.generation += 1
@@ -768,8 +827,16 @@ class Window(W.QWidget if W else object):
         self.nearby = False
         self.polling = False
         self.connections.clear()
-        if portal:
-            self.background(portal.logout, lambda _: None, lambda _: None)
+        if portal and (not expired or portal.saved):
+            portal.forget_local()
+            self.background(
+                portal.logout,
+                lambda _: None,
+                lambda _: self.report(
+                    "Signed out locally. Revoke the saved sign-in in My account if the server is offline.",
+                    True,
+                ),
+            )
         for field in self.auth_fields:
             field.setEnabled(True)
         self.login.show()
@@ -871,7 +938,10 @@ class Window(W.QWidget if W else object):
                 "subtle",
             )
         )
-        p.addWidget(text("Shared and local folders", "section"))
+        self.parents_button = button("Approved parents", self.edit_parents)
+        p.addLayout(
+            row(text("Shared and local folders", "section"), None, self.parents_button)
+        )
         self.locations = W.QComboBox()
         self.locations.setPlaceholderText("No folders added")
         self.locations.currentIndexChanged.connect(self.scan)
@@ -975,6 +1045,157 @@ class Window(W.QWidget if W else object):
         self.locations.blockSignals(False)
         self.scan()
 
+    def edit_parents(self):
+        if not self.can_publish():
+            self.report("Register and sign in with folder access first.", True)
+            return
+        machine, user = self.machine, self.profile["me"]["name"]
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Approved parent folders")
+        dialog.setMinimumWidth(490)
+        layout = W.QVBoxLayout(dialog)
+        layout.addWidget(
+            text(
+                "With Remote configuration on, admins can share existing subfolders under these parents. People with folder access can edit and delete files. Choose dedicated project directories."
+            )
+        )
+        entries = W.QListWidget()
+        layout.addWidget(entries)
+        desktop = W.QCheckBox(
+            "Also allow admins to grant edit access to everyone on the shared desktop"
+        )
+        layout.addWidget(desktop)
+        notice = text("", "subtle")
+        layout.addWidget(notice)
+
+        def refresh():
+            entries.clear()
+            for key, root in client.approved_roots(
+                self.path.parent, machine, user
+            ).items():
+                item = W.QListWidgetItem(
+                    root["path"] + (" · Desktop allowed" if root["desktop"] else "")
+                )
+                item.setData(C.Qt.UserRole, key)
+                entries.addItem(item)
+            notice.setText(
+                "Remote configuration is on."
+                if client.folder_control(machine)
+                else "Remote configuration is off. Enable it in Preferences to use these approvals."
+            )
+
+        def change(remove=False):
+            try:
+                entry = entries.currentItem()
+                if remove and not entry:
+                    return
+                if remove:
+                    options = dict(remove=entry.data(C.Qt.UserRole))
+                else:
+                    path = W.QFileDialog.getExistingDirectory(
+                        dialog,
+                        "Approve a parent folder",
+                        str(Path.home()),
+                        W.QFileDialog.DontResolveSymlinks,
+                    )
+                    if not path or not choose(
+                        "Approve parent",
+                        f"Allow dashboard administrators to share subfolders inside {path}? Folder users can edit or delete files."
+                        + (
+                            " Administrators may also allow everyone on the shared desktop to edit them."
+                            if desktop.isChecked()
+                            else ""
+                        ),
+                    ):
+                        return
+                    options = dict(path=Path(path), desktop=desktop.isChecked())
+                if (
+                    not self.can_publish()
+                    or self.machine != machine
+                    or self.profile["me"]["name"] != user
+                ):
+                    dialog.reject()
+                    return
+                if not remove and (missing := client.publishing_tools()):
+
+                    def approved():
+                        if (
+                            self.machine == machine
+                            and self.can_publish()
+                            and self.profile["me"]["name"] == user
+                        ):
+                            client.change_parent(
+                                self.path.parent, machine, user, **options
+                            )
+                            self.folder_generation += 1
+                            self.last_sync = 0
+                            self.report("Parent folder approved.")
+
+                    dialog.accept()
+                    self.install_publishing_tools(missing, approved)
+                    return
+                client.change_parent(self.path.parent, machine, user, **options)
+                desktop.setChecked(False)
+                self.folder_generation += 1
+                if remove:
+                    parent = entry.data(C.Qt.UserRole)
+                    for key, item in list(self.managed_publications.items()):
+                        if item.get("parent") == parent:
+                            self.stop_publication(item)
+                            self.managed_publications.pop(key)
+                self.last_sync = 0
+                refresh()
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                notice.setText(str(exc))
+
+        layout.addLayout(
+            row(
+                button("Approve folder", change, True),
+                button("Remove approval", lambda: change(True)),
+                None,
+                button("Done", dialog.accept),
+            )
+        )
+        refresh()
+        dialog.exec()
+
+    def apply_folders(self, mounts, pubs, status):
+        for key, item in self.managed_publications.items():
+            if item != pubs.get(key):
+                self.stop_publication(item)
+        for key, name in self.managed_shares.items():
+            if name != mounts.get(key, {}).get("name"):
+                self.drop_share(name)
+        self.managed_shares = {}
+        self.managed_publications = {}
+        for key, item in mounts.items():
+            name = item["name"]
+            if self.approval(item) in self.cfg["shares"]:
+                status[key] = "Already local"
+                continue
+            if client.requirements():
+                status[key] = "Install tools"
+                continue
+            self.managed_shares[key] = name
+            self.connect_share(item, remember=False)
+            status[key] = "Connected" if name in self.connections else "Starting"
+        for key, item in pubs.items():
+            root = item["root"]
+            if any(
+                x.get("root") == root and x.get("publication")
+                for x in self.cfg["places"]
+            ):
+                status[key] = "Already local"
+                continue
+            self.managed_publications[key] = item
+            self.start_publication(item)
+            status[key] = (
+                "Shared"
+                if self.publish_status.get(root) == "Shared through Allmachine"
+                else "Starting"
+            )
+        self.folder_status = status
+
     def add_folder(self):
         folder = W.QFileDialog.getExistingDirectory(
             self, "Select the folder containing your projects"
@@ -1020,7 +1241,7 @@ class Window(W.QWidget if W else object):
         return next(
             (
                 place
-                for place in self.cfg["places"]
+                for place in [*self.cfg["places"], *self.managed_publications.values()]
                 if place["name"] == item.get("folder")
                 and place["root"] in self.publishers
                 and self.publication_matches(place)
@@ -1148,41 +1369,39 @@ class Window(W.QWidget if W else object):
                 self.save_local(item, adding)
                 self.start_publication(item)
 
-            if not missing:
-                start()
-                return
-            if self.setting_up or not choose(
-                "Install sharing tools?",
-                "Install "
-                + ", ".join(missing)
-                + " in your user environment to serve this folder? Linux may request approval for Python support.",
-            ):
-                return
-            self.setting_up = True
-            self.refresh_controls()
-            self.report("Installing sharing tools…")
-
-            def complete(error):
-                self.setting_up = False
-                self.refresh_controls()
-                if error:
-                    self.failed(error)
-                else:
-                    start()
-
-            self.background(
-                lambda: client.setup_tools(missing, screen=True), complete, complete
-            )
+            self.install_publishing_tools(missing, start)
 
         def inspect():
-            missing = []
-            if not client.publisher_python():
-                missing.append("paramiko")
-            if not client.websocket_client():
-                missing.append("websockets")
-            return client.local_folder(item["root"]), missing
+            return client.local_folder(item["root"]), client.publishing_tools()
 
         self.background(inspect, ready)
+
+    def install_publishing_tools(self, missing, start):
+        if not missing:
+            start()
+            return
+        if self.setting_up or not choose(
+            "Install sharing tools?",
+            "Install "
+            + ", ".join(missing)
+            + " in your user environment for folder sharing? Linux may request approval for Python support.",
+        ):
+            return
+        self.setting_up = True
+        self.refresh_controls()
+        self.report("Installing sharing tools…")
+
+        def complete(error):
+            self.setting_up = False
+            self.refresh_controls()
+            if error:
+                self.failed(error)
+            else:
+                start()
+
+        self.background(
+            lambda: client.setup_tools(missing, screen=True), complete, complete
+        )
 
     def stop_publication(self, item):
         publisher = self.publishers.pop(item["root"], None)
@@ -1411,6 +1630,8 @@ class Window(W.QWidget if W else object):
                 self.report(f"Could not remove the shortcut for {name}. {exc}", True)
 
     def close_shares(self):
+        self.folder_generation += 1
+        self.apply_folders({}, {}, {})
         for item in self.cfg["places"]:
             self.stop_publication(item)
         for name in list(self.tunnels):
@@ -1636,6 +1857,21 @@ class Window(W.QWidget if W else object):
                     + ". Reconnecting… Reopen files after a disconnect.",
                     True,
                 )
+        if (
+            self.resume_at is not None
+            and time.monotonic() >= self.resume_at
+            and not self.portal
+            and not self.pausing
+            and not self.installing
+        ):
+            if (
+                self.password.text()
+                or self.server.text() != self.cfg.get("server")
+                or self.username.text() != self.cfg.get("username")
+            ):
+                self.resume_at = None
+            else:
+                self.sign_in(automatic=True)
         self.sync_device()
         if self.portal and time.monotonic() - self.last_sync >= 9:
             self.sync()
@@ -1648,15 +1884,35 @@ class Window(W.QWidget if W else object):
         self.last_sync = time.monotonic()
         self.polling = True
 
+        machine = self.machine
+        generation = self.folder_generation
+        status = dict(self.folder_status)
+        browse = self.cfg["mode"] == "browser"
+
         def fetch():
             profile = portal.call("client-info")
-            return profile, portal.call("state")["machines"], client.reachable(profile)
+            plan = ({}, {}, {})
+            if not browse:
+                try:
+                    plan = client.folder_plan(
+                        self.path.parent, machine, portal, profile, status
+                    )
+                except PermissionError:
+                    raise
+                except (ValueError, OSError) as exc:
+                    self.pending.put((self.failed, exc))
+            return (
+                profile,
+                portal.call("state")["machines"],
+                client.reachable(profile),
+                plan,
+            )
 
         def display(result):
             if self.portal is not portal:
                 return
             self.polling = False
-            profile, machines, nearby = result
+            profile, machines, nearby, plan = result
 
             def roots(data):
                 return [
@@ -1695,6 +1951,10 @@ class Window(W.QWidget if W else object):
             if changed:
                 self.refresh_places()
             self.auto_mount()
+            if generation == self.folder_generation and machine.get(
+                "token"
+            ) == self.machine.get("token"):
+                self.apply_folders(*plan)
             self.server_list.clear()
             for item in machines:
                 values = item.get("metrics", {})
@@ -2028,6 +2288,10 @@ class Window(W.QWidget if W else object):
             self.machine = machine
             self.load_management()
             self.next_device_poll = 0
+            self.folder_generation += 1
+            if not config:
+                self.apply_folders({}, {}, {})
+            self.last_sync = 0
             self.report("Machine preferences saved.")
         except OSError as exc:
             self.failed(exc)
@@ -2515,7 +2779,11 @@ class Window(W.QWidget if W else object):
         self.session_note.setVisible(bool(self.portal))
         if self.portal:
             self.session_note.setText(
-                "Your sign-in renews while this launcher stays connected."
+                "Your sign-in renews while connected. This PC restores it for up to "
+                + str(self.profile.get("persistent_days", 30))
+                + " days offline."
+                if self.profile.get("persistent_days") and self.portal.saved
+                else "Your sign-in renews while this launcher stays connected."
                 if self.profile.get("renew_launcher")
                 else "This server uses a fixed sign-in timeout. Sign in again when it expires."
             )
@@ -2583,7 +2851,9 @@ class Window(W.QWidget if W else object):
         self.machine_name.setEnabled(not registered)
         if registered:
             self.machine_id.setText(self.machine["machine"])
-            self.machine_name.setText(self.machine["name"])
+            self.machine_name.setText(
+                self.machine.get("name") or self.machine["machine"]
+            )
         self.worker_note.setText(
             (
                 "Registered · " + self.machine["server"]
@@ -2694,6 +2964,8 @@ class Window(W.QWidget if W else object):
                 place.pop("publication", None)
             if self.machine_service("autostart"):
                 client.gui_autostart(False)
+            self.folder_generation += 1
+            self.apply_folders({}, {}, {})
             self.machine = {}
             self.load_management()
             self.auto_pending = False

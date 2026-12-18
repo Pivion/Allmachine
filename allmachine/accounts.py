@@ -16,6 +16,7 @@ SESSION_SECONDS = 12 * 3600
 # A dot is outside token_urlsafe's alphabet. The full value (including the
 # marker) is hashed so a browser cookie cannot be converted into a launcher one.
 LAUNCHER_PREFIX = "launcher."
+RESTORED_PREFIX = LAUNCHER_PREFIX + "restored."
 ROLES = ("viewer", "operator", "admin")
 
 
@@ -77,6 +78,19 @@ class Accounts:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, value TEXT)"
             )
+            db.execute("""CREATE TABLE IF NOT EXISTS launcher_logins(
+                id TEXT PRIMARY KEY, secret BLOB UNIQUE, name TEXT, origin TEXT,
+                kind TEXT, device TEXT, machine TEXT, last_used INT, expires INT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS launcher_sessions(
+                token BLOB PRIMARY KEY, login TEXT)""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS forget_launcher AFTER DELETE ON launcher_logins
+                BEGIN
+                    DELETE FROM sessions WHERE token IN (SELECT token FROM launcher_sessions WHERE login=OLD.id);
+                    DELETE FROM launcher_sessions WHERE login=OLD.id;
+                END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS unlink_session AFTER DELETE ON sessions
+                BEGIN DELETE FROM launcher_sessions WHERE token=OLD.token; END""")
+            db.execute("DELETE FROM launcher_logins WHERE expires<=?", (time.time(),))
             if not demo and not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
                 self.token = setup_token or secrets.token_urlsafe(32)
                 if setup_token is None:
@@ -84,8 +98,8 @@ class Accounts:
                         "Allmachine setup token (single use): " + self.token, flush=True
                     )
 
-    def user(self, cookie):
-        if not cookie:
+    def user(self, cookie, *, launcher=False):
+        if not cookie or (cookie.startswith(RESTORED_PREFIX) and not launcher):
             return None
         return self.session_user(digest(cookie))
 
@@ -107,9 +121,130 @@ class Accounts:
 
     def logout(self, token):
         with transaction(self.path) as db:
+            db.execute(
+                "DELETE FROM launcher_logins WHERE id IN (SELECT login FROM launcher_sessions WHERE token=?)",
+                (digest(token),),
+            )
             db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
 
-    def renew_launcher(self, token, lifetime):
+    def remember(self, token, origin, body, sites, machines):
+        from . import registry
+        from .common import label
+
+        if not token.startswith(LAUNCHER_PREFIX) or token.startswith(RESTORED_PREFIX):
+            raise HTTPException(403, "Sign in to the launcher first.")
+        kind, device = body.get("kind"), body.get("device")
+        if kind not in ("cli", "desktop") or not label(device):
+            raise HTTPException(400, "Invalid launcher identity.")
+        machine = body.get("machine")
+        with transaction(self.path) as db:
+            if machine is not None:
+                key = body.get("key")
+                if (
+                    not label(machine)
+                    or not isinstance(key, str)
+                    or not registry.authorized(machines.get(machine), "Bearer " + key)
+                ):
+                    raise HTTPException(403, "Invalid machine registration.")
+            now = int(time.time())
+            row = db.execute(
+                "SELECT u.name,u.role FROM users u JOIN sessions s USING(name) WHERE token=? AND expires>?",
+                (digest(token), now),
+            ).fetchone()
+            if (
+                not row
+                or not sites.general["renew_launchers"]
+                or not sites.permits("client_access", row)
+            ):
+                raise HTTPException(403, "Persistent sign-in is unavailable.")
+            if db.execute(
+                "SELECT 1 FROM launcher_sessions WHERE token=?", (digest(token),)
+            ).fetchone():
+                raise HTTPException(409, "Sign-in already saved.")
+            secret = secrets.token_urlsafe(48)
+            key_id = secrets.token_hex(16)
+            expires = now + sites.general["launcher_days"] * 86400
+            db.execute(
+                "INSERT INTO launcher_logins VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    key_id,
+                    digest(secret),
+                    row["name"],
+                    origin,
+                    kind,
+                    device,
+                    machine,
+                    now,
+                    expires,
+                ),
+            )
+            db.execute(
+                "INSERT INTO launcher_sessions VALUES (?,?)", (digest(token), key_id)
+            )
+            return dict(id=key_id, secret=secret)
+
+    def resume(self, secret, origin, sites, lifetime):
+        if not isinstance(secret, str) or len(secret) != 64:
+            raise HTTPException(401, "Sign in again.")
+        with transaction(self.path) as db:
+            now = int(time.time())
+            row = db.execute(
+                """SELECT l.id,l.name,u.role FROM launcher_logins l JOIN users u USING(name)
+              WHERE l.secret=? AND l.origin=? AND l.expires>?""",
+                (digest(secret), origin, now),
+            ).fetchone()
+            if (
+                not row
+                or not sites.general["renew_launchers"]
+                or not sites.permits("client_access", row)
+            ):
+                raise HTTPException(401, "This saved sign-in is no longer valid.")
+            sid = RESTORED_PREFIX + secrets.token_urlsafe(32)
+            db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+            db.execute(
+                "INSERT INTO sessions VALUES (?,?,?)",
+                (digest(sid), row["name"], now + lifetime),
+            )
+            db.execute(
+                "INSERT INTO launcher_sessions VALUES (?,?)", (digest(sid), row["id"])
+            )
+            db.execute(
+                "UPDATE launcher_logins SET last_used=?,expires=? WHERE id=?",
+                (now, now + sites.general["launcher_days"] * 86400, row["id"]),
+            )
+        return sid
+
+    def saved(self, user):
+        with transaction(self.path) as db:
+            db.execute("DELETE FROM launcher_logins WHERE expires<=?", (time.time(),))
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT id,name,origin,kind,device,machine,last_used,expires
+                FROM launcher_logins WHERE name=? OR ? ORDER BY last_used DESC""",
+                    (user["name"], user["role"] == "admin"),
+                )
+            ]
+
+    def revoke(self, user, key_id):
+        if not isinstance(key_id, str):
+            raise HTTPException(400, "Select a saved sign-in.")
+        with transaction(self.path) as db:
+            if not db.execute(
+                "DELETE FROM launcher_logins WHERE id=? AND (name=? OR ?)",
+                (key_id, user["name"], user["role"] == "admin"),
+            ).rowcount:
+                raise HTTPException(404, "Saved sign-in no longer available.")
+
+    def forget_secret(self, secret, origin):
+        if isinstance(secret, str) and len(secret) == 64:
+            with transaction(self.path) as db:
+                db.execute(
+                    "DELETE FROM launcher_logins WHERE secret=? AND origin=?",
+                    (digest(secret), origin),
+                )
+
+    def renew_launcher(self, token, lifetime, days=30):
         if not token.startswith(LAUNCHER_PREFIX):
             raise HTTPException(403, "Only a Linux launcher session can renew.")
         with transaction(self.path) as db:
@@ -122,6 +257,11 @@ class Accounts:
             )
             if not changed.rowcount:
                 raise HTTPException(401, "Session expired. Sign in again.")
+            db.execute(
+                """UPDATE launcher_logins SET last_used=?,expires=? WHERE expires>? AND
+                 id IN (SELECT login FROM launcher_sessions WHERE token=?)""",
+                (int(now), int(now) + days * 86400, now, digest(token)),
+            )
 
     def change(
         self,
@@ -196,6 +336,7 @@ class Accounts:
                         )
                     else:
                         raise HTTPException(400, "Invalid account operation.")
+                    db.execute("DELETE FROM launcher_logins WHERE name=?", (name,))
                     db.execute("DELETE FROM sessions WHERE name=?", (name,))
                     return None
                 else:
@@ -223,3 +364,4 @@ class Accounts:
             "INSERT OR REPLACE INTO users VALUES (?,?,?,?)", (name, role, salt, pw)
         )
         db.execute("DELETE FROM sessions WHERE name=?", (name,))
+        db.execute("DELETE FROM launcher_logins WHERE name=?", (name,))

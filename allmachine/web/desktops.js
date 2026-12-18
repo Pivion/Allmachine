@@ -61,7 +61,15 @@ function renderDesktops(model){
     const edit=actionButton("Edit",()=>desktopEditor(item));
     edit.disabled=unavailable;
     actions.append(edit);
-    if(item.outdated)command("Apply update","apply");
+    if(item.outdated)command("Apply image update","apply");
+    if(item.apps_checked)info.textContent+=" · Apps checked "+new Date(item.apps_checked*1000).toLocaleString();
+    const updateApps=actionButton("Update apps",async()=>{
+      const hermes=item.options.apps.includes("hermes")?" Hermes will also update its installation in the home folder.":"";
+      if(!confirm("Check for and install updates to the selected apps on "+item.name+"? This recreates the desktop using the installed image and starts it. Save your work first. Windows close and changes outside the home and shared folders are discarded."+hermes))return;
+      await desktopOperation({op:"update-apps",id:item.id});
+    });
+    updateApps.disabled=unavailable||item.status==="updating"||!item.options.apps.length;
+    actions.append(updateApps);
     const recreate=actionButton("Recreate",()=>chooseApps("recreate",item));
     const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
     recreate.disabled=remove.disabled=unavailable;

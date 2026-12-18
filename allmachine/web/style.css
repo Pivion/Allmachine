@@ -286,3 +286,15 @@ label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
 .limit-line{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
 .limit-line input{width:96px}
 @media(max-width:520px){#integrationsDialog{padding:15px}.install-grid{grid-template-columns:1fr}.launcher-choice button{padding:10px}.launcher-choice small{font-size:12px}}
+
+header a.brand,header a.brand:hover,[data-theme=dark] header a.brand:hover{border:0;background:transparent;padding:0;color:inherit}
+header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
+
+#machineFolders{width:min(500px,94vw);overflow-wrap:anywhere}
+#machineFolders form{display:grid;gap:12px;padding:18px 0 6px;border-top:1px solid var(--line)}
+#machineFolders label:not(.check){display:grid;gap:5px;min-width:0}
+#machineFolders :is(select,input:not([type=checkbox])){width:100%;min-width:0}
+#machineFolders .primary{justify-self:start}
+#folderMachine{min-width:0;flex:1;margin:0}
+#machineFolders>.controls{margin-top:15px;justify-content:space-between}
+#machineFolders .member small{display:block}

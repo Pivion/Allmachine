@@ -90,3 +90,60 @@ integrationForm.onsubmit=async event=>{
   }catch(error){note.textContent=error.message;note.hidden=false;}
   finally{if(serial===installSerial)$("#copyInstall").disabled=false;}
 };
+
+function machineFolders(machine,data){
+  const dialog=$("#machineFolders");
+  dialog.dataset.machine=machine.id;
+  const note=$("#folderNotice");
+  const roots=data?.roots||{}, shares=data?.shares||{};
+  const mount=$("#mountSource"), parent=$("#publishSource");
+  const desktop=$("#allowDesktop");
+  const recent=data && Date.now()/1000-data.seen<90;
+  $("#folderMachine").textContent=machine.name+" · Folders";
+  $("#folderUser").textContent=data?"Signed in as "+data.user+" · Last seen "+new Date(data.seen*1000).toLocaleTimeString():"Waiting for a connected launcher";
+  note.textContent=!data?"Enable Remote configuration and sign in with folder access in the updated launcher. On a headless server, run allmachine login.":!recent?"Reconnect the launcher and refresh to add folders.": "Changes apply on the next launcher check. Refresh to see the latest status.";
+  if(data?.requests.some(r=>r.status==="Install tools"))note.textContent="Install missing tools locally under Folders, or run allmachine tools --mount --publish on a headless client.";
+  $("#closeFolders").onclick=()=>dialog.close();
+  async function send(change){
+    const machineId=machine.id;
+    try{
+      const changed=change?await request("device-folders",{machine:machineId,user:data.user,...change}):(await request("settings")).installations[machineId]?.folders;
+      if(dialog.open && dialog.dataset.machine===machineId)machineFolders(machine,changed);
+    }catch(error){note.textContent=error.message;}
+  }
+  $("#reloadFolders").onclick=()=>send();
+  $("#folderRequests").replaceChildren(...(data?.requests||[]).map(r=>{
+    const row=el("div",undefined,"member"), info=el("div",undefined,"entryInfo");
+    const title=r.name+(r.path?"/"+r.path:"");
+    const stop=r.op==="mount"?"Disconnect":"Stop sharing";
+    info.append(el("strong",title),el("small",(r.op==="mount"?"Connection":r.desktop?"Share + desktop":"Share")+" · "+r.status));
+    row.append(info,actionButton(stop,()=>{
+      if(confirm(stop+" "+title+"? Open files may disconnect. The files will stay in place."))send({op:"remove",id:r.id});
+    },"remove"));
+    return row;
+  }));
+  function choices(select,items,form){
+    select.replaceChildren(...Object.entries(items).map(([id,item])=>new Option(item.name,id)));
+    $(form).hidden=!recent||!select.options.length;
+  }
+  choices(mount,shares,"#requestMount");
+  choices(parent,roots,"#requestPublish");
+  $("#publishPath").value="";
+  parent.onchange=()=>{
+    desktop.checked=false;
+    desktop.disabled=!roots[parent.value]?.desktop;
+    $("#allowDesktopRow").hidden=desktop.disabled;
+  };
+  parent.onchange();
+  $("#requestMount").onsubmit=e=>{
+    e.preventDefault();
+    send({op:"mount",source:mount.value});
+  };
+  $("#requestPublish").onsubmit=e=>{
+    e.preventDefault();
+    const path=$("#publishPath").value.trim();
+    if(confirm("Share "+roots[parent.value].name+"/"+path+" from "+machine.name+"? Folder users can edit and delete files."+(desktop.checked?" Everyone on the shared desktop will also have edit access.":"")))
+      send({op:"publish",source:parent.value,path,desktop:desktop.checked});
+  };
+  if(!dialog.open)dialog.showModal();
+}

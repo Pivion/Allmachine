@@ -118,7 +118,9 @@ class Shares:
             if isinstance(identity, Publication):
 
                 async def authorized():
-                    user = await run_in_threadpool(self.accounts.user, sid)
+                    user = await run_in_threadpool(
+                        self.accounts.user, sid, launcher=True
+                    )
                     return (
                         self.permitted(user)
                         and self.sites.resolve(ws) == site
@@ -135,7 +137,7 @@ class Shares:
             pub = self.publications.online.get(identity)
 
             async def allowed():
-                user = await run_in_threadpool(self.accounts.user, sid)
+                user = await run_in_threadpool(self.accounts.user, sid, launcher=True)
                 return (
                     self.permitted(user)
                     and self.sites.resolve(ws) == site

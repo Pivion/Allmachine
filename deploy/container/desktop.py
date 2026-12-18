@@ -99,7 +99,7 @@ async def relay(reader, writer):
 
 async def main():
     try:
-        app_setup.configure()
+        app_setup.configure(desk)
     except Exception as exc:
         step = (
             (BRIDGE / "install.txt").read_text()

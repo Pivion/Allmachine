@@ -17,7 +17,7 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
-from .accounts import LAUNCHER_PREFIX, Accounts, digest, transaction
+from .accounts import LAUNCHER_PREFIX, RESTORED_PREFIX, Accounts, digest, transaction
 from .common import label, web_url
 from .desktops import Desktops as ManagedDesktops
 from .devices import Devices
@@ -426,10 +426,29 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(manifest, wayland_helper=helper) if helper else manifest
                 )
             return Response(payload, media_type="application/zip")
+        restored = sid.startswith(RESTORED_PREFIX)
+        if restored and (
+            not site.secure
+            or action
+            not in (
+                "client-info",
+                "state",
+                "renew-launcher",
+                "share-ticket",
+                "publish-folder",
+                "folder-sync",
+                "work-target",
+                "logout",
+                "login",
+                "resume-launcher",
+                "forget-launcher",
+            )
+        ):
+            raise HTTPException(403, "Sign in directly for this operation.")
         user = (
             {"name": "demo", "role": "admin"}
             if demo
-            else await run_in_threadpool(accounts.user, sid)
+            else await run_in_threadpool(accounts.user, sid, launcher=True)
         )
         admin = user and user["role"] == "admin"
         operator = user and user["role"] in ("admin", "operator")
@@ -484,10 +503,14 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(
                         me=user,
                         locations=locations,
+                        persistent_days=sites.general["launcher_days"]
+                        if sites.general["renew_launchers"]
+                        else 0,
                         renew_launcher=sid.startswith(LAUNCHER_PREFIX)
                         and sites.general["renew_launchers"],
                         can_publish=shares.permitted(user),
-                        desktop_mounts=queue.publications.desktop_enabled(),
+                        desktop_mounts=queue.publications.desktop_enabled()
+                        and sites.permits("desktop_access", user),
                         desktop=current_desktop
                         if sites.permits("desktop_access", user)
                         else None,
@@ -498,12 +521,27 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         can_terminal=sites.general["terminal_access"] != "off",
                         agent_commands=agent.permitted(sites),
                         can_register=bool(
-                            admin and sites.network["primary"].startswith("https://")
+                            admin
+                            and not restored
+                            and sites.network["primary"].startswith("https://")
                         ),
                     )
                 )
             if action == "state":
                 state = await run_in_threadpool(queue.snapshot)
+                if restored:
+                    return JSONResponse(
+                        dict(
+                            machines=[
+                                {
+                                    key: m[key]
+                                    for key in ("id", "name", "online", "metrics")
+                                    if key in m
+                                }
+                                for m in state["machines"]
+                            ]
+                        )
+                    )
                 can_mount = site.secure and shares.permitted(user)
                 catalog = queue.project_catalog(include_private=can_mount)
                 if not can_mount:
@@ -592,13 +630,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 return JSONResponse(
                     dict(
                         users=await run_in_threadpool(accounts.users) if admin else [],
+                        saved_logins=await run_in_threadpool(accounts.saved, user)
+                        if site.secure
+                        else [],
                         roots=list(storage.roots) if admin else [],
                         selected=storage.selected if admin else None,
                         locations=await run_in_threadpool(storage.describe)
                         if admin
                         else [],
                         configuration=sites.describe() if admin else None,
-                        installations=await run_in_threadpool(devices.list)
+                        installations=await run_in_threadpool(
+                            devices.list, folders=shares.permitted(user)
+                        )
                         if admin and site.secure
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
@@ -660,6 +703,19 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     queue.tick, body, request.headers.get("authorization")
                 )
             )
+        if action in ("resume-launcher", "forget-launcher") and not demo:
+            if not site.secure:
+                raise HTTPException(403, "Use HTTPS to restore a launcher session.")
+            if action == "forget-launcher":
+                await run_in_threadpool(
+                    accounts.forget_secret, body.get("secret"), site.origin
+                )
+                return JSONResponse({})
+            lifetime = sites.general["session_hours"] * 3600
+            token = await run_in_threadpool(
+                accounts.resume, body.get("secret"), site.origin, sites, lifetime
+            )
+            return session_response(site, token, lifetime)
         if action in ("device-enroll", "device-poll") and not demo:
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to manage devices.")
@@ -730,6 +786,34 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 setup = devices.options(kind, body["setup"])
             installers[digest(token)] = (now + 600, origin, digest(sid), kind, setup)
             return JSONResponse(dict(url=origin + "/api/install", token=token))
+        if action in ("folder-sync", "device-folders") and not demo:
+            if (
+                not site.secure
+                or not shares.permitted(user)
+                or (action == "device-folders" and not admin)
+            ):
+                raise HTTPException(
+                    403, "Folder management requires an approved HTTPS session."
+                )
+            return JSONResponse(
+                await run_in_threadpool(
+                    devices.folders,
+                    body,
+                    user,
+                    sync=action == "folder-sync",
+                    desktop=queue.publications.desktop_enabled()
+                    and sites.permits("desktop_access", user),
+                )
+            )
+        if action == "remember-launcher" and not demo and site.secure:
+            return JSONResponse(
+                await run_in_threadpool(
+                    accounts.remember, sid, site.origin, body, sites, queue.machines
+                )
+            )
+        if action == "revoke-launcher" and not demo and site.secure:
+            await run_in_threadpool(accounts.revoke, user, body.get("id"))
+            return JSONResponse({})
         if action == "renew-launcher" and not demo:
             if (
                 not site.secure
@@ -740,7 +824,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             if not sites.general["renew_launchers"]:
                 return JSONResponse({"disabled": True})
             lifetime = sites.general["session_hours"] * 3600
-            await run_in_threadpool(accounts.renew_launcher, sid, lifetime)
+            await run_in_threadpool(
+                accounts.renew_launcher, sid, lifetime, sites.general["launcher_days"]
+            )
             return session_response(site, sid, lifetime)
         if action == "logout":
             await run_in_threadpool(accounts.logout, sid)
@@ -830,7 +916,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 raise HTTPException(
                     400, "Set the primary HTTPS address under Web access first."
                 )
-            return JSONResponse(await run_in_threadpool(registry.manage, queue, body))
+            return JSONResponse(
+                await run_in_threadpool(
+                    registry.manage,
+                    queue,
+                    body,
+                    launcher_session=digest(sid)
+                    if sid.startswith(LAUNCHER_PREFIX)
+                    else None,
+                )
+            )
         if action == "manage":
             await run_in_threadpool(accounts.change, action, body, user)
             return JSONResponse({})

@@ -35,11 +35,13 @@ Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allm
 
 Open **Settings → Graphics** to select a mapped GPU and control desktop rendering and video encoding independently. New installations can run on the CPU. [Attach a GPU](deploy/README.md#gpu-acceleration) to enable acceleration for the shared server desktop.
 
+To refresh the applications selected for a desktop, open **Settings → Desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
+
 ## Linux desktop client
 
 | Section | What you can do |
 | --- | --- |
-| Login | Sign in with your dashboard account. Optionally remember or forget the password in the Linux keyring. |
+| Login | Keep a revocable sign-in across updates and restarts. Password storage in the Linux keyring is optional. |
 | Folders | Connect shared folders, add local folders, check connection tools and open projects. Mounted folders appear under `~/allmachine-mounts/`. |
 | Machines | Register this PC, import a registration, or check resource usage. |
 | Remote terminal | Enable or disable an interactive browser shell. Access defaults to dashboard admins. |
@@ -58,6 +60,12 @@ Allmachine serves NAS, server-local and opted-in Linux machine folders through a
 Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the launcher or `allmachine run` to run it in the foreground. Both launchers offer worker commands, shared folders and a remote terminal. The graphical launcher also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
 
 **Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Settings → Machines**.
+
+### Stay signed in and manage folders
+
+On the graphical launcher leave **Keep me signed in after updates and restarts** selected. On a headless client run `allmachine login` once. The launcher can then reconnect after a restart. Revoke a saved sign-in from **Settings → My account**. The default offline limit is 30 days.
+
+With **Remote configuration** enabled on the machine, use **Settings → Machines → Folders** to connect it to shared storage. To share in the other direction, approve a dedicated parent on the source machine under **Folders → Approved parents** or run `allmachine approve-root ~/Projects`. Admins can then request an existing subfolder such as `Games/Prototype`. Enabling edits for everyone on the shared desktop requires separate approval. See [managed folders](deploy/README.md#manage-folders-from-the-dashboard).
 
 ### Share a folder from this PC
 

@@ -185,7 +185,10 @@ function renderWorkers(){
       const summary=el("small",(device.kind==="cli"?"Headless":"Desktop")+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for launcher":"Local settings"))+
         (device.revision>device.applied?" · Changes pending":"")+(device.update>device.checked?" · Update pending":""));
       row.append(summary);
-      if(device.grants.remote_config)row.append(actionButton("Configure",()=>integrationEditor(m,device)));
+      if(device.grants.remote_config){
+        row.append(actionButton("Configure",()=>integrationEditor(m,device)));
+        row.append(actionButton("Folders",()=>machineFolders(m,device.folders)));
+      }
       if(device.grants.remote_updates && adminData.configuration.general.updates){
         const update=actionButton("Request update",async()=>{
           if(!confirm("Ask "+m.name+" to install a newer launcher from this server when idle?"))return;

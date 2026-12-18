@@ -184,6 +184,46 @@ class EngineBoundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.spec(apps=["code", "code"])
 
+    def test_refresh_updates_selected_once_and_runs_hermes_as_user(self):
+        import json
+        import os
+
+        from deploy.container import app_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            program = home / ".local/bin/hermes"
+            program.parent.mkdir(parents=True)
+            program.touch()
+            desk = dict(user=1000, group=1000, env={}, cwd=home)
+            env = dict(
+                DESKTOP_UPDATE_APPS="1",
+                DESKTOP_APPS=json.dumps(["chatgpt", "hermes", "firefox"]),
+            )
+            installed = {
+                "chatgpt",
+                "firefox",
+                "build-essential",
+                "git",
+                "pkg-config",
+                "libsecret-1-0",
+            }
+            with (
+                patch.dict(os.environ, env),
+                patch.object(app_setup, "MARKER", home / "marker"),
+                patch.object(app_setup, "report"),
+                patch.object(app_setup, "installed_packages", return_value=installed),
+                patch.object(app_setup, "install") as install,
+                patch("subprocess.run") as run,
+            ):
+                app_setup.configure(desk)
+                app_setup.configure(desk)
+                install.assert_called_once_with({"chatgpt", "firefox"})
+                self.assertEqual(len(run.call_args_list), 2)
+                for call in run.call_args_list:
+                    self.assertEqual(call.kwargs["user"], 1000)
+                    self.assertEqual(call.args[0][0], str(program))
+
     def test_app_plan_only_removes_desktop_apps(self):
         from deploy.container.app_setup import plan
 
@@ -321,6 +361,20 @@ class DesktopIntegration(unittest.TestCase):
             ),
             400,
         )
+
+    def test_only_admin_can_update_current_choices(self):
+        body = dict(op="update-apps", id="main")
+        self.post("desktops", body, 403, self.op)
+        with patch.object(self.d, "call", wraps=self.d.call) as manager:
+            self.post("desktops", body)
+            manager.assert_any_call(
+                dict(**body, options=self.d.items["main"]["options"])
+            )
+        self.assertTrue(self.d.items["main"]["apps_checked"])
+        with patch.object(self.d, "check_jobs", side_effect=ValueError("Busy")):
+            self.post("desktops", body, 400)
+        with patch.object(self.d, "call", side_effect=ValueError("Failed")):
+            self.post("desktops", body, 400)
 
     def test_catalog_persistence_permissions_and_recreate(self):
         app = dict(op="add-app", name="Micro editor", package="micro")

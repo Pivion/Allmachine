@@ -151,6 +151,8 @@ permission to install missing packages. Use Folders → Check connection
 tools to retry. Python 3.11+ and a desktop with FUSE support are required.
 
 Set the server in Preferences → Connection. Sign in under Login.
+Keep me signed in restores folder access after updates and restarts.
+Revoke saved sign-ins in Settings → My account on the HTTPS dashboard.
 Remember password is optional and uses the Linux keyring across updates.
 Leave the password blank to use it or select Forget password to remove it.
 
@@ -167,6 +169,9 @@ To share a local folder, register this PC in Machines, then choose Folders
 delete these files. Only check the desktop option if everyone on the server
 desktop should have that access. Stay signed in while sharing. Choose Stop
 sharing to disconnect others and keep the folder private.
+With Remote configuration on, admins can connect shared folders in
+Settings → Machines → Folders. To let them share existing subfolders
+from this machine, use Folders → Approved parents locally.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 

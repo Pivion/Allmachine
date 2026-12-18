@@ -66,6 +66,7 @@ DEFAULTS = dict(
     server_name="Allmachine server",
     session_hours=SESSION_SECONDS // 3600,
     renew_launchers=True,
+    launcher_days=30,
     desktop_access="operator",
     command_access="operator",
     client_access="viewer",
@@ -86,6 +87,7 @@ def validate_general(data):
         raise HTTPException(400, "Enter a valid server name and complete all settings.")
     for key, low, high in (
         ("session_hours", 1, 168),
+        ("launcher_days", 1, 365),
         ("history_limit", 5, 100),
         ("offline_seconds", 10, 300),
     ):
@@ -242,6 +244,22 @@ class Sites:
                 else validate_general(data)
             )
             with transaction(self.path) as db:
+                if section == "general":
+                    if (
+                        not values["renew_launchers"]
+                        or values["client_access"] == "off"
+                    ):
+                        db.execute("DELETE FROM launcher_logins")
+                    else:
+                        db.execute(
+                            "UPDATE launcher_logins SET expires=MIN(expires,last_used+?)",
+                            (values["launcher_days"] * 86400,),
+                        )
+                        if values["client_access"] != "viewer":
+                            db.execute(
+                                "DELETE FROM launcher_logins WHERE name IN (SELECT name FROM users WHERE role='viewer' OR (role='operator' AND ?='admin'))",
+                                (values["client_access"],),
+                            )
                 db.execute(
                     "INSERT OR REPLACE INTO preferences VALUES (?,?)",
                     (section, json.dumps(values)),

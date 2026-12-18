@@ -307,7 +307,7 @@ class Controller:
                 return {}
         if (
             not valid_id(key)
-            or op not in ("start", "stop", "restart", "apply", "restore")
+            or op not in ("start", "stop", "restart", "apply", "restore", "update-apps")
             or set(request) != {"op", "id", "options"}
         ):
             raise ValueError("Unsupported desktop operation.")
@@ -322,12 +322,14 @@ class Controller:
         name = self.name(key)
         if old:
             path = "/containers/" + old["Id"]
-            if op != "apply":
+            if op not in ("apply", "update-apps"):
                 engine("POST", path + "/" + op)
                 return {}
         elif op == "stop":
             return {}
         payload = self.spec(key, params)
+        if op == "update-apps":
+            payload["Env"].append("DESKTOP_UPDATE_APPS=1")
         if old:
             engine("POST", path + "/stop?t=10")
             engine("POST", path + "/rename?name=" + name + "-previous")

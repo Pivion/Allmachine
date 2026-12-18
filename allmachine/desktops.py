@@ -164,6 +164,7 @@ class Desktops:
                     ),
                     access=item["access"],
                     outdated=state.get("outdated", False),
+                    apps_checked=item.get("apps_checked"),
                 )
             result.append(row)
         return result
@@ -259,6 +260,10 @@ class Desktops:
 
     def provision(self, key, item, action):
         self.call(dict(op=action, id=key, options=item["options"]))
+        if action == "update-apps":
+            item = dict(item, apps_checked=int(time.time()))
+        else:
+            item = {k: v for k, v in item.items() if k != "apps_checked"}
         self.save({**self.items, key: dict(item, deleted=False, stopped=False)})
         self.refresh()
 
@@ -345,18 +350,20 @@ class Desktops:
                     if changed or op == "recreate"
                     else None
                 )
+                if not action and self.items[key].get("apps_checked"):
+                    item["apps_checked"] = self.items[key]["apps_checked"]
                 if not action and self.items[key].get("stopped"):
                     item["stopped"] = True
-            elif op in ("start", "stop", "restart", "apply"):
+            elif op in ("start", "stop", "restart", "apply", "update-apps"):
                 action = op
             else:
                 raise ValueError("Invalid desktop action.")
-            if action in ("stop", "restart", "apply") and (
+            if action in ("stop", "restart", "apply", "update-apps") and (
                 item["options"]["workspace"] or self.items[key]["options"]["workspace"]
             ):
                 self.check_jobs()
             self.pending = key
-            if action in ("apply", "restore") or (
+            if action in ("apply", "restore", "update-apps") or (
                 action in ("start", "restart") and key not in self.status
             ):
                 # Record the random ID before the manager can create a home.

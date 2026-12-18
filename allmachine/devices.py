@@ -102,12 +102,153 @@ class Devices:
             (key, json.dumps(profile)),
         )
 
-    def list(self):
+    def list(self, *, folders=False):
         with transaction(self.queue.path) as db:
-            return {
+            result = {
                 row[0]: json.loads(row[1])
                 for row in db.execute("SELECT machine,profile FROM device_profiles")
             }
+
+        if not folders:
+            for info in result.values():
+                info.pop("folders", None)
+        return result
+
+    def folders(self, body, user, *, sync=False, desktop=False):
+        """Both a signed-in folder user and a registered, opted-in device are required."""
+        machine = body.get("machine")
+        if not label(machine):
+            raise HTTPException(400, "Select a registered machine.")
+        with transaction(self.queue.path) as db:
+            row = db.execute(
+                "SELECT profile FROM device_profiles WHERE machine=?", (machine,)
+            ).fetchone()
+            info = json.loads(row[0]) if row else {}
+            if not info.get("grants", {}).get("remote_config"):
+                raise HTTPException(
+                    403, "Enable Remote configuration on the machine first."
+                )
+            data = info.get("folders", {})
+            if sync:
+                token = body.get("key")
+                if not isinstance(token, str) or not registry.authorized(
+                    self.queue.machines.get(machine), "Bearer " + token
+                ):
+                    raise HTTPException(403, "Invalid registration.")
+                if data.get("user") != user["name"]:
+                    data = dict(user=user["name"], requests=[])
+                offered = {}
+                for field, size in (("roots", 32), ("shares", 64)):
+                    values = body.get(field)
+                    if not isinstance(values, list) or len(values) > 128:
+                        raise HTTPException(400, "Invalid folder list.")
+                    items = {}
+                    for item in values:
+                        if (
+                            not isinstance(item, dict)
+                            or not label(item.get("name"))
+                            or not isinstance(item.get("id"), str)
+                            or not re.fullmatch(f"[0-9a-f]{{{size}}}", item["id"])
+                        ):
+                            raise HTTPException(400, "Invalid folder.")
+                        items[item["id"]] = dict(
+                            name=item["name"],
+                            desktop=bool(
+                                field == "roots"
+                                and desktop
+                                and item.get("desktop") is True
+                            ),
+                        )
+                    offered[field] = items
+                status = body.get("status", {})
+                if not isinstance(status, dict):
+                    raise HTTPException(400, "Invalid folder status.")
+                data.update(**offered, seen=int(time.time()))
+                data["requests"] = [
+                    r
+                    for r in data["requests"]
+                    if r["op"] == "mount" or r["source"] in data["roots"]
+                ]
+                for item in data["requests"]:
+                    state = status.get(item["id"])
+                    if state in (
+                        "Connected",
+                        "Shared",
+                        "Starting",
+                        "Unavailable",
+                        "Install tools",
+                        "Check folder",
+                        "Already local",
+                        "Access denied",
+                    ):
+                        item["status"] = state
+            else:
+                if (
+                    user["role"] != "admin"
+                    or not data
+                    or data["user"] != body.get("user")
+                ):
+                    raise HTTPException(409, "Refresh after signing in on the machine.")
+                op = body.get("op")
+                requests = data["requests"]
+                if op == "remove":
+                    data["requests"] = [
+                        r for r in requests if r["id"] != body.get("id")
+                    ]
+                elif op in ("mount", "publish"):
+                    source = body.get("source")
+                    offer = (
+                        data["shares" if op == "mount" else "roots"].get(source)
+                        if isinstance(source, str)
+                        else None
+                    )
+                    if not offer or time.time() - data["seen"] > 90:
+                        raise HTTPException(
+                            409,
+                            "Check that the launcher is connected and refresh the folder list.",
+                        )
+                    path = body.get("path", "")
+                    allow = body.get("desktop", False)
+                    if type(allow) is not bool or (
+                        allow and not (offer["desktop"] and desktop)
+                    ):
+                        raise HTTPException(
+                            403, "Shared desktop access needs separate local approval."
+                        )
+                    if op == "publish":
+                        if (
+                            not isinstance(path, str)
+                            or len(path) > 512
+                            or not all(label(s) for s in path.split("/"))
+                        ):
+                            raise HTTPException(
+                                400,
+                                "Enter an existing subfolder such as Games/Prototype.",
+                            )
+                    elif path or allow:
+                        raise HTTPException(400, "Select a shared folder.")
+                    if len(requests) >= 32 or any(
+                        r["source"] == source and r["path"] == path for r in requests
+                    ):
+                        raise HTTPException(
+                            409, "Already requested or too many requests."
+                        )
+                    requests.append(
+                        dict(
+                            op=op,
+                            id=secrets.token_hex(16),
+                            source=source,
+                            path=path,
+                            name=offer["name"],
+                            desktop=allow,
+                            status="Starting",
+                        )
+                    )
+                else:
+                    raise HTTPException(400, "Unknown folder action.")
+            info["folders"] = data
+            self.save(db, machine, info)
+            return dict(requests=data["requests"]) if sync else data
 
     def action(self, body, *, poll=False):
         key = body.get("machine")
@@ -168,6 +309,7 @@ class Devices:
                         409, "This key is in use with another launcher type."
                     )
                 if not permissions["remote_config"]:
+                    info.pop("folders", None)
                     info["revision"] = info["applied"]
                 if not permissions["remote_updates"]:
                     info["update"] = info["checked"]

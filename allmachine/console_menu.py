@@ -62,7 +62,12 @@ def menu(screen, machine, values):
             if screen.getch() == 27:
                 return None
             continue
-        line(0, 1, "ALLMACHINE   /   " + machine["name"], curses.A_BOLD)
+        line(
+            0,
+            1,
+            "ALLMACHINE   /   " + (machine.get("name") or machine["machine"]),
+            curses.A_BOLD,
+        )
         line(1, 1, machine["server"])
         rows = height - 7
         first = max(0, min(pos - rows + 1, len(OPTIONS) - rows))

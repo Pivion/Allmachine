@@ -103,6 +103,28 @@ function restoreFocus(key){
     :[...document.querySelectorAll(".shell [data-key]")].find(item=>item.dataset.key===key);
   node?.focus({preventScroll:true});
 }
+// Keep a card's element while its data is unchanged. Rebuilding every card on
+// each refresh closed open dropdowns and could swallow a click in progress.
+function sync(container,items,key,signature,build,empty){
+  if(!items.length&&empty){
+    if(container.firstElementChild?.dataset.empty!==empty){
+      const note=el("div",empty,"empty");
+      note.dataset.empty=empty;
+      container.replaceChildren(note);
+    }
+    return;
+  }
+  const old=new Map([...container.children].map(node=>[node.dataset.id,node]));
+  const next=items.map(item=>{
+    const id=String(key(item)),mark=signature(item),kept=old.get(id);
+    if(kept&&kept.dataset.sig===mark)return kept;
+    const node=build(item);
+    node.dataset.id=id;
+    node.dataset.sig=mark;
+    return node;
+  });
+  if(next.length!==container.children.length||next.some((node,i)=>node!==container.children[i]))container.replaceChildren(...next);
+}
 function link(text,href,cls){
   const node=el("a",text,cls);
   node.target="_blank";
@@ -138,7 +160,9 @@ function draw() {
   if(!managing)$("#machineEditor").hidden=true;
   $("#nodesk").hidden=!!desktops.length;
   $("#nodesk").textContent=current.me.role==="viewer"?"Opening a desktop needs operator access.":current.has_manager?"No desktop yet. Create one with New desktop or restore a saved home.":demo?"The demo has no desktop. A full installation opens one here.":"No desktop is linked to this server.";
-  $("#desktops").replaceChildren(...desktops.map(d=>{
+  const desktopModel=managing?.desktops;
+  sync($("#desktops"),desktops,d=>d.id,d=>JSON.stringify([d,workers.map(m=>[m.id,m.name]),current.preferred_machine,current.desktop_targets?.[d.id],current.can_choose_worker,current.lan_desktop,localStorage.preferLAN,admin,
+    desktopModel&&[desktopModel.items.find(item=>item.id===d.id),desktopModel.progress,desktopModel.online,desktopModel.limit,desktopModel.items.length]]),d=>{
     const card=el("div",undefined,"card");
     const head=el("div",undefined,"card-head");
     head.append(el("span",undefined,"monitor"),el("strong",d.name));
@@ -187,7 +211,7 @@ function draw() {
     }
     for(const node of card.querySelectorAll("a,button"))node.dataset.key="desktop:"+d.id+":"+node.textContent;
     return card;
-  }));
+  });
 
   // Machines
   function machineStatus(m){
@@ -202,7 +226,9 @@ function draw() {
     if(m.id==="vm")return current.storage?"Online · Storage connected":"Online · Choose project storage";
     return m.work?"Online · Agents can run commands":"Online · Monitoring only";
   }
-  $("#machines").replaceChildren(...machines.map(m=>{
+  // Usage figures change constantly, so they are updated in place below.
+  sync($("#machines"),machines,m=>m.id,m=>JSON.stringify([{...m,metrics:null},sharing(m),current.storage,admin,demo,
+    managing&&[managing.installations?.[m.id],managing.configuration.general.updates,current.client_version]]),m=>{
     const card=el("div",undefined,"card machine"+(m.online||m.remote||m.terminal?"":" offline"));
     const head=el("div",undefined,"card-head");
     head.append(el("span",undefined,m.id==="vm"?"server":"monitor"),el("strong",m.name));
@@ -211,8 +237,7 @@ function draw() {
     const later=(m.on_demand||[]).length;
     if(m.online&&(connected||later))card.append(el("small",connected?connected+(connected===1?" project connected":" projects connected"):later+(later===1?" project mounts on demand":" projects mount on demand")));
     for(const folder of sharing(m))card.append(el("small","Sharing · "+folder.name));
-    const usage=resourceSummary(m);
-    if(usage)card.append(el("small",usage,"usage"));
+    card.append(el("small",undefined,"usage"));
     if(m.system?.version)card.append(el("small","Launcher "+m.system.version+(m.system.os?" · "+m.system.os:"")));
     const actions=el("div",undefined,"controls");
     if(m.id==="vm"&&!current.storage&&!demo&&admin)actions.append(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
@@ -231,10 +256,17 @@ function draw() {
     }
     for(const node of card.querySelectorAll("a,button"))node.dataset.key="machine:"+m.id+":"+node.textContent;
     return card;
-  }));
+  });
+  for(const m of machines){
+    const note=[...$("#machines").children].find(node=>node.dataset.id===m.id)?.querySelector(".usage");
+    const usage=resourceSummary(m);
+    if(note&&note.textContent!==usage)note.textContent=usage;
+    if(note)note.hidden=!usage;
+  }
 
   // Projects
-  $("#list").replaceChildren(...(names.length?names.map(name=>{
+  const projectMark=name=>JSON.stringify([name,sources[name],machines.map(m=>[m.name,m.online,m.mounted,m.work,Object.hasOwn(m.projects,name),m.on_demand?.includes(name)])]);
+  sync($("#list"),names,name=>name,projectMark,name=>{
     const location=Object.hasOwn(sources,name)?sources[name]:null;
     const card=el("div",undefined,"card project");
     const head=el("div",undefined,"card-head");
@@ -248,7 +280,7 @@ function draw() {
     if(ready.length&&location)card.append(el("small","Connected on "+ready.join(", ")));
     if(later.length)card.append(el("small","Mounts on demand on "+later.join(", ")));
     return card;
-  }):[el("div",demo?"Waiting for a worker.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.","empty")]));
+  },demo?"Waiting for a worker.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.");
 
   // Jobs from every machine and project, newest first, with no filter.
   const open=new Set([...document.querySelectorAll("details[open]")].map(node=>node.id));
@@ -286,9 +318,10 @@ function draw() {
   const activeJobs=jobs.filter(activeJob);
   const finished=jobs.filter(j=>!activeJob(j));
   $("#activeSection").hidden=!activeJobs.length;
-  $("#activeJobs").replaceChildren(...activeJobs.map(jobRow));
+  const jobMark=j=>JSON.stringify([j,machines.find(m=>m.id===j.machine)?.online,machines.find(m=>m.id===j.machine)?.name,current.can_cancel_jobs,cancelingJobs.has(j.id)]);
+  sync($("#activeJobs"),activeJobs,j=>j.id,jobMark,jobRow);
   $("#jobNote").textContent=finished.length?"Latest "+finished.length+" from all machines and projects":"";
-  $("#history").replaceChildren(...(finished.length?finished.map(jobRow):[el("div","No jobs have run yet.","empty")]));
+  sync($("#history"),finished,j=>j.id,jobMark,jobRow,"No jobs have run yet.");
   restoreFocus(focused);
 }
 let loading=false, loadingAdmin=false;

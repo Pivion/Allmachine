@@ -2,6 +2,8 @@
 
 import json
 import os
+import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -104,32 +106,63 @@ def session_environment():
     return session
 
 
+def app_scope():
+    """Command prefix that runs the launcher as the desktop application.
+
+    Desktop portals remember screen-sharing approval per application and
+    read the application from the systemd scope name. A launcher started
+    from a shell would otherwise be anonymous and prompt on the PC's screen
+    for every remote desktop connection.
+    """
+    tool = shutil.which("systemd-run")
+    if not tool:
+        return []
+    return [
+        tool,
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "--slice=app.slice",
+        f"--unit=app-allmachine-{secrets.token_hex(4)}.scope",
+        "--",
+    ]
+
+
 def launch(env=None, wait=20):
     """Start the launcher and wait until it answers the local CLI."""
     if env is None:
         env = session_environment()
-    child = subprocess.Popen(
-        [command_path(), str(BASE / "run.py")],
-        cwd=HOME,
-        env=env,
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        try:
-            if request("status").get("running"):
-                return
-        except (OSError, ValueError):
-            pass
-        if child.poll() not in (None, 0):
+    command = [command_path(), str(BASE / "run.py")]
+    scope = app_scope()
+    # Without a reachable systemd user manager, start it directly instead.
+    for prefix in [scope, []] if scope else [[]]:
+        child = subprocess.Popen(
+            prefix + command,
+            cwd=HOME,
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                if request("status").get("running"):
+                    return
+            except (OSError, ValueError):
+                pass
+            if child.poll() not in (None, 0):
+                break
+            time.sleep(0.2)
+        else:
             raise ValueError(
-                "The launcher could not start. Check that this account is logged in on the PC’s screen."
+                "The launcher did not answer after starting. Check allmachine status."
             )
-        time.sleep(0.2)
-    raise ValueError("The launcher did not answer after starting. Check allmachine status.")
+    raise ValueError(
+        "The launcher could not start. Check that this account is logged in on the PC’s screen."
+    )
 
 
 def launcher_process():

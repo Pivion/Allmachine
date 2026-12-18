@@ -691,6 +691,41 @@ class LifecycleCommandTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "could not start"):
                 self.cli.lifecycle("start")
 
+    def test_start_runs_the_launcher_as_the_desktop_application(self):
+        started = []
+
+        class Child:
+            def __init__(self, command, **options):
+                started.append(command)
+                self.scoped = "--scope" in command
+
+            def poll(self):
+                # The scoped attempt fails, as without a systemd user manager.
+                return 1 if self.scoped else None
+
+        answers = iter([OSError(), dict(running=True)])
+
+        def status(op):
+            reply = next(answers)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with (
+            patch.object(self.cli.shutil, "which", return_value="/usr/bin/systemd-run"),
+            patch.object(self.cli.subprocess, "Popen", Child),
+            patch.object(self.cli, "request", side_effect=status),
+            patch.object(self.cli, "session_environment", return_value=None),
+        ):
+            self.cli.launch()
+        scoped, direct = started
+        self.assertRegex(
+            " ".join(scoped),
+            r"systemd-run --user --scope .*--slice=app\.slice --unit=app-allmachine-[0-9a-f]{8}\.scope -- ",
+        )
+        self.assertEqual(direct, scoped[-2:])
+        self.assertTrue(direct[-1].endswith("run.py"))
+
     def test_start_and_quit_report_the_result(self):
         with (
             patch.object(self.cli, "launch") as launch,

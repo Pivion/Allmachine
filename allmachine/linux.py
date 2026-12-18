@@ -195,6 +195,9 @@ class Window(W.QWidget if W else object):
         self.sampler = Resources()
         self.worker = None
         self.screen = None
+        self.terminal = None
+        self.device_polling = False
+        self.next_device_poll = 0
         self.stop_event = threading.Event()
         self.info = None
         self.installing = False
@@ -228,12 +231,13 @@ class Window(W.QWidget if W else object):
             ("Folders", self.folders_page),
             ("Machines", self.machines_page),
             ("Remote desktop", self.remote_page),
+            ("Remote terminal", self.terminal_page),
             ("Worker", self.worker_page),
             ("Preferences", self.preferences_page),
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
-            if name in ("Worker", "Remote desktop"):
+            if name in ("Worker", "Remote desktop", "Remote terminal"):
                 badge = W.QLabel(tab)
                 badge.setFixedSize(36, 21)
                 badge.setAlignment(C.Qt.AlignCenter)
@@ -293,6 +297,7 @@ class Window(W.QWidget if W else object):
         self.refresh_places()
         self.refresh_controls()
         self.go("Login")
+        self.start_services()
         self.monitor()
         if self.cfg["check_updates"]:
             self.check_update(True)
@@ -619,6 +624,7 @@ class Window(W.QWidget if W else object):
             self.auto_mount()
             self.maybe_start()
             self.resume_desktop()
+            self.resume_terminal()
             self.resume_publications()
 
         def fail(exc):
@@ -637,7 +643,9 @@ class Window(W.QWidget if W else object):
             "Canceled. Previously active services will resume when they finish stopping."
         )
 
-    def pause_for(self, action, *, worker=False, desktop=False, prompt=None):
+    def pause_for(
+        self, action, *, worker=False, desktop=False, terminal=False, prompt=None
+    ):
         """Stop the affected services before asking. Keep the Qt event loop and
         mounts alive until the worker has finished and the viewer is closed.
         The continuation can resume a temporary pause, including on failure.
@@ -648,6 +656,8 @@ class Window(W.QWidget if W else object):
         key = self.machine.get("token")
         stop_worker = worker and self.running()
         stop_screen = desktop and self.sharing()
+        stop_terminal = terminal and bool(self.terminal)
+        restart_terminal = stop_terminal and not self.terminal.stop_event.is_set()
         restart_worker = stop_worker and not self.stop_event.is_set()
         restart_screen = stop_screen and not self.screen.stop_event.is_set()
         self.pausing = True
@@ -658,11 +668,13 @@ class Window(W.QWidget if W else object):
             self.stop_worker()
         if stop_screen:
             self.pause_desktop()
-        if stop_worker or stop_screen:
+        if stop_terminal:
+            self.pause_terminal()
+        if stop_worker or stop_screen or stop_terminal:
             self.report(
                 "Waiting for the worker to finish its current command…"
                 if stop_worker
-                else "Disconnecting remote desktop…"
+                else "Disconnecting remote access…"
             )
 
         def current():
@@ -679,9 +691,15 @@ class Window(W.QWidget if W else object):
                 self.start_worker()
             if restart_screen:
                 self.resume_desktop()
+            if restart_terminal:
+                self.resume_terminal()
 
         def ready():
-            if (stop_worker and self.running()) or (stop_screen and self.sharing()):
+            if (
+                (stop_worker and self.running())
+                or (stop_screen and self.sharing())
+                or (stop_terminal and self.terminal)
+            ):
                 self.cancel_pause.setVisible(bool(prompt) and not self.pause_canceled)
                 C.QTimer.singleShot(100, self, ready)
                 return
@@ -703,7 +721,7 @@ class Window(W.QWidget if W else object):
                 self.report("Canceled.")
                 resume()
                 return
-            if stop_worker or stop_screen:
+            if stop_worker or stop_screen or stop_terminal:
                 self.report("Ready.")
             try:
                 action(resume)
@@ -717,16 +735,27 @@ class Window(W.QWidget if W else object):
         if expired:
             # Expired browser credentials do not revoke the machine key.
             self.pause_desktop()
+            self.pause_terminal()
             self.finish_sign_out()
             return
         prompt = None
-        if self.tunnels or self.publishers or self.running() or self.sharing():
+        if (
+            self.tunnels
+            or self.publishers
+            or self.running()
+            or self.sharing()
+            or self.terminal
+        ):
             prompt = (
                 "Sign out",
                 "Sign out and disconnect shared folders? Close open project files first.",
             )
         self.pause_for(
-            lambda _: self.finish_sign_out(), worker=True, desktop=True, prompt=prompt
+            lambda _: self.finish_sign_out(),
+            worker=True,
+            desktop=True,
+            terminal=True,
+            prompt=prompt,
         )
 
     def finish_sign_out(self):
@@ -1607,6 +1636,7 @@ class Window(W.QWidget if W else object):
                     + ". Reconnecting… Reopen files after a disconnect.",
                     True,
                 )
+        self.sync_device()
         if self.portal and time.monotonic() - self.last_sync >= 9:
             self.sync()
         self.refresh_controls()
@@ -1656,6 +1686,8 @@ class Window(W.QWidget if W else object):
                 if not self.publication_matches(place):
                     self.stop_publication(place)
             self.publication_note(self.locations.currentData())
+            if self.terminal and not self.terminal_allowed():
+                self.toggle_terminal(False)
             if self.screen and not self.desktop_allowed():
                 self.disable_desktop()
             self.refresh_controls()
@@ -1760,6 +1792,379 @@ class Window(W.QWidget if W else object):
         self.metrics.clicked.connect(self.change_worker_options)
         self.timeout.editingFinished.connect(self.change_worker_options)
         p.addStretch()
+
+    def terminal_page(self, p):
+        self.terminal_btn = checkbox("Enable remote terminal")
+        self.terminal_btn.clicked.connect(self.toggle_terminal)
+        p.addWidget(self.terminal_btn)
+        self.terminal_state = text("Disabled", "notice")
+        p.addWidget(self.terminal_state)
+        p.addWidget(
+            text(
+                "An authorized dashboard user can control a shell as your Linux account and access files outside projects. Terminal access is independent of the worker and remote desktop.",
+                "subtle",
+            )
+        )
+        self.terminal_tools = button("Install terminal tools", self.setup_terminal)
+        p.addLayout(row(self.terminal_tools, None))
+        p.addWidget(
+            text(
+                "Register this computer under Machines. Select it in the HTTPS dashboard and choose Open terminal. Only one person can connect at a time.",
+                "subtle",
+            )
+        )
+        self.terminal_log = W.QPlainTextEdit()
+        self.terminal_log.setReadOnly(True)
+        self.terminal_log.setMaximumBlockCount(80)
+        self.terminal_log.setPlaceholderText(
+            "Connection events only. Allmachine does not store terminal output."
+        )
+        p.addWidget(self.terminal_log, 1)
+
+    def setup_terminal(self):
+        missing = client.terminal_requirements()
+        if not missing:
+            self.report("Terminal tools are ready.")
+            return
+        if not choose(
+            "Install terminal tools?",
+            "Install Terminado and WebSockets for this Linux account?",
+        ):
+            return
+        self.setting_up = True
+        self.refresh_controls()
+
+        def done(error):
+            self.setting_up = False
+            self.refresh_controls()
+            if error:
+                self.failed(error)
+            else:
+                self.report(
+                    "Terminal tools installed. Enable remote terminal when ready."
+                )
+
+        self.background(lambda: client.setup_tools(missing, screen=True), done, done)
+
+    def machine_service(self, key):
+        return bool(
+            self.machine.get("server") == self.cfg["server"]
+            and self.machine.get("managed", {}).get("settings", {}).get(key)
+        )
+
+    def service_enabled(self, key):
+        return bool(self.machine.get(key + "_user") or self.machine_service(key))
+
+    def terminal_allowed(self):
+        return bool(
+            self.machine
+            and self.machine.get("server") == self.cfg["server"]
+            and (
+                (
+                    self.portal
+                    and self.portal.url == self.machine["server"]
+                    and self.profile.get("can_terminal")
+                )
+                or (not self.portal and self.machine.get("managed"))
+            )
+        )
+
+    def pause_terminal(self):
+        if self.terminal:
+            self.terminal.stop()
+            self.terminal_state.setText("Disconnecting…")
+
+    def toggle_terminal(self, enabled):
+        if not enabled:
+            self.pause_terminal()
+            self.service_preference("terminal_user", False)
+            self.refresh_controls()
+            return
+        if not self.terminal_allowed() or client.terminal_requirements():
+            self.restore()
+            self.go("Remote terminal")
+            self.report(
+                "Check registration, terminal permissions and terminal tools first.",
+                True,
+            )
+            self.refresh_controls()
+            return
+        if (
+            choose(
+                "Enable remote terminal?",
+                "Authorized dashboard users will have a shell with access to this Linux account, including files outside your projects. This choice is saved on this computer.",
+            )
+            and self.terminal_allowed()
+            and self.service_preference("terminal_user", True)
+        ):
+            self.resume_terminal()
+        self.refresh_controls()
+
+    def resume_terminal(self):
+        if (
+            self.terminal
+            or self.pausing
+            or self.installing
+            or not self.terminal_allowed()
+        ):
+            return
+        if not self.machine_service("terminal") and (
+            not self.portal
+            or self.machine.get("terminal_user") != self.profile["me"]["name"]
+        ):
+            return
+        session = client.TerminalShare()
+        self.terminal = session
+        machine = dict(self.machine)
+        cert = self.portal.certificate if self.portal else machine.get("certificate")
+        self.terminal_state.setText("Starting terminal…")
+        self.refresh_controls()
+
+        def progress(msg):
+            if self.terminal is session and not session.stop_event.is_set():
+                self.terminal_state.setText(msg)
+                self.terminal_log.appendPlainText(time.strftime("%H:%M:%S  ") + msg)
+
+        def done(error):
+            if self.terminal is session:
+                self.terminal = None
+                self.terminal_log.appendPlainText("Terminal disconnected.")
+                if error and not session.stop_event.is_set():
+                    self.service_preference("terminal_user", False)
+                    self.failed(error)
+                self.refresh_controls()
+
+        self.background(
+            lambda: session.serve(
+                machine, cert, lambda msg: self.pending.put((progress, msg))
+            ),
+            done,
+            done,
+        )
+
+    def management_page(self, p):
+        self.autostart = checkbox("Start Allmachine at desktop login")
+        self.management = checkbox("Allow remote configuration")
+        self.remote_updates = checkbox("Allow dashboard updates")
+        for control in (self.autostart, self.management, self.remote_updates):
+            p.addWidget(control)
+        p.addWidget(
+            text(
+                "Remote configuration lets dashboard admins enable all services on this PC, including a shell, agent commands, screen sharing and automatic startup. Your account, connection and dashboard permissions stay local.",
+                "subtle",
+            )
+        )
+        p.addWidget(
+            text(
+                "Updates are a separate permission. Only newer launcher releases from your registered server can be applied.",
+                "subtle",
+            )
+        )
+        self.management_status = text("Register this machine first.", "notice")
+        p.addWidget(self.management_status)
+        self.manage_save = button(
+            "Apply machine preferences", self.save_management, True
+        )
+        p.addLayout(row(self.manage_save, None))
+        p.addStretch()
+        self.load_management()
+
+    def load_management(self):
+        state = self.machine.get("managed", {})
+        grants = state.get("grants", {})
+        self.autostart.setChecked(state.get("settings", {}).get("autostart", False))
+        self.management.setChecked(grants.get("remote_config", False))
+        self.remote_updates.setChecked(grants.get("remote_updates", False))
+        self.management_status.setText(
+            "Services enabled for this registration can start before sign-in."
+            if state
+            else "Settings are local."
+            if self.machine
+            else "Register this machine first."
+        )
+
+    def save_management(self):
+        if not self.machine:
+            return
+        old = self.machine.get("managed", {})
+        config = self.management.isChecked()
+        update = self.remote_updates.isChecked()
+        if (
+            config
+            and not old.get("grants", {}).get("remote_config")
+            or update
+            and not old.get("grants", {}).get("remote_updates")
+        ) and not choose(
+            "Approve dashboard access?",
+            "Remote configuration allows future control of this Linux account, including terminal, desktop and agent commands. Remote updates install new code from this server. Approve the selected permissions?",
+        ):
+            self.load_management()
+            return
+        settings = dict(
+            worker=self.worker_btn.isChecked(),
+            metrics=self.metrics.isChecked(),
+            commands=self.agent_work.isChecked() and self.worker_btn.isChecked(),
+            timeout=self.timeout.value(),
+            desktop=self.screen_btn.isChecked(),
+            terminal=self.terminal_btn.isChecked(),
+            autostart=self.autostart.isChecked(),
+        )
+        try:
+            if self.autostart.isChecked() != old.get("settings", {}).get(
+                "autostart", False
+            ):
+                client.gui_autostart(settings["autostart"])
+            grants = dict(remote_config=config, remote_updates=update)
+            state = dict(
+                kind="client",
+                settings=settings,
+                grants=grants,
+                applied=old.get("applied", 0),
+                checked=old.get("checked", 0),
+                report_once=True,
+            )
+            machine = dict(self.machine, managed=state)
+            client.private_json(self.key_path, machine)
+            self.machine = machine
+            self.load_management()
+            self.next_device_poll = 0
+            self.report("Machine preferences saved.")
+        except OSError as exc:
+            self.failed(exc)
+
+    def start_services(self):
+        if self.machine_service("worker") and not self.running():
+            self.start_worker()
+        if self.machine_service("desktop"):
+            self.resume_desktop()
+        if self.machine_service("terminal"):
+            self.resume_terminal()
+
+    def sync_device(self):
+        state = self.machine.get("managed")
+        if (
+            not state
+            or self.device_polling
+            or time.monotonic() < self.next_device_poll
+            or self.pausing
+            or self.installing
+            or self.setting_up
+            or self.closing
+        ):
+            return
+        grants = state["grants"]
+        if not (
+            grants["remote_config"]
+            or grants["remote_updates"]
+            or state.get("report_once")
+        ):
+            return
+        if self.machine.get("server") != self.cfg["server"]:
+            return
+        self.device_polling = True
+        self.next_device_poll = time.monotonic() + 15
+        snapshot = json.loads(json.dumps(self.machine))
+
+        def check():
+            new = client.device_poll(snapshot)
+            if new["applied"] != state["applied"] and grants["remote_config"]:
+                desired = new["settings"]
+                if desired["terminal"] and not state["settings"]["terminal"]:
+                    missing = client.terminal_requirements()
+                    if missing:
+                        client.setup_tools(missing, screen=True)
+                if (
+                    desired["desktop"]
+                    and not state["settings"]["desktop"]
+                    and client.screen_requirements()
+                ):
+                    client.setup_screen(snapshot["server"])
+            update = None
+            if new["checked"] != state["checked"]:
+                if new["applied"] != state["applied"]:
+                    new["checked"] = state["checked"]
+                else:
+                    update = updates.check(snapshot["server"])
+            return new, update
+
+        def done(result):
+            self.device_polling = False
+            if (
+                snapshot != self.machine
+                or self.pausing
+                or self.installing
+                or self.setting_up
+                or self.closing
+            ):
+                return
+            if isinstance(result, Exception):
+                self.management_status.setText("Cannot sync. " + str(result)[:140])
+                return
+            new, update = result
+            new.pop("report_once", None)
+            if update and (
+                self.tunnels
+                or self.publishers
+                or self.terminal_state.text().startswith("Terminal in use")
+                or "Viewer connected" in self.screen_state.text()
+                or self.worker_state.text().startswith("Running")
+            ):
+                new["checked"] = state["checked"]
+                update = None
+                self.management_status.setText(
+                    "Update waiting for active connections to close."
+                )
+            changed = new["applied"] != state["applied"]
+            if new == state:
+                return
+            values = new["settings"]
+            previous = state["settings"]
+
+            def apply(resume):
+                if self.machine != snapshot:
+                    resume()
+                    return
+                if values["autostart"] != previous["autostart"]:
+                    client.gui_autostart(values["autostart"])
+                machine = dict(self.machine, managed=new)
+                if changed:
+                    for k in ("terminal_user", "worker_user", "desktop_user"):
+                        machine.pop(k, None)
+                client.private_json(self.key_path, machine)
+                self.machine = machine
+                self.agent_work.setChecked(values["commands"])
+                self.timeout.setValue(values["timeout"])
+                self.metrics.setChecked(values["metrics"])
+                self.cfg["agent_work"] = values["commands"]
+                self.save_worker_choices()
+                self.load_management()
+                self.refresh_controls()
+                if update:
+
+                    def failed_update():
+                        # Do not acknowledge an update that failed to install.
+                        self.machine["managed"]["checked"] = state["checked"]
+                        client.private_json(self.key_path, self.machine)
+                        self.next_device_poll = time.monotonic() + 120
+                        self.start_services()
+
+                    self.install_update(update, machine["server"], failed_update)
+                elif changed:
+                    self.start_services()
+                    self.report("Dashboard settings applied.")
+
+            self.pause_for(
+                apply,
+                worker=bool(update)
+                or any(
+                    values[k] != previous[k]
+                    for k in ("worker", "commands", "metrics", "timeout")
+                ),
+                desktop=bool(update) or values["desktop"] != previous["desktop"],
+                terminal=bool(update) or values["terminal"] != previous["terminal"],
+            )
+
+        self.background(check, done, done)
 
     def remote_page(self, p):
         p.addWidget(
@@ -1924,6 +2329,12 @@ class Window(W.QWidget if W else object):
         )
 
     def desktop_allowed(self):
+        if (
+            not self.portal
+            and self.machine.get("managed")
+            and self.machine["server"] == self.cfg["server"]
+        ):
+            return True
         return bool(
             self.portal
             and self.machine.get("server") == self.portal.url
@@ -1933,7 +2344,14 @@ class Window(W.QWidget if W else object):
     def service_preference(self, field, enabled):
         # Keep consent with the private registration. A new key starts disabled.
         machine = dict(self.machine)
-        if enabled:
+        if machine.get("managed"):
+            machine = json.loads(json.dumps(self.machine))
+            values = machine["managed"]["settings"]
+            values[field.removesuffix("_user")] = enabled
+            if field == "worker_user":
+                values["commands"] = enabled and self.agent_work.isChecked()
+            machine.pop(field, None)
+        elif enabled:
             machine[field] = self.profile["me"]["name"]
         else:
             machine.pop(field, None)
@@ -1954,7 +2372,7 @@ class Window(W.QWidget if W else object):
 
     def disable_desktop(self):
         self.pause_desktop()
-        if self.machine.get("desktop_user"):
+        if self.service_enabled("desktop"):
             self.service_preference("desktop_user", False)
         self.refresh_controls()
 
@@ -1999,7 +2417,13 @@ class Window(W.QWidget if W else object):
             or self.pausing
             or self.installing
             or not self.desktop_allowed()
-            or self.machine.get("desktop_user") != self.profile["me"]["name"]
+            or not (
+                self.machine_service("desktop")
+                or (
+                    self.portal
+                    and self.machine.get("desktop_user") == self.profile["me"]["name"]
+                )
+            )
         ):
             return
         if not self.check_desktop(log=False):
@@ -2016,7 +2440,9 @@ class Window(W.QWidget if W else object):
         self.screen = screen
         self.screen_stopping = False
         machine = dict(self.machine)
-        cert = self.portal.certificate
+        cert = (
+            self.portal.certificate if self.portal else self.machine.get("certificate")
+        )
         self.screen_state.setText("Starting remote desktop…")
         self.log_desktop(self.screen_state.text())
         self.refresh_controls()
@@ -2063,7 +2489,7 @@ class Window(W.QWidget if W else object):
         def change(resume):
             self.cfg["agent_work"] = enabled
             self.agent_work.setChecked(enabled)
-            self.save()
+            self.save_worker_choices()
             resume()
 
         self.pause_for(change, worker=True, prompt=prompt)
@@ -2108,7 +2534,17 @@ class Window(W.QWidget if W else object):
         self.folder_tools.setEnabled(available)
         self.check_btn.setEnabled(available)
         self.vnc_btn.setEnabled(available)
-        enabled = bool(self.machine.get("desktop_user"))
+        self.indicate("Remote terminal", bool(self.terminal))
+        terminal_on = self.service_enabled("terminal")
+        self.terminal_btn.setChecked(terminal_on)
+        self.terminal_btn.setEnabled(
+            terminal_on or (available and self.terminal_allowed() and not self.terminal)
+        )
+        self.terminal_tools.setEnabled(available and not self.terminal)
+        self.manage_save.setEnabled(registered and available)
+        if not self.terminal:
+            self.terminal_state.setText("Paused" if terminal_on else "Disabled")
+        enabled = self.service_enabled("desktop")
         self.screen_btn.setChecked(enabled)
         self.screen_btn.setEnabled(
             enabled or (self.desktop_allowed() and available and not self.sharing())
@@ -2139,7 +2575,7 @@ class Window(W.QWidget if W else object):
         self.clear_key.setVisible(registered)
         self.clear_key.setEnabled(registered and available)
         self.clear_key.setToolTip(
-            "Pauses the worker and remote desktop before confirmation."
+            "Pauses the worker and remote connections before confirmation."
         )
         self.register_btn.setVisible(not registered)
         self.import_btn.setVisible(not registered)
@@ -2157,7 +2593,7 @@ class Window(W.QWidget if W else object):
             if registered
             else "Sign in as an admin or import a private worker file from Settings → Machines."
         )
-        saved = bool(self.machine.get("worker_user"))
+        saved = self.service_enabled("worker")
         stopping = active and self.stop_event.is_set()
         self.worker_btn.setChecked(saved or (active and not stopping))
         self.worker_btn.setEnabled(
@@ -2178,7 +2614,7 @@ class Window(W.QWidget if W else object):
             field.setEnabled(available and not stopping)
         self.install_btn.setEnabled(available and not self.checking)
         self.install_btn.setToolTip(
-            "Pauses the worker and remote desktop before confirmation."
+            "Pauses the worker and remote connections before confirmation."
         )
         self.refresh_tray()
 
@@ -2194,7 +2630,7 @@ class Window(W.QWidget if W else object):
             + name
             + " to "
             + portal.url
-            + " and store its key privately on this PC? You can enable Remote desktop and Worker separately.",
+            + " and store its key privately on this PC? You can enable Remote terminal, Remote desktop and Worker separately.",
         ):
             return
         self.registering = True
@@ -2239,10 +2675,11 @@ class Window(W.QWidget if W else object):
         item = dict(server=url, machine=machine, name=name, token=key)
         client.private_json(self.key_path, item)
         self.machine = item
+        self.load_management()
         self.refresh_places()
         self.refresh_controls()
         self.report(
-            "Registered. You can now configure Remote desktop and Worker independently."
+            "Registered. Configure Worker, Remote terminal and Remote desktop independently."
         )
 
     def forget_machine(self):
@@ -2255,7 +2692,10 @@ class Window(W.QWidget if W else object):
             for place in self.cfg["places"]:
                 self.stop_publication(place)
                 place.pop("publication", None)
+            if self.machine_service("autostart"):
+                client.gui_autostart(False)
             self.machine = {}
+            self.load_management()
             self.auto_pending = False
             self.refresh_places()
             self.agent_work.setChecked(False)
@@ -2270,6 +2710,7 @@ class Window(W.QWidget if W else object):
             forget_key,
             worker=True,
             desktop=True,
+            terminal=True,
             prompt=(
                 "Forget registration",
                 "Remove this PC’s local key, saved display and sharing permissions? To revoke it on the server use Settings → Machines.",
@@ -2277,6 +2718,14 @@ class Window(W.QWidget if W else object):
         )
 
     def save_worker_choices(self, *_):
+        if self.machine.get("managed"):
+            prefs = self.machine["managed"]["settings"]
+            prefs.update(
+                commands=prefs["worker"] and self.agent_work.isChecked(),
+                timeout=self.timeout.value(),
+                metrics=self.metrics.isChecked(),
+            )
+            client.private_json(self.key_path, self.machine)
         self.cfg.update(
             worker_metrics=self.metrics.isChecked(),
             timeout=self.timeout.value(),
@@ -2284,6 +2733,8 @@ class Window(W.QWidget if W else object):
         self.save()
 
     def worker_permitted(self):
+        if self.machine_service("worker"):
+            return True
         return bool(
             self.portal
             and self.machine.get("server") == self.portal.url
@@ -2377,7 +2828,7 @@ class Window(W.QWidget if W else object):
             self.start_worker(remember=True)
         else:
             self.stop_worker()
-            if self.machine.get("worker_user"):
+            if self.service_enabled("worker"):
                 self.service_preference("worker_user", False)
         self.refresh_controls()
 
@@ -2419,7 +2870,10 @@ class Window(W.QWidget if W else object):
 
             self.setup_connection(retry)
             return
-        if remember and self.portal and self.portal.url == self.machine["server"]:
+        if remember and (
+            self.machine.get("managed")
+            or (self.portal and self.portal.url == self.machine["server"])
+        ):
             if not self.service_preference("worker_user", True):
                 return
         self.save_worker_choices()
@@ -2450,7 +2904,7 @@ class Window(W.QWidget if W else object):
                 return
             if stop.is_set():
                 self.worker_state.setText("Disabled")
-            elif self.machine.get("worker_user"):
+            elif self.service_enabled("worker"):
                 self.service_preference("worker_user", False)
             self.refresh_controls()
 
@@ -2470,6 +2924,7 @@ class Window(W.QWidget if W else object):
         for title, setup in (
             ("Connection", self.connection_settings),
             ("Launcher", self.launcher_settings),
+            ("Machine", self.management_page),
         ):
             panel = W.QWidget()
             layout = W.QVBoxLayout(panel)
@@ -2620,6 +3075,7 @@ class Window(W.QWidget if W else object):
             lambda resume: self.install_update(info, origin, resume),
             worker=True,
             desktop=True,
+            terminal=True,
             prompt=(
                 "Install update",
                 f"Install launcher {info['version']} from {origin} and restart? Close open files first. Shared folders will disconnect.",
@@ -2662,6 +3118,8 @@ class Window(W.QWidget if W else object):
         self.menu.addSeparator()
         self.tray_worker = self.menu.addAction("Enable worker")
         self.tray_commands = self.menu.addAction("Allow agent commands")
+        self.tray_terminal = self.menu.addAction("Enable remote terminal")
+        self.tray_terminal.triggered.connect(self.terminal_btn.click)
         self.tray_screen = self.menu.addAction("Enable remote desktop")
         self.tray_worker.triggered.connect(self.worker_btn.click)
         self.tray_commands.triggered.connect(self.agent_work.click)
@@ -2690,6 +3148,12 @@ class Window(W.QWidget if W else object):
     def refresh_tray(self):
         for action, toggle, on, off in [
             (self.tray_worker, self.worker_btn, "Enable worker", "Disable worker"),
+            (
+                self.tray_terminal,
+                self.terminal_btn,
+                "Enable remote terminal",
+                "Disable remote terminal",
+            ),
             (
                 self.tray_commands,
                 self.agent_work,
@@ -2734,13 +3198,21 @@ class Window(W.QWidget if W else object):
         if self.installing or self.pausing:
             return
         prompt = None
-        if self.running() or self.sharing() or self.tunnels or self.publishers:
+        if (
+            self.running()
+            or self.sharing()
+            or self.terminal
+            or self.tunnels
+            or self.publishers
+        ):
             self.restore()
             prompt = (
                 "Quit Allmachine",
                 "Quit and disconnect shared folders? Close open project files first.",
             )
-        self.pause_for(self.finish_quit, worker=True, desktop=True, prompt=prompt)
+        self.pause_for(
+            self.finish_quit, worker=True, desktop=True, terminal=True, prompt=prompt
+        )
 
     def finish_quit(self, _):
         self.close_shares()

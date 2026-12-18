@@ -19,7 +19,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
 3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. **Guide for any agent** shows the instructions for using the workspace.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
-5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Existing installations can use the built-in updater.
+5. Open **Integrations**, choose **Linux desktop** or **Headless server** and copy the install command. To provision a new machine, choose **Register and start this machine during installation**. Run the command as the intended Linux user and approve any requested access. For an existing installation use the built-in updater. [Launcher setup and permissions](deploy/README.md#install-from-integrations) covers the download options.
 
 ## Managed desktops
 
@@ -42,6 +42,7 @@ Open **Settings → Graphics** to select a mapped GPU and control desktop render
 | Login | Sign in with your dashboard account. Optionally remember or forget the password in the Linux keyring. |
 | Folders | Connect shared folders, add local folders, check connection tools and open projects. Mounted folders appear under `~/allmachine-mounts/`. |
 | Machines | Register this PC, import a registration, or check resource usage. |
+| Remote terminal | Enable or disable an interactive browser shell. Access defaults to dashboard admins. |
 | Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
 | Worker | Report machine status and optionally allow agents to run commands. |
 | Preferences | Set the server address, route, usage mode, appearance, editor, tray behavior and updates. |
@@ -51,6 +52,12 @@ Choose **System**, **Light** or **Dark** in the dashboard header or **Preference
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
 Allmachine serves NAS, server-local and opted-in Linux machine folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
+
+### Headless servers
+
+Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the launcher or `allmachine run` to run it in the foreground. Both launchers offer worker commands, shared folders and a remote terminal. The graphical launcher also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
+
+**Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Settings → Machines**.
 
 ### Share a folder from this PC
 

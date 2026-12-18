@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -11,15 +12,22 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
-from .accounts import LAUNCHER_PREFIX, Accounts, transaction
+from .accounts import LAUNCHER_PREFIX, Accounts, digest, transaction
 from .common import label, web_url
 from .desktops import Desktops as ManagedDesktops
-from .download import client_zip, launcher_update, wayland_helper
+from .devices import Devices
+from .download import (
+    cli_package,
+    client_zip,
+    install_script,
+    launcher_update,
+    wayland_helper,
+)
 from .remote import Desktops
 from .shares import Shares
 from .sites import Sites
@@ -296,6 +304,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     shares = Shares(sites, storage, accounts, queue.machines)
     queue.publications = shares.publications
     desktops = Desktops(accounts, sites, queue)
+    terminals = Desktops(accounts, sites, queue, permission="terminal_access")
+    installers = {}
+    devices = Devices(queue, accounts)
     queue.screens = desktops.online
     queue.share_id = shares.identity
     from .updates import VERSION
@@ -334,10 +345,47 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         )
         return response
 
+    def package(kind, user, origin):
+        primary = sites.network["primary"]
+        target = primary if sites.general["client_address"] == "primary" else origin
+        if kind == "cli":
+            return cli_package(primary if primary.startswith("https://") else target)
+        current = managed.default_url(user) if managed and user else desktop
+        return client_zip(
+            target,
+            current if not demo else origin,
+            primary if primary.startswith("https://") else None,
+        )
+
     async def api(request):
         action = request.path_params["action"]
         site = request.state.site
         sid = request.cookies.get(site.cookie, "")
+        if action == "install" and request.method == "GET" and not demo:
+            auth = request.headers.get("authorization", "")
+            if not site.secure or not auth.startswith("Allmachine-Install "):
+                raise HTTPException(
+                    403, "Use an HTTPS install command from Integrations."
+                )
+            # Consume before any await. The capability grants exactly one
+            # installer and never contains the dashboard cookie or machine key.
+            ticket = installers.pop(digest(auth.split(" ", 1)[1]), None)
+            if not ticket or ticket[0] <= time.monotonic() or ticket[1] != site.origin:
+                raise HTTPException(403, "Copy a new install command in Integrations.")
+            _, origin, session, kind, setup = ticket
+            owner = await run_in_threadpool(accounts.session_user, session)
+            if not sites.permits("client_access", owner):
+                raise HTTPException(403, "Installer access has expired.")
+            if setup and (
+                owner["role"] != "admin" or sites.network["primary"] != origin
+            ):
+                raise HTTPException(403, "Profile access has changed.")
+            enrollment = devices.issue(setup, origin, session) if setup else None
+            payload = await run_in_threadpool(package, kind, owner, origin)
+            return PlainTextResponse(
+                install_script(kind, payload, enrollment),
+                media_type="text/x-shellscript",
+            )
         if action == "bootstrap" and request.method == "GET":
             return JSONResponse(
                 dict(
@@ -345,12 +393,28 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             )
         if (
-            action in ("launcher-version", "launcher-update", "wayland-helper")
+            action
+            in (
+                "launcher-version",
+                "launcher-update",
+                "wayland-helper",
+                "cli-update",
+                "cli-version",
+            )
             and request.method == "GET"
             and not demo
             and sites.general["updates"]
             and site.secure
         ):
+            if action in ("cli-update", "cli-version"):
+                payload = cli_package(site.origin)
+                if action == "cli-version":
+                    return JSONResponse(
+                        dict(
+                            version=VERSION, sha256=hashlib.sha256(payload).hexdigest()
+                        )
+                    )
+                return Response(payload, media_type="application/octet-stream")
             helper, archive = wayland_helper()
             if action == "wayland-helper":
                 if not helper:
@@ -431,6 +495,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         certificate=cert["pem"] if direct else None,
                         primary=sites.network["primary"],
                         can_share=sites.general["remote_access"] != "off",
+                        can_terminal=sites.general["terminal_access"] != "off",
                         agent_commands=agent.permitted(sites),
                         can_register=bool(
                             admin and sites.network["primary"].startswith("https://")
@@ -465,6 +530,13 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         machine["on_demand"] = [
                             name for name in machine["on_demand"] if name in catalog
                         ]
+                    terminal = terminals.online.get(machine["id"])
+                    if (
+                        terminal
+                        and site.secure
+                        and sites.permits("terminal_access", user)
+                    ):
+                        machine["terminal"] = "busy" if terminal.viewing else "ready"
                     screen = desktops.online.get(machine["id"])
                     if screen and site.secure and sites.permits("remote_access", user):
                         machine["remote"] = "busy" if screen.viewing else "ready"
@@ -496,6 +568,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if managed and sites.permits("desktop_access", user)
                         else [],
                         can_download=sites.permits("client_access", user),
+                        client_version=VERSION,
                         can_choose_worker=sites.permits("command_access", user),
                         can_cancel_jobs=can_cancel,
                         preferred_machine=queue.agents.preferred(queue),
@@ -525,6 +598,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin
                         else [],
                         configuration=sites.describe() if admin else None,
+                        installations=await run_in_threadpool(devices.list)
+                        if admin and site.secure
+                        else {},
                         desktops=managed.describe(user) if admin and managed else None,
                         graphics=(
                             managed.graphics() if managed else graphics.describe()
@@ -546,26 +622,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else None,
                     )
                 )
-            if action == "client":
+            if action in ("client", "cli"):
                 if not sites.permits("client_access", user):
                     raise HTTPException(403, "Client downloads are restricted.")
-                client_origin = (
-                    sites.network["primary"]
-                    if sites.general["client_address"] == "primary"
-                    else site.origin
+                name = (
+                    "allmachine-cli.pyz" if action == "cli" else "Allmachine-Linux.zip"
                 )
                 return Response(
-                    client_zip(
-                        client_origin,
-                        current_desktop if not demo else site.origin,
-                        sites.network["primary"]
-                        if sites.network["primary"].startswith("https://")
-                        else None,
-                    ),
-                    media_type="application/zip",
-                    headers={
-                        "Content-Disposition": 'attachment; filename="Allmachine-Linux.zip"'
-                    },
+                    await run_in_threadpool(package, action, user, site.origin),
+                    media_type="application/octet-stream"
+                    if action == "cli"
+                    else "application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'},
                 )
             raise HTTPException(404)
 
@@ -591,6 +659,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 await run_in_threadpool(
                     queue.tick, body, request.headers.get("authorization")
                 )
+            )
+        if action in ("device-enroll", "device-poll") and not demo:
+            if not site.secure:
+                raise HTTPException(403, "Use HTTPS to manage devices.")
+            if action == "device-enroll":
+                return JSONResponse(
+                    await run_in_threadpool(devices.enroll, body, site.origin)
+                )
+            return JSONResponse(
+                await run_in_threadpool(devices.action, body, poll=True)
             )
         if action == "storage-check" and (
             admin or (accounts.token and matches(body.get("token"), accounts.token))
@@ -625,6 +703,33 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             return session_response(site, token, lifetime)
         if not user:
             raise HTTPException(401)
+        if action == "install-link" and not demo:
+            if not site.secure or not sites.permits("client_access", user):
+                raise HTTPException(403, "Use an authorized HTTPS dashboard.")
+            kind = body.get("kind")
+            if kind not in ("client", "cli"):
+                raise HTTPException(400, "Choose a launcher.")
+            now = time.monotonic()
+            for code, ticket in list(installers.items()):
+                if ticket[0] <= now:
+                    installers.pop(code)
+            if len(installers) >= 512:
+                raise HTTPException(
+                    429, "Wait a few minutes before requesting another installer."
+                )
+            primary = sites.network["primary"]
+            origin = primary if primary.startswith("https://") else site.origin
+            token = secrets.token_urlsafe(32)
+            setup = None
+            if body.get("setup") is not None:
+                if not admin or not primary.startswith("https://"):
+                    raise HTTPException(
+                        403,
+                        "Administrator access and a primary HTTPS address are required.",
+                    )
+                setup = devices.options(kind, body["setup"])
+            installers[digest(token)] = (now + 600, origin, digest(sid), kind, setup)
+            return JSONResponse(dict(url=origin + "/api/install", token=token))
         if action == "renew-launcher" and not demo:
             if (
                 not site.secure
@@ -687,6 +792,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             )
         if not admin or demo:
             raise HTTPException(403, "Administrator access required.")
+        if action == "device-config":
+            if not site.secure:
+                raise HTTPException(403, "Use HTTPS to manage devices.")
+            return JSONResponse(await run_in_threadpool(devices.action, body))
         if action == "browse":
             return JSONResponse(
                 await run_in_threadpool(storage.browse, body.get("storage"))
@@ -741,8 +850,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if name not in (
             "index.html",
             "app.js",
+            "integrations.js",
             "desktops.js",
             "theme.js",
+            "terminal.html",
+            "terminal.js",
             "remote.html",
             "remote.js",
             "style.css",
@@ -757,6 +869,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     if not demo:
         routes.append(WebSocketRoute("/api/share", shares.tunnel))
         routes.append(WebSocketRoute("/api/folder-stream", queue.publications.stream))
+        routes.append(WebSocketRoute("/api/terminal-host", terminals.host))
+        routes.append(WebSocketRoute("/api/terminal/{machine}", terminals.view))
+        xterm = Path(config.get("xterm", "/opt/allmachine/xterm"))
+        if xterm.is_dir():
+            routes.append(Mount("/xterm", StaticFiles(directory=xterm)))
         routes.append(WebSocketRoute("/api/screen", desktops.host))
         routes.append(WebSocketRoute("/api/remote/{machine}", desktops.view))
         novnc = Path(config.get("novnc", "/opt/allmachine/novnc"))
@@ -803,6 +920,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         )
         if not request.url.path.startswith(("/desktop/", "/desktop-")):
             policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            if request.url.path == "/terminal.html":
+                policy += "; style-src 'self' 'unsafe-inline'; object-src 'none'"
             if request.url.path == "/remote.html":
                 # noVNC decodes compressed framebuffer rectangles via Image.src.
                 policy += "; img-src 'self' data:"

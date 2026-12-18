@@ -117,7 +117,7 @@ select{font-family:inherit;border:1px solid #cdd9d4;border-radius:9px;padding:11
 #notice{background:#dcefe5;color:#16483a;border-radius:10px;padding:12px;margin:14px 0 0}
 dialog{border:none;border-radius:16px;padding:24px;min-width:min(360px,92vw);color:inherit}
 dialog::backdrop{background:#182f2c70}
-@media(max-width:640px){header{gap:8px}header button,header a{padding:8px 10px}#download{order:6;width:100%;text-align:center}.pane{padding:14px}#changeStorage .disk{grid-template-columns:1fr}#login{margin:20px auto}}
+@media(max-width:640px){header{gap:8px}header button,header a{padding:8px 10px}#integrations{order:6;width:100%;text-align:center}.pane{padding:14px}#changeStorage .disk{grid-template-columns:1fr}#login{margin:20px auto}}
 
 #gpuMapping{margin-top:24px;padding-top:16px;border-top:1px solid var(--line)}
 #gpuMapping summary{cursor:pointer;color:var(--accent);font-weight:550}
@@ -260,3 +260,29 @@ label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
   #appButtons button,#addApp{padding:7px 9px;font-size:13px}
   #appList{max-height:42vh}
 }
+
+.terminal{display:flex;flex-direction:column;height:100dvh;background:#0b1718;color:#def3eb;overflow:hidden}
+.terminal header{padding:10px 20px;min-height:60px;background:#102d29;border-color:#264844}
+.terminal button{background:#193c37;color:#def3eb;border-color:#47776a}
+.terminal #terminalMachine{overflow-wrap:anywhere;min-width:0}
+#terminalStatus{font-size:13px;color:#99cfbd}
+#console{min-height:0;flex:1;padding:12px}
+#console .xterm{height:100%}
+
+#integrationsDialog{width:min(650px,95vw);max-width:95vw;max-height:92dvh}
+#integrationsDialog h2{margin:0;overflow-wrap:anywhere}
+#integrationsDialog h3{margin:15px 0 8px;font-size:15px}
+.launcher-choice,.install-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.launcher-choice{margin:18px 0 12px}
+.launcher-choice button{display:grid;gap:4px;text-align:left;padding:14px;min-width:0}
+.launcher-choice button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.launcher-choice button[aria-pressed=true] strong{color:var(--accent)}
+#integrationForm{margin-bottom:0;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+#integrationsDialog .check input{flex-shrink:0}
+#installSettings{border-block:1px solid var(--line);padding-block:14px}
+#installConsent{display:block;color:var(--accent)}
+#integrationNotice{font-size:14px;overflow-wrap:anywhere}
+#installCommand{margin:0 0 8px;white-space:pre-wrap;user-select:all;font-size:13px}
+.limit-line{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.limit-line input{width:96px}
+@media(max-width:520px){#integrationsDialog{padding:15px}.install-grid{grid-template-columns:1fr}.launcher-choice button{padding:10px}.launcher-choice small{font-size:12px}}

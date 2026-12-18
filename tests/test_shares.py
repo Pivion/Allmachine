@@ -281,6 +281,39 @@ class ShareTests(unittest.TestCase):
     @unittest.skipUnless(
         os.environ.get("TEST_FUSE") == "1", "requires a Linux desktop FUSE session"
     )
+    def test_headless_mount_and_unmount(self):
+        from allmachine import headless
+        from allmachine.common import projects
+
+        self.online()
+        name = self.profile["locations"][0]["name"]
+        (self.root / "user").mkdir(mode=0o700)
+        args = headless.parser().parse_args(["run", "--mount", name])
+        with (
+            patch.object(headless, "HOME", self.root / "user"),
+            patch.object(headless, "CONFIG", self.root / "user" / "cli"),
+            patch.object(headless, "login", return_value=(self.portal, self.profile)),
+            patch.object(headless, "install_tools") as tools,
+        ):
+            folders = headless.Folders(dict(server=self.url), args)
+            try:
+                folders.start()
+                tools.assert_called_once_with(mount=True, publish=False)
+                self.assertEqual(folders.available(), [self.identity])
+                target = projects(folders.mount(self.identity))["Game"] / "cli-test"
+                target.write_text("headless")
+                self.assertEqual(
+                    (self.folder / "Game/cli-test").read_text(), "headless"
+                )
+                link = headless.HOME / "allmachine-mounts" / name
+                self.assertTrue(link.is_symlink())
+            finally:
+                folders.close()
+            self.assertFalse(link.is_symlink())
+
+    @unittest.skipUnless(
+        os.environ.get("TEST_FUSE") == "1", "requires a Linux desktop FUSE session"
+    )
     def test_linux_mount(self):
         self.online()
         share = client.Share(self.url, self.identity, USER["name"])

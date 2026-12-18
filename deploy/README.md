@@ -151,9 +151,52 @@ Hardware support varies by driver and codec. With a browser stream open, use `do
 
 ## Linux client and additional machines
 
-### Install and sign in
+### Install from Integrations
 
-Download the client from the dashboard and run `sh install.sh` in the extracted Allmachine directory as your usual Linux user. Each computer needs a desktop session with a private runtime directory, access to `/dev/fuse` and Python 3.11+. The installer checks the system for Python, Qt, Open Folder support, findmnt, FUSE 3, SSHFS and WebSockets. It uses distribution packages and user-private Python environments as needed. Package setup requires access to the relevant repositories. On distributions without APT, DNF, Pacman, Zypper or APK, the app lists missing system tools. On managed systems Linux may require an administrator to approve installations or enable FUSE.
+Open **Integrations** on the HTTPS dashboard. Both Linux launchers support monitoring, worker commands, shared folders, a remote terminal and optional dashboard management. Choose **Linux desktop** for the graphical client with screen sharing or **Headless server** for the terminal interface. The headless client has no remote desktop server.
+
+Select **Copy install command** and run the generated command under the intended unprivileged Linux account. You need curl, Python 3.11 or newer, and a trusted HTTPS connection to the primary dashboard address. The command carries a single-use download capability in an HTTP header. It expires in ten minutes or on dashboard sign-out. Do not share it. The installer checks the downloaded package before running it. Only use commands from a server you trust.
+
+Admins can check **Register and start this machine during installation**, choose a new ID and display name, and choose the services and permissions. Review the settings on the target machine and type `yes` when requested. A second single-use enrollment code expires in twenty minutes. The machine key is issued to the launcher over HTTPS after enrollment. Sign in separately for account-specific features like shared folder access. An installed machine can start approved services without a browser login.
+
+- **Automatic startup** uses an application menu entry in the graphical user's autostart directory or a systemd user unit on a headless server. A user service starts when the user's systemd manager starts. For boot before login, a system administrator can enable lingering for the chosen Linux account. The installer leaves host login policy alone.
+- **Remote configuration** lets an admin change all supported service options, including those initially disabled. This includes startup, resource reporting, worker commands, time limits, terminal access and graphical desktop sharing. Terminal and command access can control files anywhere the Linux user has access. Choose this only for trusted administrators. Local dependencies and Linux display permission still apply.
+- **Remote updates** separately allows an admin to request installation of a newer launcher from its configured server. The updater checks the release version, HTTPS origin and SHA-256 digest. The server must have launcher updates enabled. Active jobs, terminals, mounted folders or viewers can delay installation.
+- Account credentials, connection settings, enrollment keys and the two dashboard permissions stay under local control. Use **Preferences → Machine** or `allmachine config-menu` on the machine to change permissions. Without remote configuration, the service settings stay local.
+
+Use **Settings → Machines** to configure or request an update on machines that have granted the corresponding permission. Launchers contact the dashboard periodically, so allow a few seconds. A paused or offline service picks up saved changes when running again. Revoke a lost registration by rotating or removing its key.
+
+### Headless Linux servers
+
+After installation, run `allmachine config-menu` over SSH. Use the arrow keys to navigate, Space to toggle options and Enter to edit the time limit. Press S to save or Escape to cancel. A running launcher reads saved changes. If your shell hasn't picked up the installation directory, use `~/.local/bin/allmachine`.
+
+| Command | Purpose |
+| --- | --- |
+| `allmachine status` | Show the registration, local service preferences and last reported status without revealing the key. |
+| `allmachine register` | Register interactively with a dashboard admin account. |
+| `allmachine import worker-build.toml` | Import the machine ID, server and key from a private registration. Commands remain off. |
+| `allmachine run` | Run in the foreground until Ctrl+C. |
+| `allmachine service install` | Install and start the systemd user service. |
+| `allmachine service status` | Check the service. Start, stop, restart and remove are also supported. |
+| `allmachine folders` | Sign in and list shared folders available to your account. |
+| `allmachine run --mount Projects` | Connect a named folder under `~/allmachine-mounts` and make its projects available to an enabled worker. Repeat the flag to connect several. |
+| `allmachine run --publish /srv/source` | Share a specific local folder with authorized users for this session after local confirmation. Use `--publish-desktop` to also allow the shared desktop to edit it. |
+| `allmachine update --check` | Check the configured server. Use `allmachine update` to install a newer version. |
+| `allmachine forget` | Forget the local registration after stopping the launcher. |
+
+Run one worker per machine ID. The configured installer starts a systemd user service where available. To use interactive folder access, first stop that service with `allmachine service stop`, then use `allmachine run` with the folder options. Sign-in remains in memory. Ctrl+C closes the mounts and lets the active command finish. Restart your service with `allmachine service start` when done. Folder mounts require SSHFS, FUSE and a private Linux runtime directory. The launcher can install the missing tools. Without a user service manager, run in the foreground or use your preferred service supervisor.
+
+For a file-based install, download the CLI from **Integrations** and run `python3 allmachine-cli.pyz install`. Then register or import a key and start the launcher. The headless installation uses `~/.config/allmachine/cli` independently of the graphical launcher.
+
+### Open a browser terminal
+
+Choose **Remote terminal → Install terminal tools** and enable access on a registered graphical launcher, or use the headless configuration menu. The installer can set this up during enrollment. Select a machine on the HTTPS dashboard and choose **Open terminal**. The server allows only admins by default. Change that under **Settings → General → Open client terminals**.
+
+The launcher uses Terminado on a private socket pair. The browser uses a locally served xterm.js client. No SSH listener or incoming terminal port is required. Each approved session runs as the non-root Linux user and has access to that account's files and programs. Terminal access is independent of the worker and remote desktop. Closing a session closes its terminal. The shell can retain its own history. Allmachine does not store the terminal stream. Only one browser can use the terminal at a time.
+
+### Graphical launcher and sign-in
+
+For a file-based install, download the graphical client ZIP from **Integrations** and run `sh install.sh` in the extracted Allmachine directory as your usual Linux user. Each computer needs a desktop session with a private runtime directory, access to `/dev/fuse` and Python 3.11+. The installer checks the system for Python, Qt, Open Folder support, findmnt, FUSE 3, SSHFS and WebSockets. It uses distribution packages and user-private Python environments as needed. Package setup requires access to the relevant repositories. On distributions without APT, DNF, Pacman, Zypper or APK, the app lists missing system tools. On managed systems Linux may require an administrator to approve installations or enable FUSE.
 
 In **Preferences → Connection**, use your HTTPS domain for access at home and away. The launcher obtains the LAN certificate automatically when direct LAN access is available. If signing in directly by private IP with a self-signed certificate, get the verified file from **Settings → This browser → Download LAN certificate** on your trusted dashboard. The LAN certificate picker appears only for private IPv4 addresses. Browser-only mode skips folder mounts.
 

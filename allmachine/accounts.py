@@ -87,11 +87,14 @@ class Accounts:
     def user(self, cookie):
         if not cookie:
             return None
+        return self.session_user(digest(cookie))
+
+    def session_user(self, token_hash):
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
             row = db.execute(
                 """SELECT u.name,u.role FROM users u JOIN sessions s ON s.name=u.name
                 WHERE s.token=? AND s.expires>?""",
-                (digest(cookie), time.time()),
+                (token_hash, time.time()),
             ).fetchone()
         return dict(name=row[0], role=row[1]) if row else None
 

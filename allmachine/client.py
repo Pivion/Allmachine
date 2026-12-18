@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import shutil
+import socket
 import ssl
 import stat
 import subprocess
@@ -380,10 +381,10 @@ def websocket_client():
         return None
 
 
-def requirements():
+def requirements(*, headless=False):
     missing = []
     for tool in ("sshfs", "fusermount3", "findmnt", "xdg-open"):
-        if not shutil.which(tool):
+        if not shutil.which(tool) and not (headless and tool == "xdg-open"):
             missing.append(tool)
     if websocket_client() is None:
         missing.append("websockets")
@@ -437,7 +438,7 @@ def packages(missing, exists=os.path.isfile):
             )
             names = [name for key, name in mapping.items() if key in missing]
             return [program, *options, *names] if names else []
-    if any(tool not in ("websockets", "paramiko") for tool in missing):
+    if any(tool not in ("websockets", "paramiko", "terminado") for tool in missing):
         raise ValueError(
             "Install missing system packages with this distribution’s software manager: "
             + ", ".join(missing)
@@ -445,7 +446,7 @@ def packages(missing, exists=os.path.isfile):
     return []
 
 
-def setup_tools(missing, terminal=False, screen=False):
+def setup_tools(missing, terminal=False, screen=False, headless=False):
     def install(command):
         if not command:
             return
@@ -473,7 +474,7 @@ def setup_tools(missing, terminal=False, screen=False):
                 "Install secret-tool with your Linux software manager to remember passwords."
             )
         return
-    if "websockets" in missing or "paramiko" in missing:
+    if set(missing).intersection({"websockets", "paramiko", "terminado"}):
         try:
             import venv
 
@@ -492,15 +493,20 @@ def setup_tools(missing, terminal=False, screen=False):
                 "--disable-pip-version-check",
                 "websockets==15.0.1",
                 *(["paramiko==5.1.0"] if "paramiko" in missing else []),
+                *(["terminado==0.19.0"] if "terminado" in missing else []),
             ],
             check=True,
             timeout=240,
         )
         importlib.invalidate_caches()
+    if "terminado" in missing and not terminal_python():
+        raise ValueError("The terminal tools are unavailable.")
     if "paramiko" in missing and not publisher_python():
         raise ValueError("Folder sharing tools are unavailable.")
     remaining = (
-        (["websockets"] if not websocket_client() else []) if screen else requirements()
+        (["websockets"] if not websocket_client() else [])
+        if screen
+        else requirements(headless=headless)
     )
     if remaining:
         raise ValueError("Still missing " + ", ".join(remaining))
@@ -540,13 +546,13 @@ def share_socket(portal, profile, identity, mode):
                 ) from exc
 
 
-def publisher_python():
-    """Probe the isolated interpreter that will run the folder helper."""
+def helper_python(module):
+    """Probe the isolated interpreter that will run the requested helper."""
     for python in (tools_dir() / "bin/python", Path(sys.executable)):
         if (
             python.is_file()
             and subprocess.run(
-                [str(python), "-I", "-c", "import paramiko"],
+                [str(python), "-I", "-c", "import " + module],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=12,
@@ -555,6 +561,23 @@ def publisher_python():
         ):
             return str(python)
     return None
+
+
+def publisher_python():
+    return helper_python("paramiko")
+
+
+def terminal_python():
+    return helper_python("terminado")
+
+
+def helper_path(name):
+    helper = Path(__file__).with_name(name)
+    if helper.is_file():
+        return helper
+    if helper.parents[1].is_file():
+        return helper.parents[1]  # self-contained .pyz
+    return helper.with_name("__init__.py")  # six-file desktop update
 
 
 def local_folder(root):
@@ -792,10 +815,7 @@ class FolderPublisher:
 
     @staticmethod
     def open_service(python, fd):
-        helper = Path(__file__).with_name("share_fs.py")
-        if not helper.is_file():
-            # The six-file launcher package embeds the same subsystem at its entry point.
-            helper = helper.with_name("__init__.py")
+        helper = helper_path("share_fs.py")
         return subprocess.Popen(
             [python, "-I", str(helper), str(fd), "personal"],
             pass_fds=(fd,),
@@ -1126,6 +1146,339 @@ class Share:
             pass
 
 
+def provision(path, kind, target, prepare=None):
+    """Review a single-use, admin-issued profile on this machine before enrollment."""
+    from .common import device_settings
+
+    if os.geteuid() == 0:
+        raise ValueError("Install and run Allmachine as an unprivileged user.")
+    if target.exists() or target.is_symlink():
+        raise ValueError(
+            "This launcher already has a registration. Remove it locally before enrolling again."
+        )
+    data = json.loads(Path(path).read_text())
+    server = address(data.pop("server"))
+    code = data.pop("code")
+    if data["kind"] != kind or not label(data["id"]) or not label(data["name"]):
+        raise ValueError("Invalid machine profile.")
+    use = device_settings(data["settings"], kind, install=True)
+    enabled = [
+        name
+        for name in (
+            "worker",
+            "metrics",
+            "commands",
+            "terminal",
+            "desktop",
+            "autostart",
+            "remote_config",
+            "remote_updates",
+        )
+        if use[name]
+    ]
+    print(f"Register {data['name']} ({data['id']}) with {server}", flush=True)
+    print("Enabled: " + (", ".join(enabled) or "registration only"), flush=True)
+    print(
+        "Command timeout: "
+        + (str(use["timeout"]) + " seconds" if use["timeout"] else "no limit"),
+        flush=True,
+    )
+    if use["commands"] or use["terminal"] or use["desktop"]:
+        print(
+            "Remote access allows control of this Linux account, including files outside projects.",
+            flush=True,
+        )
+    if use["remote_updates"]:
+        print(
+            "The dashboard can install new launcher versions from this server.",
+            flush=True,
+        )
+    if use["remote_config"]:
+        print(
+            "Dashboard administrators can change settings later, including automatic startup, monitoring, unrestricted agent commands, remote terminal"
+            + (" and desktop control" if kind == "client" else "")
+            + ", even if currently off. This grants access to this Linux account.",
+            flush=True,
+        )
+    if any(
+        use[k]
+        for k in (
+            "terminal",
+            "desktop",
+            "commands",
+            "remote_config",
+            "remote_updates",
+            "autostart",
+        )
+    ):
+        try:
+            with (
+                open("/dev/tty", "w", encoding="utf-8") as tty,
+                open("/dev/tty", "r", encoding="utf-8") as reply,
+            ):
+                tty.write(
+                    "Approve these settings on this machine? Type yes to continue: "
+                )
+                tty.flush()
+                if reply.readline().strip().lower() != "yes":
+                    raise ValueError("Installation canceled. No machine registered.")
+        except OSError as exc:
+            raise ValueError(
+                "Run from an interactive terminal to approve these permissions."
+            ) from exc
+    if (use["terminal"] or use["remote_config"]) and (
+        missing := terminal_requirements()
+    ):
+        setup_tools(missing, terminal=True, screen=True)
+    if prepare and (use["desktop"] or use["remote_config"]):
+        prepare(server, required=use["desktop"])
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    result = Portal(server).call("device-enroll", dict(code=code, setup=data))
+    if result["id"] != data["id"] or result["url"] != server:
+        raise ValueError("Unexpected registration response.")
+    from .common import DEVICE_SWITCHES
+
+    active = {key: use[key] for key in (*DEVICE_SWITCHES, "timeout")}
+    machine = dict(
+        server=server,
+        machine=data["id"],
+        name=data["name"],
+        token=result["key"],
+        managed=dict(kind=kind, grants=use, settings=active, applied=0, checked=0),
+    )
+    private_json(target, machine)
+    return machine
+
+
+def device_poll(machine):
+    from .common import device_settings
+
+    state = machine["managed"]
+    grants = state["grants"]
+    reply = Portal(machine["server"], machine.get("certificate")).call(
+        "device-poll",
+        dict(
+            machine=machine["machine"],
+            key=machine["token"],
+            version=VERSION,
+            applied=state["applied"],
+            checked=state["checked"],
+            kind=state["kind"],
+            settings=state["settings"],
+            remote_config=bool(grants["remote_config"]),
+            remote_updates=bool(grants["remote_updates"]),
+        ),
+    )
+    new = dict(state)
+    if grants["remote_config"] and reply["revision"] > state["applied"]:
+        settings = device_settings(reply["desired"], state["kind"], grants=grants)
+        new.update(settings=settings, applied=reply["revision"])
+    if grants["remote_updates"] and reply["update"] > state["checked"]:
+        new["checked"] = reply["update"]
+    return new
+
+
+def prepare_graphical_tools(server, required):
+    if not screen_requirements():
+        return
+    if not required:
+        print("Desktop activation may need permission to install VNC tools on this PC.")
+        return
+    setup_screen(server)
+
+
+def setup_gui(path):
+    home = Path.home()
+    base = home / ".local/share/allmachine"
+    config = home / ".config/allmachine"
+    if (config / "launcher.lock").exists():
+        raise ValueError("Quit the current launcher before enrolling this computer.")
+    machine = provision(
+        path, "client", config / "machine.json", prepare=prepare_graphical_tools
+    )
+    settings = machine["managed"]["settings"]
+    prefs = config / "preferences.json"
+    values = json.loads(prefs.read_text()) if prefs.is_file() else {}
+    values.update(
+        server=machine["server"],
+        mode="worker",
+        agent_work=settings["commands"],
+        timeout=settings["timeout"],
+        worker_metrics=settings["metrics"],
+        auto_worker=False,
+        cert_path="",
+    )
+    private_json(prefs, values)
+    gui_autostart(settings["autostart"])
+    py = base / "venv/bin/python"
+    subprocess.Popen(
+        [str(py) if py.is_file() else sys.executable, str(base / "run.py")],
+        cwd=home,
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    print("Allmachine started. Sign in for shared folders and the dashboard.")
+
+
+def gui_autostart(enabled):
+    home = Path.home()
+    auto = home / ".config/autostart/allmachine.desktop"
+    if enabled:
+        auto.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(home / ".local/share/applications/allmachine.desktop", auto)
+    else:
+        auto.unlink(missing_ok=True)
+
+
+def terminal_requirements():
+    missing = [] if websocket_client() else ["websockets"]
+    if not terminal_python():
+        missing.append("terminado")
+    return missing
+
+
+class TerminalShare:
+    """One explicitly enabled, registered dashboard terminal per Linux account."""
+
+    def __init__(self):
+        self.stop_event = threading.Event()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def serve(self, machine, cert, notify):
+        python = terminal_python()
+        if not python or not websocket_client():
+            raise ValueError("Install the terminal tools first.")
+        if os.geteuid() == 0:
+            raise ValueError("Use a non-root account for remote terminal access.")
+        while not self.stop_event.is_set():
+            try:
+                with folder_connection(
+                    machine["server"], cert, "/api/terminal-host"
+                ) as ws:
+                    ws.send(
+                        json.dumps(
+                            dict(machine=machine["machine"], key=machine["token"])
+                        )
+                    )
+                    if ws.recv(timeout=8) != "ready":
+                        raise ValueError("Terminal registration refused.")
+                    notify("Ready · Waiting for a dashboard connection")
+                    while not self.stop_event.is_set():
+                        try:
+                            frame = ws.recv(timeout=0.5)
+                        except TimeoutError:
+                            continue
+                        if frame == "start" and not self.stop_event.is_set():
+                            notify("Terminal in use · Disable to disconnect")
+                            self.session(ws, python)
+                        break
+            except (ValueError, PermissionError):
+                raise
+            except Exception:
+                if not self.stop_event.is_set():
+                    notify(
+                        "Reconnecting · Check the dashboard and terminal permissions"
+                    )
+            self.stop_event.wait(2)
+
+    def session(self, ws, python):
+        from websockets.sync.client import unix_connect
+
+        parent, child = socket.socketpair()
+        with parent, child:
+            process = subprocess.Popen(
+                [
+                    python,
+                    "-I",
+                    str(helper_path("terminal_host.py")),
+                    str(child.fileno()),
+                    "terminal",
+                ],
+                cwd=Path.home(),
+                pass_fds=(child.fileno(),),
+                env={
+                    k: v
+                    for k, v in os.environ.items()
+                    if k
+                    in (
+                        "PATH",
+                        "LANG",
+                        "HOME",
+                        "USER",
+                        "SHELL",
+                        "LOGNAME",
+                        "XDG_RUNTIME_DIR",
+                    )
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                umask=0o077,
+            )
+            child.close()
+            try:
+                with unix_connect(
+                    uri="ws://localhost/terminal",
+                    sock=parent,
+                    origin="http://localhost",
+                    compression=None,
+                    open_timeout=6,
+                    close_timeout=1,
+                ) as local:
+                    self.relay(ws, local)
+            finally:
+                try:
+                    process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    def relay(self, ws, local):
+        ended = threading.Event()
+
+        def display():
+            try:
+                for output in local:
+                    if self.stop_event.is_set() or ended.is_set():
+                        break
+                    ws.send(output.encode("utf-8"))
+            except Exception:
+                pass
+            finally:
+                ended.set()
+
+        reader = threading.Thread(target=display, daemon=True)
+        reader.start()
+        try:
+            while not ended.is_set() and not self.stop_event.is_set():
+                try:
+                    frame = ws.recv(timeout=0.4)
+                except TimeoutError:
+                    continue
+                if not isinstance(frame, bytes):
+                    break
+                msg = json.loads(frame)
+                if not isinstance(msg, list) or not (
+                    (len(msg) == 2 and msg[0] == "stdin" and isinstance(msg[1], str))
+                    or (
+                        len(msg) == 3
+                        and msg[0] == "set_size"
+                        and all(type(n) is int and 1 <= n <= 1000 for n in msg[1:])
+                    )
+                ):
+                    break
+                local.send(frame.decode("utf-8"))
+        finally:
+            ended.set()
+            local.close()
+            reader.join(2)
+
+
+# Desktop sharing only. The headless package ends above this line.
 def wayland():
     return os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(
         os.environ.get("WAYLAND_DISPLAY")

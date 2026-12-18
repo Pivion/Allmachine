@@ -606,6 +606,61 @@ class ServiceControlsTest(unittest.TestCase):
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
 
+    def test_tray_terminal_independent_consent_and_update_cancel(self):
+        w = self.win
+        w.profile["can_terminal"] = True
+        w.refresh_controls()
+
+        def connected(share, machine, cert, notify):
+            notify("Ready")
+            share.stop_event.wait(6)
+
+        with (
+            patch.object(client, "terminal_requirements", return_value=[]),
+            patch.object(
+                client.TerminalShare, "serve", autospec=True, side_effect=connected
+            ),
+        ):
+            self.accept = False
+            w.tray_terminal.trigger()
+            self.assertIsNone(w.terminal)
+            self.accept = True
+            w.terminal_btn.click()
+            self.wait(lambda: w.terminal_state.text() == "Ready")
+            self.assertEqual(w.tray_terminal.text(), "Disable remote terminal")
+            self.assertFalse(w.running() or w.sharing())
+            session = w.terminal
+            self.accept = False
+            w.do_update()
+            self.wait(lambda: w.terminal is not None and w.terminal is not session)
+            self.assertTrue(session.stop_event.is_set())
+            w.tray_terminal.trigger()
+            self.wait(lambda: w.terminal is None)
+            self.assertNotIn("terminal_user", w.machine)
+
+    def test_machine_preferences_enable_management_explicitly(self):
+        w = self.win
+        self.accept = False
+        w.management.setChecked(True)
+        w.manage_save.click()
+        self.assertNotIn("managed", w.machine)
+        self.accept = True
+        w.management.setChecked(True)
+        w.manage_save.click()
+        self.assertTrue(w.machine["managed"]["grants"]["remote_config"])
+        self.assertFalse(w.machine["managed"]["grants"]["remote_updates"])
+        pending = dict(w.machine["managed"])
+        pending["settings"] = dict(pending["settings"], worker=True, timeout=0)
+        pending["applied"] = 1
+        with patch.object(client, "device_poll", return_value=pending):
+            w.sync_device()
+            self.wait(lambda: w.running() and self.jobs)
+            self.assertEqual(self.jobs[0]["timeout"], 0)
+            self.assertEqual(w.machine["managed"]["applied"], 1)
+        w.management.setChecked(False)
+        w.manage_save.click()
+        self.assertFalse(w.machine["managed"]["grants"]["remote_config"])
+
     def test_tray_toggle_actions_share_consent_and_status(self):
         w = self.win
         w.hide()

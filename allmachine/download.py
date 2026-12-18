@@ -1,5 +1,6 @@
 """Build a Linux download from an explicit source allowlist. No server state is bundled."""
 
+import base64
 import hashlib
 import io
 import json
@@ -33,7 +34,13 @@ def launcher_source(name):
         # update contract, with lazy imports for the optional SFTP subprocess.
         data += (
             b"\nif __name__ == '__main__':\n"
-            + textwrap.indent((root / "share_fs.py").read_text(), "    ").encode()
+            b"    import sys\n"
+            b"    if sys.argv[-1] == 'terminal':\n"
+            + textwrap.indent(
+                (root / "terminal_host.py").read_text(), "        "
+            ).encode()
+            + b"\n    else:\n"
+            + textwrap.indent((root / "share_fs.py").read_text(), "        ").encode()
         )
     return data
 
@@ -164,6 +171,10 @@ Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
 Register the computer under Machines or import a private registration.
+Use Remote terminal to install its tools and explicitly enable a browser
+shell. Under Preferences → Machine, choose automatic startup, remote
+configuration and remote updates independently. Remote configuration lets
+dashboard admins turn on all services, even when initially disabled.
 Use Remote desktop → Install VNC tools to prepare this computer for desktop
 sharing. On Pop!_OS and Ubuntu Wayland the installer can download a verified
 TigerVNC helper just for your user. On COSMIC, run Install VNC tools again
@@ -199,3 +210,103 @@ This archive contains no user passwords, enrollment tokens or worker keys.
 """,
         )
     return data.getvalue()
+
+
+def cli_package(origin):
+    """A Python zip application. Only an HTTPS address is personalized."""
+    data = io.BytesIO()
+    data.write(b"#!/usr/bin/env python3\n")
+    with ZipFile(data, "w") as archive:
+
+        def add(name, body):
+            archive.writestr(ZipInfo(name), body, compress_type=ZIP_DEFLATED)
+
+        add(
+            "__main__.py",
+            """import sys
+if sys.version_info < (3,11):
+    sys.exit("Install Python 3.11 or newer.")
+if len(sys.argv)==3 and sys.argv[1].isdigit() and sys.argv[2] in ("personal","terminal"):
+    import runpy
+    runpy.run_module("allmachine.__init__",run_name="__main__")
+else:
+    from allmachine.headless import main
+    sys.exit(main())
+""",
+        )
+        for name in (
+            "__init__.py",
+            "common.py",
+            "updates.py",
+            "worker.py",
+            "client.py",
+            "headless.py",
+            "console_menu.py",
+        ):
+            source = launcher_source(name)
+            if name == "client.py":
+                source = source.split(b"# Desktop sharing only.")[0]
+                source = (
+                    source[: source.index(b"def launch(config):")]
+                    + source[source.index(b"def private_json(") :]
+                )
+                source = (
+                    source[: source.index(b"def prepare_graphical_tools(")]
+                    + source[source.index(b"def terminal_requirements(") :]
+                )
+            add("allmachine/" + name, source)
+        add("allmachine/site.json", json.dumps(dict(url=origin)))
+    return data.getvalue()
+
+
+def install_script(kind, payload, config=None):
+    """One response, no second token. Verify all bytes before running setup."""
+    encoded = base64.encodebytes(payload).decode("ascii")
+    digest = hashlib.sha256(payload).hexdigest()
+    stage = (
+        """python3 -I client.pyz install"""
+        if kind == "cli"
+        else """python3 -I -m zipfile -e client.pyz .
+    cd Allmachine
+    sh install.sh"""
+    )
+    profile = ""
+    if config:
+        blob = base64.b64encode(json.dumps(config).encode()).decode()
+        profile = f"""python3 -I -c 'import base64,pathlib,sys;pathlib.Path("setup.json").write_bytes(base64.b64decode(sys.stdin.read()))' <<'ALLMACHINE_PROFILE'
+{blob}
+ALLMACHINE_PROFILE"""
+        if kind == "cli":
+            stage += " --profile setup.json"
+        else:
+            stage += """
+    python3 -c 'from allmachine.client import setup_gui;setup_gui("../setup.json")'"""
+    return f"""#!/bin/sh
+set -eu
+umask 077
+install_allmachine() {{
+    if [ "$(id -u)" = 0 ]; then
+        echo 'Run this installer as the Linux user that will use Allmachine.' >&2
+        exit 1
+    fi
+    if [ "{kind}" = client ] && [ -f "$HOME/.config/allmachine/launcher.lock" ]; then
+        echo 'Quit Allmachine first, then copy a fresh install command.' >&2
+        exit 1
+    fi
+    if ! command -v python3 >/dev/null || ! python3 -I -c 'import tomllib' 2>/dev/null; then
+        echo 'Install Python 3.11 or newer, then copy a fresh install command.' >&2
+        exit 1
+    fi
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    cd "$work"
+    python3 -I -c 'import base64,hashlib,pathlib,sys
+data=base64.b64decode("".join(sys.stdin.read().split()),validate=True)
+if hashlib.sha256(data).hexdigest()!="{digest}": sys.exit("Incomplete Allmachine download")
+pathlib.Path("client.pyz").write_bytes(data)' <<'ALLMACHINE_PAYLOAD'
+{encoded}ALLMACHINE_PAYLOAD
+    {profile}
+    {stage}
+}}
+install_allmachine
+"""

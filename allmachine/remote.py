@@ -49,7 +49,8 @@ async def relay(ws, receive, authorized):
 
 
 class Desktops:
-    def __init__(self, accounts, sites, queue):
+    def __init__(self, accounts, sites, queue, permission="remote_access"):
+        self.permission = permission
         self.accounts = accounts
         self.sites = sites
         self.queue = queue
@@ -63,7 +64,7 @@ class Desktops:
 
     async def host(self, ws):
         site = self.site(ws)
-        if not site or self.sites.general["remote_access"] == "off":
+        if not site or self.sites.general[self.permission] == "off":
             await ws.close(code=1008)
             return
         await ws.accept()
@@ -84,7 +85,7 @@ class Desktops:
 
             async def allowed():
                 return (
-                    self.sites.general["remote_access"] != "off"
+                    self.sites.general[self.permission] != "off"
                     and self.site(ws) == site
                     and registry.authorized(
                         self.queue.machines.get(machine), "Bearer " + key
@@ -120,7 +121,7 @@ class Desktops:
             user = await run_in_threadpool(
                 self.accounts.user, ws.cookies.get(site.cookie, "")
             )
-            return self.sites.permits("remote_access", user)
+            return self.sites.permits(self.permission, user)
 
         if not await allowed():
             await ws.close(code=1008)

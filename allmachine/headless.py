@@ -1,0 +1,799 @@
+"""Headless Linux client. The private key and local consent never go in argv."""
+
+import argparse
+import contextlib
+import fcntl
+import getpass
+import hashlib
+import importlib.resources
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from zipfile import ZipFile
+
+from . import client, updates
+from .common import DEVICE_SWITCHES, device_settings, label, load
+
+HOME = Path.home()
+CONFIG = HOME / ".config/allmachine/cli"
+KEY = CONFIG / "machine.json"
+BIN = HOME / ".local/bin/allmachine"
+UNIT = HOME / ".config/systemd/user/allmachine-cli.service"
+SERVICE = """[Unit]
+Description=Allmachine Linux launcher
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/allmachine run
+Restart=on-failure
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=infinity
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
+"""
+DEFAULTS = dict(
+    worker=True,
+    metrics=True,
+    commands=False,
+    terminal=False,
+    desktop=False,
+    timeout=1800,
+    autostart=False,
+    remote_config=False,
+    remote_updates=False,
+)
+
+
+def origin():
+    site = importlib.resources.files("allmachine") / "site.json"
+    if site.is_file():
+        return client.address(json.loads(site.read_text())["url"])
+    raise ValueError("Provide --server https://your-dashboard.")
+
+
+def key():
+    if not KEY.exists():
+        raise ValueError(
+            "Register first with allmachine register or allmachine import FILE."
+        )
+    if (
+        KEY.is_symlink()
+        or KEY.stat().st_uid != os.getuid()
+        or KEY.stat().st_mode & 0o077
+    ):
+        raise ValueError("Check ownership and private permissions on " + str(KEY))
+    return json.loads(KEY.read_text())
+
+
+def register(url, name, identifier, secret, cert=None):
+    if (
+        not label(name)
+        or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,47}", identifier)
+        or not isinstance(secret, str)
+        or len(secret) < 32
+    ):
+        raise ValueError("Invalid machine registration.")
+    if cert:
+        client.Portal(url, cert)
+    state = dict(
+        kind="cli",
+        settings={k: DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")},
+        grants=dict(DEFAULTS),
+        applied=0,
+        checked=0,
+    )
+    client.private_json(
+        KEY,
+        dict(
+            server=client.address(url),
+            machine=identifier,
+            name=name,
+            token=secret,
+            certificate=cert,
+            managed=state,
+        ),
+    )
+    print(
+        "Registered",
+        identifier,
+        "· Monitoring only. Use allmachine config-menu to set permissions.",
+    )
+
+
+def login(url, cert, user):
+    print("Signing in to", url)
+    if not sys.stdin.isatty():
+        raise ValueError(
+            "Sign in from an interactive terminal. For provisioning use an install command or a private registration file."
+        )
+    user = user or input("Dashboard username: ").strip()
+    portal = client.Portal(url, cert)
+    profile = portal.sign_in(user, getpass.getpass("Dashboard password: "))
+    return portal, profile
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(["systemctl", "--user", *args], check=check, cwd=HOME)
+
+
+def setup_unit():
+    if not BIN.is_file():
+        raise ValueError("Use the installer first.")
+    if UNIT.is_symlink() or (UNIT.exists() and UNIT.read_text() != SERVICE):
+        raise ValueError("Existing service file differs. Review " + str(UNIT))
+    UNIT.parent.mkdir(parents=True, exist_ok=True)
+    UNIT.write_text(SERVICE)
+    systemctl("daemon-reload")
+
+
+def autostart(enabled):
+    if enabled and not UNIT.exists():
+        setup_unit()
+    if UNIT.exists():
+        if UNIT.is_symlink() or UNIT.read_text() != SERVICE:
+            raise ValueError(
+                "The user service was changed locally. Review it before changing automatic startup."
+            )
+        systemctl("enable" if enabled else "disable", UNIT.name)
+
+
+def replace_binary(payload):
+    BIN.parent.mkdir(parents=True, exist_ok=True)
+    if BIN.exists():
+        try:
+            with ZipFile(BIN) as archive:
+                archive.getinfo("allmachine/headless.py")
+        except Exception as exc:
+            raise ValueError(f"{BIN} already belongs to another program.") from exc
+    with tempfile.NamedTemporaryFile(dir=BIN.parent, delete=False) as out:
+        path = Path(out.name)
+        out.write(payload)
+    try:
+        path.chmod(0o700)
+        path.replace(BIN)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def install(profile):
+    if profile and KEY.exists():
+        raise ValueError(
+            "Already registered. Use config-menu or forget the registration first."
+        )
+    replace_binary(Path(sys.argv[0]).resolve().read_bytes())
+    print("Installed", BIN, flush=True)
+    if str(BIN.parent) not in os.get_exec_path():
+        print(
+            "Use ~/.local/bin/allmachine until ~/.local/bin is on your PATH.",
+            flush=True,
+        )
+    if not profile:
+        print(
+            "Run",
+            BIN,
+            "register or import a private registration with",
+            BIN,
+            "import FILE",
+        )
+        return
+    machine = client.provision(profile, "cli", KEY)
+    print("Registered", machine["machine"], flush=True)
+    try:
+        setup_unit()
+        autostart(machine["managed"]["settings"]["autostart"])
+        systemctl("start", UNIT.name)
+        print(
+            "Started the user service. Use allmachine config-menu or allmachine status."
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        print(
+            "A systemd user session is unavailable. Starting in the foreground. Boot startup needs a service manager.",
+            flush=True,
+        )
+        return subprocess.call([str(BIN), "run"], cwd=HOME)
+
+
+def upgrade(machine, check=False):
+    from .common import web_url
+
+    url = web_url(machine["server"], origin=True)
+    manifest = json.loads(updates.read(url, "cli-version", 4096))
+    if updates.version(manifest["version"]) <= updates.version(updates.VERSION):
+        print("Up to date", updates.VERSION)
+        return False
+    print("Available", manifest["version"])
+    if check:
+        return False
+    payload = updates.read(url, "cli-update", updates.MAX_SIZE)
+    if hashlib.sha256(payload).hexdigest() != manifest["sha256"]:
+        raise ValueError("The update checksum changed.")
+    import io
+
+    with ZipFile(io.BytesIO(payload)) as archive:
+        if (
+            archive.testzip()
+            or json.loads(archive.read("allmachine/site.json"))["url"] != url
+        ):
+            raise ValueError("Unexpected update contents.")
+        archive.getinfo("allmachine/headless.py")
+    replace_binary(payload)
+    print("Updated", BIN)
+    return True
+
+
+def options(machine):
+    state = machine["managed"]
+    return dict(state["grants"], **state["settings"])
+
+
+def configure(machine):
+    from .console_menu import edit
+
+    before = options(machine)
+    values = edit(machine, before)
+    if values is None or values == before:
+        print("No changes.")
+        return
+    values = device_settings(values, "cli", install=True)
+    requests = [
+        k
+        for k in (
+            "terminal",
+            "commands",
+            "remote_config",
+            "remote_updates",
+            "autostart",
+        )
+        if values[k] and not before[k]
+    ]
+    if requests:
+        print("Enabling", ", ".join(requests))
+        if "remote_config" in requests:
+            print(
+                "Dashboard admins can later turn on all services, including remote terminal and agent commands."
+            )
+        if "remote_updates" in requests:
+            print("Admins can install new launcher versions from this server.")
+        if "terminal" in requests or "commands" in requests:
+            print(
+                "Remote users will be able to run arbitrary commands as your Linux account."
+            )
+        if input("Type yes to approve: ").strip().lower() != "yes":
+            return
+    if values["terminal"] or values["remote_config"]:
+        install_tools(terminal=True)
+    if values["autostart"] != before["autostart"]:
+        autostart(values["autostart"])
+    state = machine["managed"]
+    state.update(
+        report_once=True,
+        grants=values,
+        settings={k: values[k] for k in (*DEVICE_SWITCHES, "timeout")},
+    )
+    client.private_json(KEY, machine)
+    print("Saved. A running launcher will pick up the changes.")
+
+
+def install_tools(*, terminal=False, mount=False, publish=False):
+    missing = client.requirements(headless=True) if mount else []
+    if terminal:
+        missing.extend(client.terminal_requirements())
+    if publish:
+        if not client.publisher_python():
+            missing.append("paramiko")
+        if not client.websocket_client():
+            missing.append("websockets")
+    if missing:
+        client.setup_tools(
+            sorted(set(missing)), terminal=True, screen=not mount, headless=True
+        )
+
+
+class Folders:
+    def __init__(self, machine, args):
+        self.machine = machine
+        self.args = args
+        self.tunnels = {}
+        self.publishers = []
+        self.locations = {}
+        self.portal = None
+        self.links = client.MountLinks(CONFIG, HOME)
+
+    def start(self):
+        args = self.args
+        if not (args.mount or args.publish or args.publish_desktop):
+            return
+        install_tools(
+            mount=bool(args.mount), publish=bool(args.publish or args.publish_desktop)
+        )
+        self.portal, self.profile = login(
+            self.machine["server"], self.machine.get("certificate"), args.user
+        )
+        self.links.remove()
+        self.user = self.profile["me"]["name"]
+        for name in args.mount:
+            item = next(
+                (
+                    x
+                    for x in self.profile["locations"]
+                    if x.get("share") and x["name"] == name
+                ),
+                None,
+            )
+            if not item:
+                raise ValueError("Folder unavailable: " + name)
+            self.locations[item["share"]] = name
+        self.refresh()
+        for value in args.publish + args.publish_desktop:
+            path = Path(value).expanduser().absolute()
+            allow = value in args.publish_desktop
+            if allow and not self.profile.get("desktop_mounts"):
+                raise ValueError("Desktop mounts are disabled.")
+            if not self.profile.get("can_publish"):
+                raise ValueError("Folder sharing is disabled.")
+            directory = client.local_folder(path)
+            print("Folder users can edit or delete files in", path)
+            if allow:
+                print("Everyone on the shared desktop can edit these files too.")
+            if input("Type yes to share this folder: ").lower() != "yes":
+                continue
+            opt = dict(
+                machine=self.machine["machine"],
+                server=self.machine["server"],
+                user=self.user,
+                desktop=allow,
+                directory=directory,
+                id=secrets.token_hex(16),
+            )
+            pub = client.FolderPublisher(
+                dict(root=str(path), publication=opt), self.machine
+            )
+            self.publishers.append(pub)
+            threading.Thread(
+                target=pub.serve,
+                args=(self.portal, self.profile, args.route, print),
+                daemon=True,
+            ).start()
+
+    def refresh(self):
+        if not self.portal:
+            return
+        self.profile = self.portal.call("client-info")
+        for identity, name in self.locations.items():
+            tunnel = self.tunnels.get(identity)
+            if tunnel and tunnel.alive():
+                continue
+            if tunnel:
+                self.links.remove(str(tunnel.target))
+                tunnel.stop()
+                self.tunnels.pop(identity)
+            if not any(
+                x.get("share") == identity and x["available"]
+                for x in self.profile["locations"]
+            ):
+                continue
+            tunnel = client.Share(self.portal.url, identity, self.user)
+            place = tunnel.start(self.portal, self.profile, self.args.route)
+            self.tunnels[identity] = tunnel
+            print("Mounted", self.links.add(name, place), flush=True)
+
+    def close(self):
+        for pub in self.publishers:
+            pub.stop()
+        for t in self.tunnels.values():
+            t.stop()
+            t.cleanup()
+        if self.portal:
+            self.links.remove()
+            with contextlib.suppress(Exception):
+                self.portal.logout()
+
+    def available(self):
+        return list(self.tunnels)
+
+    def mount(self, identity):
+        if identity not in self.tunnels:
+            raise ValueError("No matching connected folder.")
+        return self.tunnels[identity].place()
+
+
+class Runtime:
+    def __init__(self, machine, args):
+        self.machine = machine
+        self.args = args
+        self.folders = Folders(machine, args)
+        self.stop = threading.Event()
+        self.worker_thread = None
+        self.term_thread = None
+        self.work_options = None
+        self.terminal_status = "Off"
+        self.worker_status = "Off"
+        self.reexec = False
+
+    def stop_worker(self):
+        if self.worker_thread:
+            self.worker_stop.set()
+            self.worker_thread.join()
+            self.worker_thread = None
+            self.worker_status = "Off"
+
+    def stop_terminal(self):
+        if self.term_thread:
+            self.term.stop()
+            self.term_thread.join()
+            self.term_thread = None
+            self.terminal_status = "Off"
+
+    def notify(self, service, message):
+        attr = service + "_status"
+        if getattr(self, attr) != message:
+            setattr(self, attr, message)
+            print(service.capitalize(), message, flush=True)
+
+    def apply(self):
+        settings = options(self.machine)
+        work = (
+            settings["worker"],
+            settings["commands"],
+            settings["metrics"],
+            settings["timeout"],
+        )
+        if not settings["terminal"]:
+            self.stop_terminal()
+        elif not self.term_thread or not self.term_thread.is_alive():
+            if client.terminal_requirements():
+                raise ValueError(
+                    "Install terminal dependencies with allmachine tools --terminal."
+                )
+            self.term = client.TerminalShare()
+
+            def terminal():
+                try:
+                    self.term.serve(
+                        self.machine,
+                        self.machine.get("certificate"),
+                        lambda msg: self.notify("terminal", msg),
+                    )
+                except Exception as exc:
+                    self.notify("terminal", str(exc))
+
+            self.term_thread = threading.Thread(target=terminal, daemon=True)
+            self.term_thread.start()
+        if work == self.work_options and (
+            not settings["worker"]
+            or self.worker_thread
+            and self.worker_thread.is_alive()
+        ):
+            return
+        self.stop_worker()
+        self.work_options = work
+        if not settings["worker"] or self.stop.is_set():
+            return
+        cfg = dict(
+            machine=self.machine["machine"],
+            token=self.machine["token"],
+            url=self.machine["server"],
+            certificate=self.machine.get("certificate"),
+            agent_work=settings["commands"],
+            metrics=settings["metrics"],
+            timeout=settings["timeout"],
+            available_shares=self.folders.available,
+            mount_share=self.folders.mount,
+        )
+        self.worker_stop = threading.Event()
+        self.worker_thread = threading.Thread(
+            target=client.start_worker,
+            args=(cfg, self.worker_stop, lambda msg: self.notify("worker", msg)),
+        )
+        self.worker_thread.start()
+
+    def poll(self):
+        saved = key()
+        if saved["token"] != self.machine["token"]:
+            self.stop.set()
+            return
+        self.machine = saved
+        old = self.machine["managed"]
+        grants = old["grants"]
+        if not (
+            grants["remote_config"]
+            or grants["remote_updates"]
+            or old.get("report_once")
+        ):
+            return
+        new = client.device_poll(self.machine)
+        if key() != saved:
+            return
+        if new["settings"]["autostart"] != old["settings"]["autostart"]:
+            autostart(new["settings"]["autostart"])
+        new.pop("report_once", None)
+        if new["checked"] != old["checked"]:
+            if new["applied"] != old["applied"] or (
+                self.terminal_status.startswith("Terminal in use")
+                or self.worker_status.startswith("Running")
+                or self.folders.portal
+            ):
+                new["checked"] = old["checked"]
+            else:
+                self.reexec = upgrade(self.machine)
+                if self.reexec:
+                    self.stop.set()
+        if new != old:
+            self.machine["managed"] = new
+            client.private_json(KEY, self.machine)
+
+    def run(self):
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: self.stop.set())
+        self.folders.start()
+        self.apply()
+        next_poll = 0
+        while not self.stop.wait(1):
+            if time.monotonic() >= next_poll:
+                next_poll = time.monotonic() + 12
+                try:
+                    self.poll()
+                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                    print("Device management:", exc, flush=True)
+                try:
+                    self.folders.refresh()
+                except PermissionError:
+                    print("Session expired. Closing shared folders.", flush=True)
+                    self.stop.set()
+                    break
+                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                    print("Folder sync:", exc, flush=True)
+            else:
+                self.machine = key()
+            self.apply()
+            client.private_json(
+                CONFIG / "state.json",
+                dict(
+                    version=updates.VERSION,
+                    worker=self.worker_status,
+                    terminal=self.terminal_status,
+                    time=int(time.time()),
+                ),
+            )
+        print("Stopping. Waiting for any active command to finish.", flush=True)
+
+    def close(self):
+        self.stop_terminal()
+        self.stop_worker()
+        self.folders.close()
+        (CONFIG / "state.json").unlink(missing_ok=True)
+
+
+def run(machine, args):
+    if os.getuid() == 0:
+        raise ValueError("Run as a non-root Linux user.")
+    with (CONFIG / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(
+                "This worker is already running. Use allmachine status."
+            ) from exc
+        runtime = Runtime(machine, args)
+        try:
+            runtime.run()
+        finally:
+            runtime.close()
+    if runtime.reexec:
+        os.execv(str(BIN), [str(BIN), *sys.argv[1:]])
+
+
+def parser():
+    top = argparse.ArgumentParser(
+        prog="allmachine", description="Allmachine headless Linux launcher"
+    )
+    top.add_argument("--version", action="version", version=updates.VERSION)
+    sub = top.add_subparsers(dest="action", required=True)
+    p = sub.add_parser("install", help="Install for this Linux user")
+    p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
+    p = sub.add_parser("register", help="Register with an admin account")
+    p.add_argument("--server")
+    p.add_argument(
+        "--id",
+        default=re.sub("[^a-z0-9_-]", "-", socket.gethostname().lower())[:48].strip(
+            "-_"
+        )
+        or "server",
+    )
+    p.add_argument("--name", default=socket.gethostname())
+    p.add_argument("--user")
+    p.add_argument("--certificate", type=Path)
+    p = sub.add_parser("import", help="Import a private dashboard machine file")
+    p.add_argument("file", type=Path)
+    p.add_argument("--certificate", type=Path)
+    sub.add_parser("config-menu", help="Edit local settings with the arrow keys")
+    sub.add_parser(
+        "forget", help="Forget this registration locally after stopping the service"
+    )
+    sub.add_parser("status", help="Show local configuration and service status")
+    sub.add_parser("dashboard", help="Show dashboard and desktop addresses")
+    p = sub.add_parser("tools", help="Install optional dependencies for this account")
+    for option in ("terminal", "mount", "publish"):
+        p.add_argument("--" + option, action="store_true")
+    p = sub.add_parser("service", help="Manage your systemd user unit")
+    p.add_argument(
+        "operation", choices=["start", "stop", "restart", "status", "install", "remove"]
+    )
+    p = sub.add_parser(
+        "update", help="Update the installed CLI from the configured server"
+    )
+    p.add_argument("--check", action="store_true")
+    p = sub.add_parser("folders", help="Sign in and list available folders")
+    p.add_argument("--user")
+    p = sub.add_parser("run", help="Run enabled services until Ctrl+C")
+    p.add_argument("--user", help="Dashboard username for folders")
+    p.add_argument("--route", choices=["auto", "remote", "direct"], default="auto")
+    p.add_argument(
+        "--mount",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Mount a dashboard folder under ~/allmachine-mounts",
+    )
+    p.add_argument(
+        "--publish",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Publish a local folder to authorized users",
+    )
+    p.add_argument(
+        "--publish-desktop",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="Also grant shared desktop access to this local folder",
+    )
+    return top
+
+
+def dispatch(args):
+    action = args.action
+    if action == "install":
+        if os.getuid() == 0:
+            raise ValueError("Run the installer as an unprivileged user.")
+        return install(args.profile)
+    if action == "tools":
+        return install_tools(
+            terminal=args.terminal, mount=args.mount, publish=args.publish
+        )
+    if action in ("register", "import"):
+        if KEY.exists():
+            raise ValueError(
+                "Already registered. Remove the old local registration before replacing it."
+            )
+        cert = args.certificate.read_text() if args.certificate else None
+        if action == "import":
+            record = load(args.file)
+            return register(
+                record["url"],
+                record["machine"],
+                record["machine"],
+                record["token"],
+                cert,
+            )
+        url = client.address(args.server or origin())
+        portal, profile = login(url, cert, args.user)
+        try:
+            if not profile.get("can_register"):
+                raise ValueError("Sign in as a dashboard administrator.")
+            result = portal.call(
+                "machine", dict(op="create", id=args.id, name=args.name)
+            )
+            return register(url, result["id"], args.name, result["key"], cert)
+        finally:
+            portal.logout()
+    machine = key()
+    if action == "forget":
+        with (CONFIG / "lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(
+                    "Stop the foreground worker or use allmachine service stop first."
+                ) from exc
+            if (
+                input("Type the machine ID to forget its local key: ").strip()
+                != machine["machine"]
+            ):
+                print("Canceled.")
+                return
+            if UNIT.is_file() and UNIT.read_text() == SERVICE:
+                autostart(False)
+            KEY.unlink()
+            print(
+                "Local registration forgotten. Revoke the machine in Settings → Machines."
+            )
+        return
+    if action == "config-menu":
+        return configure(machine)
+    if action == "status":
+        report = dict(
+            version=updates.VERSION,
+            machine=machine["machine"],
+            server=machine["server"],
+            settings=options(machine),
+        )
+        path = CONFIG / "state.json"
+        if path.exists():
+            state = json.loads(path.read_text())
+            if time.time() - state["time"] < 45:
+                report["running"] = state
+        print(json.dumps(report, indent=2))
+    if action == "dashboard":
+        print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
+    if action == "folders":
+        portal, profile = login(
+            machine["server"], machine.get("certificate"), args.user
+        )
+        try:
+            for loc in profile["locations"]:
+                if loc.get("share"):
+                    print(
+                        loc["name"],
+                        "·",
+                        loc["kind"],
+                        "·",
+                        "online" if loc["available"] else "offline",
+                    )
+        finally:
+            portal.logout()
+    if action == "update":
+        if upgrade(machine, args.check):
+            print("Restart the launcher to use the update.")
+    if action == "run":
+        return run(machine, args)
+    if action == "service":
+        op = args.operation
+        if op == "install":
+            setup_unit()
+            autostart(options(machine)["autostart"])
+            op = "start"
+        if op == "remove":
+            if UNIT.is_file() and UNIT.read_text() == SERVICE:
+                systemctl("disable", "--now", UNIT.name)
+                UNIT.unlink()
+                systemctl("daemon-reload")
+        else:
+            return systemctl(op, UNIT.name, check=False).returncode
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        return dispatch(args)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+        EOFError,
+        ImportError,
+    ) as exc:
+        print("Allmachine:", str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

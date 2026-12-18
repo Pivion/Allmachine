@@ -10,6 +10,7 @@
 <script defer src="/app.js"></script>
 <script defer src="/admin.js"></script>
 <script defer src="/desktops.js"></script>
+<script defer src="/integrations.js"></script>
 <script defer src="/settings.js"></script>
 </head>
 <body>
@@ -17,7 +18,7 @@
   <div class="brand"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</div>
   <span id="mode"></span>
   <span class="space"></span>
-  <a hidden id="download" href="/api/client" download>↓ Download Linux client</a>
+  <button hidden id="integrations">Integrations</button>
   <button id="settings" hidden>Settings</button>
   <select id="theme" aria-label="Appearance" title="Appearance on this browser">
     <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -79,10 +80,11 @@
       <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
       <label>Shared agent desktop<select name="desktop_access"></select></label>
       <label>Agent command access<select name="command_access"></select></label>
-      <label>Download Linux client<select name="client_access"></select></label>
+      <label>Download launchers<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
       <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
+      <label>Open client terminals<select name="terminal_access"></select></label>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
       <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
@@ -221,6 +223,58 @@
   <div id="folderList"></div>
   <p id="folderStatus" role="status"></p>
   <div class="controls"><button id="folderCancel">Cancel</button><button id="folderSelect" class="primary">Use this folder</button></div>
+</dialog>
+<dialog id="integrationsDialog" aria-labelledby="integrationsTitle">
+  <div class="settingHead">
+    <h2 id="integrationsTitle">Integrations</h2>
+    <button id="closeIntegration">Close</button>
+  </div>
+  <div class="launcher-choice" role="group" aria-label="Launcher type">
+    <button data-kind="client"><strong>Linux desktop</strong><small>Graphical launcher, terminal and desktop sharing</small></button>
+    <button data-kind="cli"><strong>Headless server</strong><small>Terminal, folders and worker · No graphical desktop</small></button>
+  </div>
+  <form id="integrationForm">
+    <div class="settingHead" id="integrationDownload">
+      <small id="installSummary"></small>
+      <a id="download" href="/api/client" download>Download ZIP</a>
+    </div>
+    <label class="check" id="personalize"><input type="checkbox" id="configureInstall">Register and start this machine during installation</label>
+    <div id="installSettings" hidden>
+      <div class="install-grid" id="deviceIdentity">
+        <label>Machine ID<input name="id" maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="build-server"></label>
+        <label>Display name<input name="name" maxlength="128" placeholder="Build server"></label>
+      </div>
+      <h3>Services</h3>
+      <div class="install-grid">
+        <label class="check"><input name="worker" type="checkbox" checked>Enable worker</label>
+        <label class="check"><input name="metrics" type="checkbox" checked>Report resource usage</label>
+        <label class="check"><input name="commands" type="checkbox">Allow agent commands</label>
+        <label class="check"><input name="terminal" type="checkbox">Remote terminal</label>
+        <label class="check" id="guiOnly"><input name="desktop" type="checkbox">Remote desktop</label>
+        <label class="check"><input name="autostart" type="checkbox"><span id="startupLabel">Start at login</span></label>
+      </div>
+      <label class="limit-line">Command time limit<input name="timeout" value="1800" type="number" min="0" max="86400" required><small>seconds · 0 = no limit</small></label>
+      <div id="permissionsInstall">
+        <h3>Dashboard permissions</h3>
+        <div class="install-grid">
+          <label class="check"><input name="remote_config" type="checkbox">Remote configuration</label>
+          <label class="check"><input name="remote_updates" type="checkbox">Remote updates</label>
+        </div>
+        <p>Remote configuration lets admins enable any service later, including command and terminal access. Updates are separate. Login and server settings stay local.</p>
+      </div>
+      <small id="installConsent">Approve remote access on the destination machine. Use one command per machine.</small>
+    </div>
+    <small id="installHelp"></small>
+    <div id="integrationNotice" role="status" hidden></div>
+    <div class="controls">
+      <button class="primary" id="copyInstall">Copy install command</button>
+      <button type="button" id="machineSettings">Manage installed clients</button>
+    </div>
+    <div id="installResult" hidden>
+      <code id="installCommand"></code>
+      <small>Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.</small>
+    </div>
+  </form>
 </dialog>
 <dialog id="workerDialog">
   <h2>Private machine registration</h2>

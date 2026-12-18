@@ -17,7 +17,8 @@ function authView(locked) {
   $("#login").hidden=!locked;
   if(locked) $("#preferences").hidden=true;
   $(".shell").hidden=locked || !$("#preferences").hidden;
-  $("#download").hidden=locked||!current?.can_download;
+  $("#integrations").hidden=locked||!current?.can_download;
+  if((locked||!current?.can_download) && $("#integrationsDialog").open)$("#integrationsDialog").close();
   $("#settings").hidden=locked || current?.demo;
   $("#logout").hidden=locked || current?.demo;
   if (locked) {
@@ -105,6 +106,7 @@ function draw() {
   const usable=m=>ready(m)||!!(m.online&&m.work&&m.on_demand?.includes(project));
   function machineStatus(m){
     const sharing=current.machine_folders?.some(f=>f.machine===m.id);
+    if(m.terminal && !m.online && !sharing && !m.remote)return m.terminal==="busy"?"Terminal in use · Worker off":"Terminal ready · Worker off";
     if(sharing && !m.online) return m.remote?"Files and desktop online · Worker off":"Sharing folders · Worker off";
     if(!m.online) return m.remote?"Desktop online · Worker stopped":"Offline";
     if(m.id==="vm" && storage?.kind==="machine")return storage.mounted?"Mounted on agent desktop":storage.desktop?"Connecting to source PC":"Linux clients only";
@@ -184,6 +186,13 @@ function draw() {
     };
     actions.append(use);
   }
+  if(selected.terminal==="ready"){
+    const link=el("a","Open terminal ↗");
+    link.target="_blank";
+    link.rel="noopener noreferrer";
+    link.href="/terminal.html?machine="+encodeURIComponent(selected.id);
+    actions.append(link);
+  }else if(selected.terminal==="busy")actions.append(el("small","Terminal in use"));
   if(selected.remote==="ready"){
     const link=el("a","Open remote desktop ↗","primary");
     link.target="_blank";

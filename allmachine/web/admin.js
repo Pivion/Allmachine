@@ -56,7 +56,7 @@ function handleForm(selector,action){
     try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
   };
 }
-for(const key of ["desktop_access","command_access","client_access","share_access","remote_access"]){
+for(const key of ["desktop_access","command_access","client_access","share_access","remote_access","terminal_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
     if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
@@ -173,13 +173,29 @@ function renderWorkers(){
   const workers=current.machines.filter(m=>m.id!=="vm");
   $("#workerList").replaceChildren(...workers.map(m=>{
     const row=el("div",undefined,"member");
-    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":"Offline"),
+    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":m.terminal?"Terminal online":"Worker offline"),
       actionButton("Edit",()=>editWorker(m)),
       actionButton("Rotate key",async()=>{
         if(confirm("Replace the worker key for "+m.name+"? Install the new file on this machine."))await workerAction({op:"rotate",id:m.id});
       }),actionButton("Remove",async()=>{
         if(confirm("Remove "+m.name+" and revoke its worker key?"))await workerAction({op:"delete",id:m.id});
       },"remove"));
+    const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
+    if(device){
+      const summary=el("small",(device.kind==="cli"?"Headless":"Desktop")+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for launcher":"Local settings"))+
+        (device.revision>device.applied?" · Changes pending":"")+(device.update>device.checked?" · Update pending":""));
+      row.append(summary);
+      if(device.grants.remote_config)row.append(actionButton("Configure",()=>integrationEditor(m,device)));
+      if(device.grants.remote_updates && adminData.configuration.general.updates){
+        const update=actionButton("Request update",async()=>{
+          if(!confirm("Ask "+m.name+" to install a newer launcher from this server when idle?"))return;
+          await request("device-config",{machine:m.id,op:"update"});
+          await settings("Update requested. The launcher checks when idle.");
+        });
+        update.disabled=device.update>device.checked;
+        row.append(update);
+      }
+    }
     return row;
   }));
 }

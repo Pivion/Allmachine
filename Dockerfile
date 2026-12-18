@@ -45,6 +45,18 @@ RUN curl -fsSL --retry 3 https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.t
     echo '32689f18d6abe96bc6530828a6bd0b9ae33bda07c083a6575ed255b5a8f2e903  /tmp/novnc.tgz' | sha256sum -c - && \
     mkdir -p /opt/allmachine/novnc && tar -xzf /tmp/novnc.tgz --strip-components=1 -C /opt/allmachine/novnc && \
     chmod -R a+rX /opt/allmachine/novnc && rm /tmp/novnc.tgz
+RUN set -eu; \
+    curl -fsSL --retry 3 https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz -o /tmp/xterm.tgz; \
+    curl -fsSL --retry 3 https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz -o /tmp/fit.tgz; \
+    echo '908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6  /tmp/xterm.tgz' | sha256sum -c -; \
+    echo '26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0  /tmp/fit.tgz' | sha256sum -c -; \
+    mkdir xterm; \
+    tar xOf /tmp/xterm.tgz package/lib/xterm.js > xterm/xterm.js; \
+    tar xOf /tmp/xterm.tgz package/css/xterm.css > xterm/xterm.css; \
+    tar xOf /tmp/xterm.tgz package/LICENSE > xterm/xterm.LICENSE; \
+    tar xOf /tmp/fit.tgz package/lib/addon-fit.js > xterm/addon-fit.js; \
+    tar xOf /tmp/fit.tgz package/LICENSE > xterm/addon-fit.LICENSE; \
+    chmod -R a+rX xterm; rm /tmp/xterm.tgz /tmp/fit.tgz
 ARG DESKTOP_PROFILE
 ARG APT_PACKAGES=""
 ENV DESKTOP_PROFILE=$DESKTOP_PROFILE APT_PACKAGES=$APT_PACKAGES

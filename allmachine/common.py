@@ -102,3 +102,27 @@ def projects(config, *, demo=False):
         for p in sorted(root.iterdir())
         if label(p.name) and not p.is_symlink() and p.is_dir()
     }
+
+
+# Only these scalar options may cross the device management boundary.
+DEVICE_SWITCHES = ("worker", "metrics", "commands", "terminal", "desktop", "autostart")
+DEVICE_GRANTS = ("remote_config", "remote_updates")
+
+
+def device_settings(values, kind, *, install=False, grants=None):
+    if kind not in ("client", "cli") or not isinstance(values, dict):
+        raise ValueError("Choose a Linux launcher.")
+    flags = DEVICE_SWITCHES + (DEVICE_GRANTS if install else ())
+    if set(values) != {*flags, "timeout"} or any(
+        type(values[k]) is not bool for k in flags
+    ):
+        raise ValueError("Check the launcher options.")
+    if type(values["timeout"]) is not int or not 0 <= values["timeout"] <= 86400:
+        raise ValueError("Choose a command time limit from 0 to 86400 seconds.")
+    if kind == "cli" and values["desktop"]:
+        raise ValueError("Headless servers do not support remote desktop.")
+    if values["commands"] and not values["worker"]:
+        raise ValueError("Enable the worker to allow agent commands.")
+    if grants is not None and grants.get("remote_config") is not True:
+        raise ValueError("This exceeds the permissions approved on the machine.")
+    return dict(values)

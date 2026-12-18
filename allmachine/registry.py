@@ -100,6 +100,7 @@ def manage(queue, body):
             )
             queue.machines[machine] = dict(name=name, screen=screen, key_hash=digest)
         if op != "update":
+            db.execute("DELETE FROM device_profiles WHERE machine=?", (machine,))
             queue.live.pop(machine, None)
             queue.metrics.pop(machine, None)
             queue.systems.pop(machine, None)

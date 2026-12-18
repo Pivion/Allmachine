@@ -1,9 +1,12 @@
 """Local command line for a graphical installation, sharing the Qt registration."""
 
 import json
+import os
+import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import client, headless, updates
@@ -35,15 +38,120 @@ def command_path():
     return str(local) if local.is_file() else sys.executable
 
 
-def launch():
+def launch(env=None):
     subprocess.Popen(
         [command_path(), str(BASE / "run.py")],
         cwd=HOME,
+        env=env,
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def launcher_process():
+    """The running launcher's process ID and environment, or None.
+
+    The lock file can outlive its process, so confirm that the ID still
+    belongs to this account's launcher before anything signals it.
+    """
+    try:
+        pid = int((CONFIG / "launcher.lock").read_text().split()[0])
+        folder = Path("/proc") / str(pid)
+        if folder.stat().st_uid != os.getuid():
+            return None
+        command = (folder / "cmdline").read_bytes().split(b"\0")
+        if os.fsencode(str(BASE / "run.py")) not in command:
+            return None
+        env = dict(
+            item.split(b"=", 1)
+            for item in (folder / "environ").read_bytes().split(b"\0")
+            if b"=" in item
+        )
+        return pid, {os.fsdecode(k): os.fsdecode(v) for k, v in env.items()}
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def end_launcher(pid, wait=10):
+    """Ask the launcher to exit, then end it if it does not."""
+
+    def gone():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            # A zombie has exited but waits for its parent to collect it.
+            return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[
+                1
+            ].split()[0] == "Z"
+        except (OSError, IndexError):
+            return True
+
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, sign)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            if gone():
+                return
+            time.sleep(0.1)
+    raise ValueError("The launcher did not stop.")
+
+
+def confirmed():
+    return (
+        input("This disconnects folders, viewers and terminals. Type yes to continue: ")
+        .strip()
+        .lower()
+        == "yes"
+    )
+
+
+def lifecycle(action, force):
+    """Restart or quit the graphical launcher from a shell."""
+    restart = action == "restart"
+    if force:
+        found = launcher_process()
+        if not found:
+            if not restart:
+                print("Not running.")
+                return
+            launch()
+            print("Started.")
+            return
+        if not confirmed():
+            print("Canceled.")
+            return
+        pid, env = found
+        end_launcher(pid)
+        if restart:
+            # Reuse the old process's session so the window opens on its
+            # desktop even when this command runs over SSH.
+            launch(env)
+        print("Restarted." if restart else "Stopped.")
+        return
+    if not read_status()["running"]:
+        if restart:
+            launch()
+            print("Started.")
+        else:
+            print("Not running.")
+        return
+    if not confirmed():
+        print("Canceled.")
+        return
+    try:
+        request("restart" if restart else "stop")
+    except ValueError as exc:
+        raise ValueError(
+            f"{exc} To end it now, run allmachine {action} --force."
+        ) from None
+    print("Restart requested." if restart else "Quit requested.")
 
 
 def read_status():
@@ -167,6 +275,8 @@ def dispatch(args):
         return headless.install_tools(
             terminal=args.terminal, mount=args.mount, publish=args.publish
         )
+    if action in ("restart", "quit"):
+        return lifecycle(action, args.force)
     status = read_status()
     active = status["running"]
     if action == "status" or (action == "service" and args.operation == "status"):

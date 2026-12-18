@@ -586,6 +586,84 @@ class NetworkMessageTests(unittest.TestCase):
                 portal.call("client-info")
 
 
+class LifecycleCommandTests(unittest.TestCase):
+    def setUp(self):
+        from allmachine import desktop_cli
+
+        self.cli = desktop_cli
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.enterContext(patch.object(desktop_cli, "BASE", self.root))
+        self.enterContext(patch.object(desktop_cli, "CONFIG", self.root))
+        (self.root / "run.py").write_text("import time\ntime.sleep(60)\n")
+
+    def start(self):
+        import sys
+
+        child = subprocess.Popen(
+            [sys.executable, str(self.root / "run.py")],
+            env=dict(os.environ, WAYLAND_DISPLAY="wayland-test"),
+        )
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        (self.root / "launcher.lock").write_text(f"{child.pid}\nAllmachine\nhost\n")
+        deadline = time.monotonic() + 5
+        while not self.cli.launcher_process() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return child
+
+    def test_commands_are_offered_by_both_launchers(self):
+        from allmachine import headless
+
+        self.assertTrue(
+            headless.parser(graphical=True).parse_args(["quit", "--force"]).force
+        )
+        self.assertEqual(headless.parser().parse_args(["restart"]).action, "restart")
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            headless.parser().parse_args(["quit", "--force"])
+
+    def test_force_restart_reuses_the_desktop_session(self):
+        child = self.start()
+        with (
+            patch("builtins.input", return_value="yes"),
+            patch.object(self.cli, "launch") as launch,
+            patch("sys.stdout", io.StringIO()) as out,
+        ):
+            self.cli.lifecycle("restart", True)
+        self.assertEqual(child.wait(5), -15)
+        self.assertEqual(launch.call_args.args[0]["WAYLAND_DISPLAY"], "wayland-test")
+        self.assertIn("Restarted", out.getvalue())
+
+    def test_force_quit_needs_confirmation_and_ignores_other_processes(self):
+        child = self.start()
+        with (
+            patch("builtins.input", return_value="no"),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            self.cli.lifecycle("quit", True)
+        self.assertIsNone(child.poll())
+        # A stale lock that names an unrelated process must never be signaled.
+        (self.root / "launcher.lock").write_text(f"{os.getpid()}\nAllmachine\nhost\n")
+        with (
+            patch("builtins.input", return_value="yes"),
+            patch("sys.stdout", io.StringIO()) as out,
+        ):
+            self.cli.lifecycle("quit", True)
+        self.assertIn("Not running", out.getvalue())
+
+    def test_busy_launcher_points_to_force(self):
+        with (
+            patch.object(self.cli, "read_status", return_value=dict(running=True)),
+            patch.object(
+                self.cli, "request", side_effect=ValueError("The launcher is busy.")
+            ),
+            patch("builtins.input", return_value="yes"),
+        ):
+            with self.assertRaisesRegex(ValueError, "allmachine quit --force"):
+                self.cli.lifecycle("quit", False)
+
+
 class ServiceControlsTest(unittest.TestCase):
     def setUp(self):
         self.gui = linux.W.QApplication.instance() or linux.W.QApplication([])
@@ -663,6 +741,18 @@ class ServiceControlsTest(unittest.TestCase):
         w.screen_btn.click()
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
+
+    def test_terminate_leaves_without_prompting(self):
+        w = self.win
+        self.both()
+        with patch.object(linux.W.QApplication, "quit") as leave:
+            w.terminate()
+            w.terminate()
+        leave.assert_called_once()
+        self.assertTrue(w.closing)
+        self.assertEqual(self.questions, [])
+        self.proceed.set()
+        self.wait(lambda: not w.running())
 
     def test_unanswered_prompt_resumes_paused_services(self):
         w = self.win

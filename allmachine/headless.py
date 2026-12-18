@@ -981,6 +981,17 @@ def parser(*, graphical=False):
         choices=["start", "stop", "restart", "status"]
         + ([] if graphical else ["install", "remove"]),
     )
+    for name, text in (
+        ("restart", "Restart the launcher"),
+        ("quit", "Stop the launcher"),
+    ):
+        p = sub.add_parser(name, help=text)
+        if graphical:
+            p.add_argument(
+                "--force",
+                action="store_true",
+                help="End a launcher that is busy or not answering",
+            )
     p = sub.add_parser(
         "update", help="Update the installed launcher from the configured server"
     )
@@ -1147,6 +1158,14 @@ def dispatch(args):
             print("Restart the launcher to use the update.")
     if action == "run":
         return run(machine, args)
+    if action in ("restart", "quit"):
+        if not UNIT.is_file():
+            raise ValueError(
+                "No user service is installed. Stop a foreground launcher with Ctrl+C or run allmachine service install."
+            )
+        systemctl("restart" if action == "restart" else "stop", UNIT.name)
+        print("Restarted." if action == "restart" else "Stopped.")
+        return
     if action == "service":
         op = args.operation
         if op == "install":

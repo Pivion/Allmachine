@@ -57,7 +57,7 @@ Allmachine serves NAS, server-local and opted-in Linux machine folders through a
 
 ### Command line on desktop and headless Linux
 
-Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
+Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. Use `allmachine restart` or `allmachine quit` to restart or stop the launcher. On a graphical installation, add `--force` to end a launcher that is busy or waiting for an answer on its screen. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
 
 In **Settings → Machines**, requesting an update checks for a newer launcher. Save files first. The launcher waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
 

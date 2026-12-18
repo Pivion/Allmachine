@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -3971,6 +3972,19 @@ class Window(W.QWidget if W else object):
             self.finish_quit, worker=True, desktop=True, terminal=True, prompt=prompt
         )
 
+    def terminate(self):
+        """Leave now, without prompts. Used when the local CLI ends the launcher."""
+        if self.closing:
+            return
+        self.closing = True
+        for stop in (self.stop_worker, self.pause_desktop, self.pause_terminal):
+            try:
+                stop()
+            except (OSError, ValueError, RuntimeError):
+                pass
+        self.tray.hide()
+        W.QApplication.quit()
+
     def finish_quit(self, _):
         self.close_shares()
         self.closing = True
@@ -4011,6 +4025,11 @@ def run():
     except (OSError, ValueError) as exc:
         window.report("Local CLI unavailable. " + str(exc), True)
     app.aboutToQuit.connect(window.close_shares)
+    # allmachine quit --force and restart --force send SIGTERM. Leave through
+    # the event loop so shared folders close first, even behind an open prompt.
+    signal.signal(
+        signal.SIGTERM, lambda *_: C.QTimer.singleShot(0, window, window.terminate)
+    )
     window.show()
     app.exec()
     lock.unlock()

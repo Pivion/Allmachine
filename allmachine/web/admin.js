@@ -110,7 +110,7 @@ function renderAdmin(data){
     row.append(info);
     if(i>0)row.append(actionButton("Make default",()=>changeLocation("default",loc.name)));
     row.append(actionButton("Edit",()=>editLocation(loc)),actionButton("Remove",async()=>{
-      if(confirm("Remove "+loc.name+" from the dashboard? Its files will stay in place."))await changeLocation("remove",loc.name);
+      if(await ask("Remove "+loc.name+" from the dashboard? Its files will stay in place.","Remove"))await changeLocation("remove",loc.name);
     },"remove"));
     return row;
   }));
@@ -239,9 +239,9 @@ function renderWorkers(reset=true){
     row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":m.terminal?"Terminal online":"Worker offline"),
       actionButton("Edit",()=>editWorker(m)),
       actionButton("Rotate key",async()=>{
-        if(confirm("Replace the worker key for "+m.name+"? Install the new file on this machine."))await workerAction({op:"rotate",id:m.id});
+        if(await ask("Replace the worker key for "+m.name+"? Install the new file on this machine.","Replace key"))await workerAction({op:"rotate",id:m.id});
       }),actionButton("Remove",async()=>{
-        if(confirm("Remove "+m.name+" and revoke its worker key?"))await workerAction({op:"delete",id:m.id});
+        if(await ask("Remove "+m.name+" and revoke its worker key?","Remove"))await workerAction({op:"delete",id:m.id});
       },"remove"));
     const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
     if(device){
@@ -254,7 +254,7 @@ function renderWorkers(reset=true){
       }
       if(device.grants.remote_updates && adminData.configuration.general.updates){
         const update=actionButton("Request update",async()=>{
-          if(!confirm("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update."))return;
+          if(!await ask("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update.","Request update"))return;
           await request("device-config",{machine:m.id,op:"update",restart_folders:true});
           await settings();
         });
@@ -297,7 +297,7 @@ handleForm("#mapGraphics",v=>{
 handleForm("#graphicsForm",async values=>{
   const matches=data=>Object.entries(values).every(([key,value])=>data.active[key]===value);
   if(matches(adminData.graphics))return status("These graphics settings are already active.");
-  if(!confirm("Recreate the default desktop? This closes open windows. Your home is kept. Save your work first."))return;
+  if(!await ask("Recreate the default desktop? This closes open windows. Your home is kept. Save your work first.","Recreate"))return;
   busy=true;
   try{
     const reply=await request("graphics",{values,restart:true});

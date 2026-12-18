@@ -2360,7 +2360,12 @@ class Window(W.QWidget if W else object):
     def terminal_page(self, p):
         self.terminal_btn = checkbox("Enable remote terminal")
         self.terminal_btn.clicked.connect(self.toggle_terminal)
-        p.addWidget(self.terminal_btn)
+        self.terminal_link = button(
+            "Register in Machines", lambda: self.go("Machines")
+        )
+        p.addLayout(row(self.terminal_btn, None, self.terminal_link))
+        self.terminal_access = text("", "subtle")
+        p.addWidget(self.terminal_access)
         self.terminal_state = text("Disabled", "notice")
         p.addWidget(self.terminal_state)
         p.addWidget(
@@ -2419,6 +2424,21 @@ class Window(W.QWidget if W else object):
     def service_enabled(self, key):
         return bool(self.machine.get(key + "_user") or self.machine_service(key))
 
+    def terminal_blocker(self):
+        """Why the remote terminal cannot be enabled, or an empty string."""
+        managed = not self.portal and self.machine.get("managed")
+        if self.machine.get("server") != self.cfg["server"]:
+            return "Register this PC with the connected server in Machines."
+        if managed:
+            return ""
+        if not self.portal:
+            return "Sign in to connect to the dashboard."
+        if self.portal.url != self.machine["server"]:
+            return "Sign in to the server this PC is registered with."
+        if not self.profile.get("can_terminal"):
+            return "Remote terminal is disabled for this account in dashboard settings."
+        return ""
+
     def terminal_allowed(self):
         return bool(
             self.machine
@@ -2448,7 +2468,8 @@ class Window(W.QWidget if W else object):
             self.restore()
             self.go("Remote terminal")
             self.report(
-                "Check registration, terminal permissions and terminal tools first.",
+                self.terminal_blocker()
+                or "Choose Install terminal tools, then enable the terminal again.",
                 True,
             )
             self.refresh_controls()
@@ -3138,6 +3159,11 @@ class Window(W.QWidget if W else object):
             terminal_on or (available and self.terminal_allowed() and not self.terminal)
         )
         self.terminal_tools.setEnabled(available and not self.terminal)
+        self.terminal_link.setVisible(not valid)
+        self.terminal_access.setText(
+            self.terminal_blocker()
+            or "Registered  ·  Server allows remote terminal"
+        )
         self.manage_save.setEnabled(registered and available)
         if not self.terminal:
             self.terminal_state.setText("Paused" if terminal_on else "Disabled")
@@ -3877,6 +3903,19 @@ class Window(W.QWidget if W else object):
         ):
             event.ignore()
             self.hide()
+            if not self.cfg.get("tray_hint_shown"):
+                # Say once that closing the window leaves the services running.
+                self.cfg["tray_hint_shown"] = True
+                try:
+                    self.save()
+                except OSError:
+                    pass
+                self.tray.showMessage(
+                    "Allmachine is still running",
+                    "Folders and enabled services stay connected. Use the tray icon to reopen or quit.",
+                    self.windowIcon(),
+                    8000,
+                )
         else:
             event.ignore()
             self.quit()

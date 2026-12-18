@@ -191,7 +191,11 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 [data-theme=dark] :is(#error,.failed,.unavailable,.interrupted,#notice.failed){background:#522d2a;color:#ffc8b8}
 [data-theme=dark] .remove{color:#ffb6a7}
 [data-theme=dark] .viewer header{background:var(--panel)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 [data-theme=dark] :focus-visible{outline:2px solid #8cebc4;outline-offset:2px}
+#askDialog p{white-space:pre-line;overflow-wrap:anywhere}
+#askDialog textarea{width:100%;font:13px/1.5 monospace;border:1px solid var(--line);border-radius:9px;padding:10px;background:transparent;color:inherit;resize:vertical}
+#askDialog .controls{justify-content:flex-end;margin-top:18px}
 
 .desktop-links{min-width:0}
 .desktop-links>*{min-width:0;max-width:100%;overflow-wrap:anywhere}

@@ -7,6 +7,32 @@ const el = (tag,text,cls) => {
   if(cls) node.className=cls;
   return node;
 };
+// Styled replacement for window.confirm. Resolves true only on the confirm button.
+// With copyText it shows a read-only box instead, for when the clipboard is unavailable.
+function ask(message,confirmLabel,cancelLabel,copyText){
+  const dialog=$("#askDialog");
+  if(dialog.open)return Promise.resolve(false);
+  const split=message.indexOf("?")+1||message.length;
+  $("#askTitle").textContent=message.slice(0,split).trim();
+  const rest=message.slice(split).trim();
+  $("#askText").textContent=rest;
+  $("#askText").hidden=!rest;
+  const copy=$("#askCopy");
+  copy.hidden=copyText===undefined;
+  copy.value=copyText||"";
+  $("#askYes").textContent=confirmLabel||"Continue";
+  $("#askNo").textContent=cancelLabel||"Cancel";
+  $("#askNo").hidden=copyText!==undefined;
+  return new Promise(resolve=>{
+    dialog.returnValue="";
+    dialog.onclose=()=>resolve(dialog.returnValue==="yes");
+    $("#askYes").onclick=()=>dialog.close("yes");
+    $("#askNo").onclick=()=>dialog.close();
+    dialog.showModal();
+    if(copyText===undefined)$("#askNo").focus();
+    else{copy.focus();copy.select();}
+  });
+}
 let current, previous, busy=false;
 let project=sessionStorage.project, target=sessionStorage.machine;
 const showError = message => {
@@ -57,7 +83,7 @@ function activeJob(job){return job.status==="queued"||job.status==="running";}
 async function cancelJob(job,host,button){
   if(cancelingJobs.has(job.id))return;
   const name=job.title+" · "+host+" · "+(job.project||"Home");
-  if(!confirm("Cancel job #"+job.id+"?\n"+name+"\n\nThe worker will stop the command when it receives the request. This can leave unfinished files and will not undo changes."))return;
+  if(!await ask("Cancel job #"+job.id+"?\n"+name+"\n\nThe worker will stop the command when it receives the request. This can leave unfinished files and will not undo changes.","Cancel job","Keep running"))return;
   cancelingJobs.add(job.id);
   button.disabled=true;
   showError("");
@@ -70,7 +96,21 @@ async function cancelJob(job,host,button){
     button.disabled=false;
   }finally{cancelingJobs.delete(job.id);}
 }
+// draw() rebuilds the lists, so remember which control had focus and give it back.
+function focusKey(node){
+  if(!node||!$(".shell").contains(node))return null;
+  if(node.dataset.key)return node.dataset.key;
+  if(node.tagName==="SUMMARY"&&node.parentNode.id)return "summary:"+node.parentNode.id;
+  return null;
+}
+function restoreFocus(key){
+  if(!key||(document.activeElement&&document.activeElement!==document.body))return;
+  const node=key.startsWith("summary:")?document.getElementById(key.slice(8))?.querySelector("summary")
+    :[...document.querySelectorAll(".shell [data-key]")].find(item=>item.dataset.key===key);
+  node?.focus({preventScroll:true});
+}
 function draw() {
+  const focused=focusKey(document.activeElement);
   const {machines,jobs,demo}=current;
   const desktops=current.desktops||[];
   const active=desktops.find(item=>item.id===sessionStorage.desktopId)||desktops[0];
@@ -143,6 +183,7 @@ function draw() {
     content.append(el("small",sourceLabel(name)));
     button.append(content);
     button.title=name+" · "+sourceLabel(name);
+    button.dataset.key="project:"+name;
     button.setAttribute("aria-pressed",name===project);
     button.onclick=()=>choose(name,target);
     return button;
@@ -164,6 +205,7 @@ function draw() {
     if(usage)text.append(el("small",usage,"usage"));
     button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
     button.setAttribute("aria-pressed",m.id===target);
+    button.dataset.key="machine:"+m.id;
     button.onclick=()=>choose(project,m.id);
     return button;
   }));
@@ -234,6 +276,7 @@ function draw() {
     const cancel=el("button","Cancel job","remove cancel-job");
     cancel.disabled=cancelingJobs.has(j.id);
     cancel.setAttribute("aria-label","Cancel job #"+j.id+" on "+machine);
+    cancel.dataset.key="cancel:"+j.id;
     cancel.onclick=()=>cancelJob(j,machine,cancel);
     wrap.append(row,cancel);
     return wrap;
@@ -242,6 +285,8 @@ function draw() {
   $("#activeJobs").replaceChildren(...activeJobs.map(jobRow));
   const results=history.map(jobRow);
   $("#history").replaceChildren(...(results.length?results:[el("div","No finished jobs for this selection yet.","empty")]));
+  for(const node of actions.querySelectorAll("button,a"))node.dataset.key="action:"+node.textContent;
+  restoreFocus(focused);
 }
 let loading=false;
 async function refresh(){
@@ -272,4 +317,6 @@ $("#logout").onclick=async()=>{
   try { await request("logout",{}); location.reload(); }
   catch(error) { showError(error.message); }
 };
-setInterval(()=>{if(!$("#login").hidden || busy) return; refresh();},1500);
+const poll=()=>{if(!$("#login").hidden || busy || document.hidden) return; refresh();};
+setInterval(poll,1500);
+document.addEventListener("visibilitychange",poll);

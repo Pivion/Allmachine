@@ -293,6 +293,29 @@ def forget_saved(config, record):
         pass
 
 
+def network_failure(url, exc):
+    """Describe a failed connection in a sentence with a next step.
+
+    The result is still an OSError, so callers that treat connection problems
+    as temporary keep working.
+    """
+    host = urlsplit(url).hostname or url
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        text = f"The certificate for {host} could not be verified. Check the server address."
+    elif isinstance(reason, ssl.SSLError):
+        text = f"Could not make a secure connection to {host}. Check the server address."
+    elif isinstance(reason, TimeoutError):
+        text = f"{host} did not respond in time. Check your network connection."
+    elif isinstance(reason, socket.gaierror):
+        text = f"Cannot find {host}. Check the server address and your network connection."
+    elif isinstance(reason, ConnectionRefusedError):
+        text = f"{host} refused the connection. Check that Allmachine is running there."
+    else:
+        text = f"Cannot reach {host}. Check your network connection."
+    return ConnectionError(text)
+
+
 class Portal:
     """Isolated in-memory dashboard login. Never forward a login across hosts."""
 
@@ -361,6 +384,13 @@ class Portal:
             if not detail or "<" in detail:
                 detail = f"Server returned HTTP {exc.code}."
             raise ValueError(detail) from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            host = urlsplit(self.url).hostname or self.url
+            raise ValueError(
+                f"{host} sent an unexpected reply. Check the server address."
+            ) from None
+        except OSError as exc:
+            raise network_failure(self.url, exc) from None
 
     def sign_in(self, name, password):
         self.call("login", dict(name=name, password=password, launcher=True))

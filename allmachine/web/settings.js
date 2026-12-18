@@ -134,7 +134,7 @@ async function settings(message=""){
         el("small",item.origin+" · Last used "+new Date(item.last_used*1000).toLocaleString()),
         el("small","Expires "+new Date(item.expires*1000).toLocaleString()));
       row.append(details,actionButton("Revoke",async()=>{
-        if(!confirm("Sign "+item.name+" out on "+item.device+"? Connected folders will disconnect."))return;
+        if(!await ask("Sign "+item.name+" out on "+item.device+"? Connected folders will disconnect.","Revoke"))return;
         await request("revoke-launcher",{id:item.id});
         await settings("Saved sign-in revoked.");
       },"remove"));
@@ -156,7 +156,7 @@ async function settings(message=""){
       }
       select.value=u.role;
       select.onchange=async()=>{
-        if(!confirm("Change access for "+u.name+" to "+select.value+" and sign them out?")){select.value=u.role;return;}
+        if(!await ask("Change access for "+u.name+" to "+select.value+" and sign them out?","Change access")){select.value=u.role;return;}
         try{
           await request("manage",{op:"role",name:u.name,role:select.value});
           await settings("Permissions updated.");
@@ -170,7 +170,7 @@ async function settings(message=""){
       };
       const remove=el("button","Remove","remove");
       remove.onclick=async()=>{
-        if(!confirm("Remove "+u.name+" and end their sessions?"))return;
+        if(!await ask("Remove "+u.name+" and end their sessions?","Remove"))return;
         try{
           await request("manage",{op:"delete",name:u.name});
           await settings("User removed.");

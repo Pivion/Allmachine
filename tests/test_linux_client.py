@@ -555,6 +555,35 @@ class ClientTests(unittest.TestCase):
     linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
     "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
 )
+class NetworkMessageTests(unittest.TestCase):
+    def test_connection_failures_are_sentences_with_a_next_step(self):
+        from urllib.error import URLError
+
+        portal = client.Portal("https://work.example.com")
+        cases = [
+            (URLError(socket.gaierror(-2, "Name or service not known")), "Cannot find"),
+            (URLError(ConnectionRefusedError(111, "refused")), "refused the connection"),
+            (TimeoutError("timed out"), "did not respond in time"),
+            (URLError(OSError("unreachable")), "Cannot reach"),
+        ]
+        for failure, expected in cases:
+            with patch.object(portal.opener, "open", side_effect=failure):
+                with self.assertRaises(OSError) as raised:
+                    portal.call("client-info")
+            message = str(raised.exception)
+            self.assertIn(expected, message)
+            self.assertIn("work.example.com", message)
+            self.assertNotIn("urlopen", message)
+            self.assertNotIsInstance(raised.exception, PermissionError)
+
+    def test_non_json_reply_is_explained(self):
+        portal = client.Portal("https://work.example.com")
+        with patch.object(portal.opener, "open") as opened:
+            opened.return_value.__enter__.return_value = io.BytesIO(b"<html>")
+            with self.assertRaisesRegex(ValueError, "unexpected reply"):
+                portal.call("client-info")
+
+
 class ServiceControlsTest(unittest.TestCase):
     def setUp(self):
         self.gui = linux.W.QApplication.instance() or linux.W.QApplication([])

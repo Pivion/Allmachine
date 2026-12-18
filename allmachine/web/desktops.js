@@ -50,7 +50,7 @@ function renderDesktops(model){
     }
     function command(label,op){
       const btn=actionButton(label,async()=>{
-        if(op!=="start" && !confirm((op==="apply"?"Recreate "+item.name+" with the installed image":label+" "+item.name)+"? This closes its windows. Save your work first. Its home folder is kept."))return;
+        if(op!=="start" && !await ask((op==="apply"?"Recreate "+item.name+" with the installed image":label+" "+item.name)+"? This closes its windows. Save your work first. Its home folder is kept."))return;
         await desktopOperation({op,id:item.id});
       });
       btn.disabled=unavailable||item.status==="updating";
@@ -65,7 +65,7 @@ function renderDesktops(model){
     if(item.apps_checked)info.textContent+=" · Apps checked "+new Date(item.apps_checked*1000).toLocaleString();
     const updateApps=actionButton("Update apps",async()=>{
       const hermes=item.options.apps.includes("hermes")?" Hermes will also update its installation in the home folder.":"";
-      if(!confirm("Check for and install updates to the selected apps on "+item.name+"? This recreates the desktop using the installed image and starts it. Save your work first. Windows close and changes outside the home and shared folders are discarded."+hermes))return;
+      if(!await ask("Check for and install updates to the selected apps on "+item.name+"? This recreates the desktop using the installed image and starts it. Save your work first. Windows close and changes outside the home and shared folders are discarded."+hermes))return;
       await desktopOperation({op:"update-apps",id:item.id});
     });
     updateApps.disabled=unavailable||item.status==="updating"||!item.options.apps.length;
@@ -125,7 +125,7 @@ desktopForm.onsubmit=async e=>{
   const {name,access,...options}=formValues(desktopForm);
   options.apps=[...selectedApps].sort();
   if(editingDesktop && Object.keys(options).some(k=>JSON.stringify(editingDesktop.options[k])!==JSON.stringify(options[k])) &&
-    !confirm("Recreate "+editingDesktop.name+" now? Open programs will close. Files outside the persistent home and mounted folders will be lost."))return;
+    !await ask("Recreate "+editingDesktop.name+" now? Open programs will close. Files outside the persistent home and mounted folders will be lost.","Recreate"))return;
   $("#saveDesktop").disabled=true;
   $("#cancelDesktop").disabled=true;
   try{
@@ -160,7 +160,7 @@ $("#copyAgent").onclick=async()=>{
     await navigator.clipboard.writeText(text);
     $("#copyAgent").textContent="Prompt copied";
     setTimeout(()=>$("#copyAgent").textContent="Copy agent prompt",2200);
-  }catch{window.prompt("Copy this prompt into your agent",text);}
+  }catch{ask("Copy this prompt into your agent","Done",null,text);}
 };
 
 let selectedApps=[], draftApps, catalogMode, targetDesk, deleting, savedOnly;
@@ -235,7 +235,7 @@ $("#applyApps").onclick=async()=>{
     selectedApps=[...draftApps].sort();
     $("#selectionSummary").textContent=appSummary(selectedApps);
   }else if(catalogMode==="recreate"){
-    if(!confirm("Recreate "+targetDesk.name+" and start it now? This closes its windows and replaces the system layer. Its home and shared folders are kept."))return;
+    if(!await ask("Recreate "+targetDesk.name+" and start it now? This closes its windows and replaces the system layer. Its home and shared folders are kept.","Recreate"))return;
     const {id,name,access,options}=targetDesk;
     $("#appDialog").close();
     try{await desktopOperation({op:"recreate",id,name,access,options:{...options,apps:[...draftApps].sort()}});}catch(e){failure(e);}

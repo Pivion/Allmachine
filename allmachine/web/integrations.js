@@ -117,8 +117,8 @@ function machineFolders(machine,data){
     const title=r.name+(r.path?"/"+r.path:"");
     const stop=r.op==="mount"?"Disconnect":"Stop sharing";
     info.append(el("strong",title),el("small",(r.op==="mount"?"Connection":r.desktop?"Share + desktop":"Share")+" · "+r.status));
-    row.append(info,actionButton(stop,()=>{
-      if(confirm(stop+" "+title+"? Open files may disconnect. The files will stay in place."))send({op:"remove",id:r.id});
+    row.append(info,actionButton(stop,async()=>{
+      if(await ask(stop+" "+title+"? Open files may disconnect. The files will stay in place.",stop))send({op:"remove",id:r.id});
     },"remove"));
     return row;
   }));
@@ -139,10 +139,10 @@ function machineFolders(machine,data){
     e.preventDefault();
     send({op:"mount",source:mount.value});
   };
-  $("#requestPublish").onsubmit=e=>{
+  $("#requestPublish").onsubmit=async e=>{
     e.preventDefault();
     const path=$("#publishPath").value.trim();
-    if(confirm("Share "+roots[parent.value].name+"/"+path+" from "+machine.name+"? Folder users can edit and delete files."+(desktop.checked?" Everyone on the shared desktop will also have edit access.":"")))
+    if(await ask("Share "+roots[parent.value].name+"/"+path+" from "+machine.name+"? Folder users can edit and delete files."+(desktop.checked?" Everyone on the shared desktop will also have edit access.":""),"Share folder"))
       send({op:"publish",source:parent.value,path,desktop:desktop.checked});
   };
   if(!dialog.open)dialog.showModal();

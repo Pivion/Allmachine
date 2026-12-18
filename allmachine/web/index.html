@@ -220,6 +220,12 @@
     </form>
   </section>
 </main>
+<dialog id="askDialog" aria-labelledby="askTitle" aria-describedby="askText">
+  <h2 id="askTitle"></h2>
+  <p id="askText"></p>
+  <textarea id="askCopy" readonly rows="5" aria-labelledby="askTitle" hidden></textarea>
+  <div class="controls"><button type="button" id="askNo">Cancel</button><button type="button" id="askYes" class="primary">Continue</button></div>
+</dialog>
 <dialog id="folderBrowser">
   <h2>Select a project folder</h2>
   <div class="controls"><button id="folderRoot">Root</button><button id="folderUp">Up a level</button></div>

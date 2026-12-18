@@ -1,6 +1,6 @@
 # Developing Allmachine
 
-Allmachine gives people browser access to Linux desktops, shared project folders and work on registered computers. The source checkout is separate from the running application. Use the checkout's README, this guide, deploy/README.md and the current Git diff to understand the version you are changing.
+Allmachine gives people browser access to Linux desktops, shared project folders and work on registered computers. The source checkout is separate from the running application. Use the checkout's README, this guide, docs/development.md, docs/usage.md, deploy/README.md and the current Git diff to understand the version you are changing.
 
 ## Find your environment
 

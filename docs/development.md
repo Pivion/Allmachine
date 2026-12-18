@@ -1,0 +1,119 @@
+# Developing Allmachine
+
+This guide is for people changing the code. [AGENTS.md](../AGENTS.md) has the same rules in the short form agents read first, and the [deployment guide](../deploy/README.md) covers running a server.
+
+- [Set up](#set-up)
+- [Check your change](#check-your-change)
+- [The demo](#the-demo)
+- [Where things live](#where-things-live)
+- [Dashboard conventions](#dashboard-conventions)
+- [Launcher conventions](#launcher-conventions)
+- [Releasing](#releasing)
+- [Deploying](#deploying)
+
+## Set up
+
+Use Linux with Python 3.11 or newer. PySide6 enables the launcher tests; without it they are skipped.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install 'PySide6-Essentials>=6.6,<7'
+```
+
+Node.js is only used to syntax-check the dashboard scripts. Docker with the Compose plugin is only needed to validate `compose.yaml` and to build the image.
+
+## Check your change
+
+Run all of these before committing:
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
+for script in allmachine/web/*.js; do node --check "$script"; done
+git diff --check
+docker compose --env-file /dev/null config --quiet
+```
+
+One test module or test at a time:
+
+```sh
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest tests.test_linux_client.ServiceControlsTest
+```
+
+What the suite covers:
+
+| Module | Covers |
+| --- | --- |
+| `tests/test_admin.py` | Accounts, settings, the update feed and change log |
+| `tests/test_agent.py` | The desktop tool and worker jobs |
+| `tests/test_desktops.py` | Desktop settings and the manager protocol |
+| `tests/test_integrations.py` | Enrollment, the headless CLI and its updates |
+| `tests/test_linux_client.py` | The Qt launcher, the graphical CLI, pause and prompt behaviour |
+| `tests/test_shares.py`, `tests/test_workspace.py` | Folder sharing and storage |
+| `tests/test_setup.py` | First-run setup |
+
+Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.
+
+The dashboard scripts have no automated tests beyond the syntax check. Verify dashboard changes by hand in the demo, in light and dark themes and at a phone width.
+
+## The demo
+
+```sh
+./demo --port 8791
+```
+
+The demo serves the dashboard on loopback with temporary sample projects and two sample machines. It never touches a production database.
+
+Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Settings. To see those parts of the home page, set `current` and `adminData` to sample values in the browser console and call `draw()`; set `busy = true` first so the 1.5-second poll does not overwrite them.
+
+## Where things live
+
+| Path | Role |
+| --- | --- |
+| `compose.yaml`, `Dockerfile` | One image runs the dashboard and the isolated manager |
+| `allmachine/server.py`, `hosted.py` | Authenticated API, job queue, HTTP and LAN HTTPS listeners |
+| `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js` |
+| `allmachine/desktops.py`, `deploy/container/manager.py` | Desktop settings and the only service with the Docker socket |
+| `allmachine/linux.py`, `client.py` | Qt launcher and its connections |
+| `allmachine/headless.py`, `console_menu.py`, `desktop_cli.py` | The `allmachine` command for headless and graphical installs |
+| `allmachine/updates.py`, `download.py` | Version, change log, update verification and the launcher packages |
+| `allmachine/storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` | Server and client folders |
+| `allmachine/agent.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
+| `deploy/container/` | Scripts that run inside the containers |
+
+## Dashboard conventions
+
+- **Cards are kept, not rebuilt.** `draw()` in `app.js` runs on every state change. `sync()` keeps a card's element while its signature is unchanged, so open menus, dropdowns and clicks in progress survive. Put everything a card shows into its signature. Values that change constantly, such as usage figures, are updated in place after `sync()`.
+- **Cards are uniform.** Every card in a section has the same lines and controls. Show an unavailable control disabled with a tooltip (`unavailable()`), not missing. Keep card text on one line (`line()`).
+- **Management lives in the card menu.** Pass controls to `cardShell()`; `admin.js` and `desktops.js` supply them through `machineAdminControls()` and `desktopAdminControls()`.
+- **Confirm with `ask()`**, never `window.confirm`. It returns a promise and takes the confirm and cancel labels.
+- **`settings()` reloads data, `openSettings()` shows the Settings view.** Home page actions call `settings("message")` so they stay on the home page.
+- **Plain DOM and CSS.** There is no build step and no framework. Support the light and dark themes in `style.css`.
+
+## Launcher conventions
+
+- **Never block the Qt thread.** Run slow work through `self.background(job, ok, fail)`.
+- **Stop services before disruptive actions with `pause_for()`.** It pauses the worker, remote desktop and terminal, asks, and resumes on cancel or failure. Prompts that paused something expire after `PROMPT_SECONDS`.
+- **Errors are sentences with a next step.** Raise `ValueError` or `OSError` with text the user can act on; connection failures go through `client.network_failure()`.
+- **The graphical and headless launchers share most features.** When you add a setting or command, add it to both parsers in `headless.parser()` and test both.
+- **Keep the update contract.** Installed launchers accept exactly the files in `updates.MODULES`. `download.py` folds extra modules into those files; do not add a seventh file.
+- **Keep consent local.** Remote access defaults to off, and enabling it asks on the machine itself.
+
+## Releasing
+
+1. Bump `VERSION` in `allmachine/updates.py` for any launcher change. A dashboard-only change does not need a bump.
+2. Add an entry at the top of `CHANGES` in the same file. The launcher's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
+3. Run the checks above.
+4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes.
+
+## Deploying
+
+The running application is separate from the checkout; committing or pushing publishes nothing. In outline:
+
+1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
+2. Back up the Compose configuration, the previous sources and image, and the dashboard database.
+3. Copy the release into the deployment directory and build the image with `docker compose build`.
+4. Replace the dashboard and manager with `docker compose up -d --wait`. Running desktops keep their containers.
+5. Verify the served version, the public and LAN routes, storage and that desktops were not recreated.
+
+Test container changes in a separate Compose project with its own image tag, ports and volumes. Never mount production homes or databases into a test. See [Updates and recovery](../deploy/README.md#updates-and-recovery).

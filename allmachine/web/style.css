@@ -338,3 +338,23 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .section-note{margin:12px 0 0;font-size:13px;color:var(--quiet)}
 #machineEditor{margin-top:16px;padding:16px;border:1px solid var(--line);border-radius:12px}
 #machineEditor h3{margin:0;font-size:15px}
+
+/* Uniform cards: the same lines and controls on every card, equal heights. */
+.cards,#machines{grid-auto-rows:1fr}
+.card{position:relative;overflow:visible}
+.card .line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.5em}
+.card-head strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .controls{flex-wrap:nowrap;gap:8px}
+.card .controls>*{flex:1;min-width:0;text-align:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card.offline{opacity:1}
+.card.offline .card-head strong,.card.offline .line{opacity:.7}
+.menu-wrap{position:relative;flex:none}
+.menu-toggle{padding:2px 9px;font-size:18px;line-height:1.2;border-radius:8px;background:transparent;border-color:transparent}
+.menu-toggle:hover,.menu-toggle[aria-expanded=true]{background:#edf4f1;border-color:var(--line)}
+.menu{position:absolute;top:calc(100% + 6px);right:0;z-index:6;display:grid;gap:6px;width:max-content;min-width:210px;max-width:min(300px,82vw);padding:10px;background:white;border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 28px #0f2a2533}
+.menu button,.menu a{font-size:13px;padding:8px 12px;text-align:left}
+.menu small{display:block;overflow-wrap:anywhere}
+.menu label{font-size:13px}
+[data-theme=dark] .menu{background:var(--panel);border-color:#3c5851}
+[data-theme=dark] .menu-toggle{background:transparent;border-color:transparent}
+[data-theme=dark] .menu-toggle:hover,[data-theme=dark] .menu-toggle[aria-expanded=true]{background:var(--field);border-color:#3c5851}

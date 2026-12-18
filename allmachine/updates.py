@@ -15,9 +15,16 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.9"
+VERSION = "0.6.10"
 # Newest first. Shown in the launcher's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.6.10",
+        (
+            "A folder this PC shares is never offered for mounting on the same PC.",
+            "Dashboard cards keep one layout, with management behind the ⋯ menu.",
+        ),
+    ),
     (
         "0.6.9",
         (

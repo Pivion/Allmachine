@@ -1199,7 +1199,7 @@ class Window(W.QWidget if W else object):
         if not self.portal or self.cfg["mode"] != "browser":
             for item in self.profile.get("locations", []):
                 if item["kind"] == "machine":
-                    if self.own_folder(item):
+                    if self.own_share(item):
                         continue
                     self.locations.addItem(
                         item["machine"] + "   /   " + item["folder"],
@@ -1420,6 +1420,15 @@ class Window(W.QWidget if W else object):
             and self.profile.get("can_publish")
             and self.machine.get("server") == self.portal.url
             and self.cfg.get("mode") != "browser"
+        )
+
+    def own_share(self, item):
+        """A folder this PC shares itself. It is never offered or mounted
+        here, whether or not this launcher is publishing it right now."""
+        return (
+            bool(self.portal)
+            and self.machine.get("server") == self.portal.url
+            and client.own_share(item, self.machine)
         )
 
     def own_folder(self, item):
@@ -1864,7 +1873,7 @@ class Window(W.QWidget if W else object):
         for item in self.profile.get("locations", []):
             if (
                 item.get("available")
-                and not self.own_folder(item)
+                and not self.own_share(item)
                 and self.approval(item) in self.cfg["shares"]
                 and item["name"] not in self.tunnels
             ):
@@ -1910,7 +1919,12 @@ class Window(W.QWidget if W else object):
         manual = item is None
         item = item or self.locations.currentData()
         approval = self.approval(item)
-        if not approval or self.setting_up or item["name"] in self.tunnels:
+        if (
+            not approval
+            or self.setting_up
+            or item["name"] in self.tunnels
+            or self.own_share(item)
+        ):
             return
         portal = self.portal
         profile = self.profile
@@ -2045,7 +2059,7 @@ class Window(W.QWidget if W else object):
                 folders=[
                     x["name"]
                     for x in self.profile.get("locations", [])
-                    if x.get("share")
+                    if x.get("share") and not self.own_share(x)
                 ],
             )
         box = W.QApplication.activeModalWidget()
@@ -2188,7 +2202,11 @@ class Window(W.QWidget if W else object):
             else:
                 if client.requirements():
                     raise ValueError("Run allmachine tools --mount first.")
-                if self.cfg["mode"] == "browser" or self.own_folder(location):
+                if self.own_share(location):
+                    raise ValueError(
+                        "This folder is shared from this PC. Open it here directly."
+                    )
+                if self.cfg["mode"] == "browser":
                     raise ValueError("Choose a remote folder in folder mode.")
                 approval = self.approval(location)
                 if approval not in self.cfg["shares"]:
@@ -3508,6 +3526,9 @@ class Window(W.QWidget if W else object):
             own = self.own_folder(item)
             if own:
                 result.append(dict(own))
+                done.set()
+                return
+            if self.own_share(item):
                 done.set()
                 return
             name = item["name"]

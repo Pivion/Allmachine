@@ -517,7 +517,9 @@ def dispatch(args):
                         (
                             x
                             for x in profile["locations"]
-                            if x.get("share") and x["name"] == name
+                            if x.get("share")
+                            and x["name"] == name
+                            and not client.own_share(x, machine)
                         ),
                         None,
                     )

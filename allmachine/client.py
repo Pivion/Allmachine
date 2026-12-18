@@ -844,6 +844,18 @@ def change_parent(config, machine, user, *, path=None, desktop=False, remove=Non
     )
 
 
+def own_share(item, machine):
+    """Whether a listed folder is shared by this registered machine.
+
+    Mounting it here would loop back through the server to the same files.
+    """
+    return bool(
+        machine
+        and item.get("kind") == "machine"
+        and item.get("machine") == machine.get("machine")
+    )
+
+
 def folder_control(machine):
     return machine.get("managed", {}).get("grants", {}).get("remote_config") is True
 

@@ -124,6 +124,7 @@ async function settings(message=""){
     const data=await request("settings");
     $("#account").textContent=current.me.name+" · "+current.me.role;
     renderAdmin(data);
+    adminLoaded=true;
     const sessions=data.saved_logins||[];
     $("#savedSessions").replaceChildren(...(sessions.length?sessions.map(item=>{
       const row=el("div",undefined,"member");

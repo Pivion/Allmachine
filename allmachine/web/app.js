@@ -33,7 +33,8 @@ function ask(message,confirmLabel,cancelLabel,copyText){
     else{copy.focus();copy.select();}
   });
 }
-let current, previous, busy=false;
+// adminLoaded says the management data in adminData (admin.js) has arrived.
+let current, previous, busy=false, adminLoaded=false;
 const showError = message => {
   $("#error").hidden=!message;
   $("#error").textContent=message;
@@ -49,7 +50,8 @@ function authView(locked) {
   if (locked) {
     previous=null;
     current=null;
-    if(typeof adminData!=="undefined")adminData=undefined;
+    if(adminLoaded)adminData=undefined;
+    adminLoaded=false;
     for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
     $("#history").replaceChildren();
     $("#activeJobs").replaceChildren();
@@ -125,6 +127,62 @@ function sync(container,items,key,signature,build,empty){
   });
   if(next.length!==container.children.length||next.some((node,i)=>node!==container.children[i]))container.replaceChildren(...next);
 }
+// One line of card text. It stays on a single line so every card has the
+// same height; the full text is in the tooltip.
+function line(text,cls){
+  const node=el("small",text,cls?"line "+cls:"line");
+  node.title=text;
+  return node;
+}
+// A control that is shown but not available, so cards keep the same layout.
+function unavailable(text,why){
+  const node=el("button",text);
+  node.type="button";
+  node.disabled=true;
+  node.title=why;
+  return node;
+}
+let openMenu=null;
+function closeMenus(){
+  openMenu=null;
+  for(const menu of document.querySelectorAll(".menu"))menu.hidden=true;
+  for(const toggle of document.querySelectorAll(".menu-toggle"))toggle.setAttribute("aria-expanded","false");
+}
+document.addEventListener("click",event=>{if(!event.target.closest(".menu-wrap"))closeMenus();});
+document.addEventListener("keydown",event=>{if(event.key==="Escape"&&openMenu)closeMenus();});
+// Card header: icon, name, optional status badge and a menu behind an icon
+// that holds the settings and management controls.
+function cardShell(icon,name,status,id,menuItems){
+  const card=el("div",undefined,"card");
+  const head=el("div",undefined,"card-head");
+  const title=el("strong",name);
+  title.title=name;
+  head.append(el("span",undefined,icon),title);
+  if(status)head.append(el("span",status[0],"status "+status[1]));
+  if(menuItems.length){
+    const wrap=el("div",undefined,"menu-wrap");
+    const toggle=el("button","⋯","menu-toggle");
+    toggle.type="button";
+    toggle.setAttribute("aria-label","Manage "+name);
+    toggle.title="Manage "+name;
+    toggle.setAttribute("aria-haspopup","true");
+    const menu=el("div",undefined,"menu");
+    menu.append(...menuItems);
+    menu.hidden=openMenu!==id;
+    toggle.setAttribute("aria-expanded",String(openMenu===id));
+    toggle.onclick=()=>{
+      const show=menu.hidden;
+      closeMenus();
+      if(show){openMenu=id;menu.hidden=false;toggle.setAttribute("aria-expanded","true");}
+    };
+    // Choosing an action closes the menu; using the picker does not.
+    menu.addEventListener("click",event=>{if(event.target.closest("button,a"))closeMenus();});
+    wrap.append(toggle,menu);
+    head.append(wrap);
+  }
+  card.append(head);
+  return card;
+}
 function link(text,href,cls){
   const node=el("a",text,cls);
   node.target="_blank";
@@ -154,7 +212,7 @@ function draw() {
   ].filter(Boolean).join(" · ");
 
   // Desktops
-  const managing=typeof adminData!=="undefined"&&adminData?.configuration?adminData:null;
+  const managing=adminLoaded&&adminData?.configuration?adminData:null;
   $("#desktopAdmin").hidden=$("#desktopHelp").hidden=!managing?.desktops;
   $("#machineHint").hidden=!managing;
   if(!managing)$("#machineEditor").hidden=true;
@@ -163,17 +221,14 @@ function draw() {
   const desktopModel=managing?.desktops;
   sync($("#desktops"),desktops,d=>d.id,d=>JSON.stringify([d,workers.map(m=>[m.id,m.name]),current.preferred_machine,current.desktop_targets?.[d.id],current.can_choose_worker,current.lan_desktop,localStorage.preferLAN,admin,
     desktopModel&&[desktopModel.items.find(item=>item.id===d.id),desktopModel.progress,desktopModel.online,desktopModel.limit,desktopModel.items.length]]),d=>{
-    const card=el("div",undefined,"card");
-    const head=el("div",undefined,"card-head");
-    head.append(el("span",undefined,"monitor"),el("strong",d.name));
-    if(d.status)head.append(el("span",desktopStatus(d.status),"status "+(d.status==="healthy"||d.status==="running"?"success":d.status==="unhealthy"?"failed":"")));
-    card.append(head,el("small",d.workspace?"Shared workspace · projects, storage and work machines":"Separate home · no project folders"));
     const stopped=stoppedDesktop(d);
+    const menu=[];
+    const manage=managing?desktopAdminControls(d):null;
+    if(manage)menu.push(el("small",manage.info),el("small",manage.apps));
     if(d.workspace&&!stopped&&current.can_choose_worker&&location.protocol==="https:"){
       const chosen=d.single?current.preferred_machine:current.desktop_targets?.[d.id];
-      const label=el("label","Test machine for agents");
+      const label=el("label","Default machine for agent commands");
       const pick=el("select");
-      pick.dataset.key="target:"+d.id;
       if(!workers.some(m=>m.id===chosen))pick.append(new Option(workers.length?"Choose a machine":"No work-enabled machine online",""));
       for(const m of workers)pick.append(new Option(m.name,m.id));
       pick.value=workers.some(m=>m.id===chosen)?chosen:"";
@@ -183,33 +238,29 @@ function draw() {
         try{await request("work-target",{machine:pick.value,desktop_id:d.id});previous=null;await refresh();}
         catch(error){showError(error.message);}
       };
-      label.append(pick);
-      card.append(label);
+      label.append(pick,el("small","Agents in this desktop use it when you do not name a machine."));
+      menu.push(label);
     }
+    if(d.workspace&&!stopped){
+      const copy=el("button","Copy agent prompt");
+      copy.type="button";
+      copy.onclick=()=>copyAgentPrompt(copy);
+      menu.push(copy);
+    }
+    if(manage)menu.push(...manage.buttons);
+    const card=cardShell("monitor",d.name,d.status?[desktopStatus(d.status),d.status==="healthy"||d.status==="running"?"success":d.status==="unhealthy"?"failed":""]:null,"desktop:"+d.id,menu);
+    card.append(line(d.workspace?"Shared workspace · projects and work machines":"Separate home · no project folders"));
     const actions=el("div",undefined,"controls");
-    if(stopped)actions.append(el("small",admin?"Stopped. Use Start below.":"Stopped. Ask an administrator to start it."));
+    if(stopped)actions.append(unavailable("Open desktop",admin?"Stopped. Start it from the menu.":"Stopped. Ask an administrator to start it."));
     else{
       const local=current.lan_desktop?new URL(d.url,current.lan_desktop).href:null;
       const here=local&&location.hostname===new URL(local).hostname;
       const direct=local&&(localStorage.preferLAN==="true"||here);
       actions.append(link(direct?"Open over LAN ↗":"Open desktop ↗",direct?local:d.url,"primary"));
       if(local&&!here)actions.append(link(direct?"Use current site ↗":"Open over LAN ↗",direct?d.url:local));
-      if(d.workspace){
-        const copy=el("button","Copy agent prompt");
-        copy.type="button";
-        copy.onclick=()=>copyAgentPrompt(copy);
-        actions.append(copy);
-      }
     }
     card.append(actions);
-    const manage=managing?desktopAdminControls(d):null;
-    if(manage){
-      card.append(el("small",manage.info),el("small",manage.apps,"card-apps"));
-      const row=el("div",undefined,"controls manage");
-      row.append(...manage.buttons);
-      card.append(row);
-    }
-    for(const node of card.querySelectorAll("a,button"))node.dataset.key="desktop:"+d.id+":"+node.textContent;
+    for(const node of card.querySelectorAll("a,button,select"))node.dataset.key="desktop:"+d.id+":"+(node.getAttribute("aria-label")||node.textContent||"pick");
     return card;
   });
 
@@ -229,56 +280,48 @@ function draw() {
   // Usage figures change constantly, so they are updated in place below.
   sync($("#machines"),machines,m=>m.id,m=>JSON.stringify([{...m,metrics:null},sharing(m),current.storage,admin,demo,
     managing&&[managing.installations?.[m.id],managing.configuration.general.updates,current.client_version]]),m=>{
-    const card=el("div",undefined,"card machine"+(m.online||m.remote||m.terminal?"":" offline"));
-    const head=el("div",undefined,"card-head");
-    head.append(el("span",undefined,m.id==="vm"?"server":"monitor"),el("strong",m.name));
-    card.append(head,el("small",machineStatus(m)));
-    const connected=Object.keys(m.projects).length;
-    const later=(m.on_demand||[]).length;
-    if(m.online&&(connected||later))card.append(el("small",connected?connected+(connected===1?" project connected":" projects connected"):later+(later===1?" project mounts on demand":" projects mount on demand")));
-    for(const folder of sharing(m))card.append(el("small","Sharing · "+folder.name));
-    card.append(el("small",undefined,"usage"));
-    if(m.system?.version)card.append(el("small","Launcher "+m.system.version+(m.system.os?" · "+m.system.os:"")));
+    const menu=[];
+    const manage=managing?machineAdminControls(m):null;
+    if(manage)menu.push(...manage.notes,...manage.buttons);
+    const reachable=m.online||m.remote||m.terminal;
+    const card=cardShell(m.id==="vm"?"server":"monitor",m.name,[reachable?"Online":"Offline",reachable?"success":""],"machine:"+m.id,menu);
+    if(!reachable)card.classList.add("offline");
+    card.classList.add("machine");
+    card.append(line(machineStatus(m)));
+    const connected=Object.keys(m.projects).length,later=(m.on_demand||[]).length,shared=sharing(m).length;
+    card.append(line([
+      connected?connected+(connected===1?" project connected":" projects connected"):later?later+(later===1?" project on demand":" projects on demand"):"No projects connected",
+      shared?"sharing "+shared+(shared===1?" folder":" folders"):"",
+    ].filter(Boolean).join(" · ")));
+    card.append(line("","usage"));
+    card.append(line(m.system?.version?"Launcher "+m.system.version+(m.system.os?" · "+m.system.os:""):m.id==="vm"?"Allmachine server":"Launcher not reporting"));
     const actions=el("div",undefined,"controls");
     if(m.id==="vm"&&!current.storage&&!demo&&admin)actions.append(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
-    if(m.terminal==="ready")actions.append(link("Open terminal ↗","/terminal.html?machine="+encodeURIComponent(m.id)));
-    else if(m.terminal==="busy")actions.append(el("small","Terminal in use"));
-    if(m.remote==="ready")actions.append(link("Open remote desktop ↗","/remote.html?machine="+encodeURIComponent(m.id),"primary"));
-    else if(m.remote==="busy")actions.append(el("small","Remote desktop in use"));
-    else if(m.screen)actions.append(link("Open remote screen ↗",m.screen));
-    if(actions.children.length)card.append(actions);
-    const manage=managing?machineAdminControls(m):null;
-    if(manage){
-      card.append(...manage.notes);
-      const row=el("div",undefined,"controls manage");
-      row.append(...manage.buttons);
-      card.append(row);
+    else{
+      actions.append(m.terminal==="ready"?link("Terminal","/terminal.html?machine="+encodeURIComponent(m.id)):unavailable("Terminal",m.terminal==="busy"?"The terminal is in use.":"Remote terminal is not enabled on this machine."));
+      actions.append(m.remote==="ready"?link("Remote desktop","/remote.html?machine="+encodeURIComponent(m.id),"primary"):m.screen?link("Remote screen",m.screen):unavailable("Remote desktop",m.remote==="busy"?"Remote desktop is in use.":"Remote desktop is not enabled on this machine."));
     }
-    for(const node of card.querySelectorAll("a,button"))node.dataset.key="machine:"+m.id+":"+node.textContent;
+    card.append(actions);
+    for(const node of card.querySelectorAll("a,button"))node.dataset.key="machine:"+m.id+":"+(node.getAttribute("aria-label")||node.textContent);
     return card;
   });
   for(const m of machines){
     const note=[...$("#machines").children].find(node=>node.dataset.id===m.id)?.querySelector(".usage");
-    const usage=resourceSummary(m);
-    if(note&&note.textContent!==usage)note.textContent=usage;
-    if(note)note.hidden=!usage;
+    const usage=resourceSummary(m)||"No usage data";
+    if(note&&note.textContent!==usage)note.textContent=note.title=usage;
   }
 
   // Projects
   const projectMark=name=>JSON.stringify([name,sources[name],machines.map(m=>[m.name,m.online,m.mounted,m.work,Object.hasOwn(m.projects,name),m.on_demand?.includes(name)])]);
   sync($("#list"),names,name=>name,projectMark,name=>{
     const location=Object.hasOwn(sources,name)?sources[name]:null;
-    const card=el("div",undefined,"card project");
-    const head=el("div",undefined,"card-head");
-    head.append(el("span",undefined,"folder"),el("strong",location?.project||name));
-    card.append(head);
+    const card=cardShell("folder",location?.project||name,null,"project:"+name,[]);
     const hosts=machines.filter(m=>Object.hasOwn(m.projects,name));
-    card.append(el("small",location?(location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server")+" · "+location.folder:hosts.length?"On "+hosts.map(m=>m.name).join(", "):"Storage offline"));
-    if(location?.kind==="machine")card.append(el("small",location.mounted?"Agent desktop · ~/Machine folders/"+location.folder+" · "+location.machine:location.desktop?"Waiting for desktop mount":"Shared with Linux clients only"));
+    card.append(line(location?(location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server")+" · "+location.folder+(location.kind==="machine"?location.mounted?" · on the agent desktop":location.desktop?" · waiting for desktop mount":" · Linux clients only":""):hosts.length?"On "+hosts.map(m=>m.name).join(", "):"Storage offline"));
     const ready=hosts.filter(m=>m.online&&m.mounted).map(m=>m.name);
     const later=machines.filter(m=>m.online&&m.work&&m.on_demand?.includes(name)&&!ready.includes(m.name)).map(m=>m.name);
-    if(ready.length&&location)card.append(el("small","Connected on "+ready.join(", ")));
-    if(later.length)card.append(el("small","Mounts on demand on "+later.join(", ")));
+    card.append(line(ready.length?"Connected on "+ready.join(", "):"Not connected on any machine"));
+    card.append(line(later.length?"On demand on "+later.join(", "):"No on-demand machines"));
     return card;
   },demo?"Waiting for a worker.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.");
 
@@ -344,7 +387,7 @@ async function refresh(){
     const now=JSON.stringify(data);
     if(now!==previous) {draw(); previous=now;}
     // Admins manage machines and desktops from the home cards, so load that data once.
-    if(data.me.role==="admin"&&!data.demo&&typeof adminData!=="undefined"&&!adminData&&!loadingAdmin){
+    if(data.me.role==="admin"&&!data.demo&&!adminLoaded&&!loadingAdmin){
       loadingAdmin=true;
       settings().finally(()=>{loadingAdmin=false;});
     }

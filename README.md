@@ -4,6 +4,10 @@ Open a shared development desktop from a browser. Keep your project folders on a
 
 One Compose project runs the dashboard, an isolated Docker manager and independent [Selkies](https://docs.selkies.io/latest/start/) desktops from the same image. Fresh installs start with a clean Ubuntu desktop. Choose your own applications. The built-in Allmachine tool and [agent guide](deploy/container/allmachine/SKILL.md) work with any agent that can run local commands. The optional bundled profile includes Codex in ChatGPT, Claude Code in Claude Desktop and Hermes Desktop.
 
+![Allmachine dashboard: desktops, machines, projects and jobs on one page](docs/images/dashboard-home.jpg)
+
+Documentation: [usage guide](docs/usage.md) · [development guide](docs/development.md) · [deployment guide](deploy/README.md)
+
 ## Quick start
 
 Use a Linux x86-64 Docker host with Engine API 1.47 or newer and the Compose plugin. The manager requires a trusted local Docker socket. Review the [desktop security model](deploy/README.md#managed-desktops) before installation. In a checkout on the server, run the installer once with the server’s private IPv4 address. This builds one image locally. The first build downloads the desktop and application packages.
@@ -38,6 +42,8 @@ Open **Settings → Graphics** to select a mapped GPU and control desktop render
 To refresh the applications selected for a desktop, open **Home → Desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
 
 ## Linux desktop client
+
+![Allmachine launcher on Linux](docs/images/launcher-worker.png)
 
 | Section | What you can do |
 | --- | --- |
@@ -125,5 +131,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s tests
 ./demo --port 8791
 ```
+
+The [development guide](docs/development.md) covers the checks, the code layout, dashboard and launcher conventions, and releasing.
 
 The bundled profile includes Codex and Claude by default. The dashboard can install optional vendor applications on individual desktops, including Hermes in the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).

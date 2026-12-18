@@ -553,10 +553,6 @@ class ClientTests(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(
-    linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
-    "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
-)
 class NetworkMessageTests(unittest.TestCase):
     def test_connection_failures_are_sentences_with_a_next_step(self):
         from urllib.error import URLError
@@ -778,6 +774,10 @@ class LifecycleCommandTests(unittest.TestCase):
                 self.cli.lifecycle("quit", False)
 
 
+@unittest.skipUnless(
+    linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
+    "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
+)
 class ServiceControlsTest(unittest.TestCase):
     def setUp(self):
         self.gui = linux.W.QApplication.instance() or linux.W.QApplication([])
@@ -910,6 +910,40 @@ class ServiceControlsTest(unittest.TestCase):
             self.win.local_command(dict(op="logout"))
         except ValueError as exc:
             return str(exc)
+
+    def test_own_shared_folder_is_never_offered_for_mounting(self):
+        w = self.win
+
+        def shared(machine):
+            return dict(
+                kind="machine",
+                name=f"Work · {machine}",
+                folder="Work",
+                machine=machine,
+                share="share-" + machine,
+                available=True,
+                filesystem="sshfs",
+                count=0,
+            )
+
+        own, other = shared("pc"), shared("laptop")
+        w.profile["locations"] = [own, other]
+        w.cfg["shares"] = [w.approval(own), w.approval(other)]
+        self.assertTrue(w.own_share(own))
+        self.assertFalse(w.own_share(other))
+        # Not publishing it right now must not make it look like a remote folder.
+        self.assertIsNone(w.own_folder(own))
+        w.refresh_places()
+        listed = [w.locations.itemText(i) for i in range(w.locations.count())]
+        self.assertEqual(listed, ["laptop   /   Work"])
+        self.assertEqual(w.local_command(dict(op="status"))["folders"], [other["name"]])
+        started = []
+        with patch.object(client, "Share", side_effect=started.append):
+            w.connect_share(own)
+        self.assertEqual(started, [])
+        self.assertNotIn(own["name"], w.tunnels)
+        self.assertFalse(client.own_share(own, {}))
+        self.assertFalse(client.own_share(dict(own, kind="nas"), w.machine))
 
     def test_unanswered_prompt_resumes_paused_services(self):
         w = self.win

@@ -1,0 +1,155 @@
+# Using Allmachine
+
+This guide covers day-to-day use. For installing the server see the [README quick start](../README.md#quick-start) and the [deployment guide](../deploy/README.md).
+
+- [The dashboard](#the-dashboard)
+- [The Linux launcher](#the-linux-launcher)
+- [The allmachine command](#the-allmachine-command)
+- [Updating launchers](#updating-launchers)
+- [When something is stuck](#when-something-is-stuck)
+
+## The dashboard
+
+Sign in at your server's HTTPS address. The home page is one overview with four sections.
+
+![Dashboard home with desktop and machine cards](images/dashboard-home.jpg)
+
+### Desktops
+
+Each card is one server desktop. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out.
+
+The **⋯** button on a card opens its menu:
+
+- **Default machine for agent commands** picks the computer agents in that desktop use when you ask for work on another machine without naming one. It is only a hint. It appears on desktops with workspace access, over HTTPS.
+- **Copy agent prompt** copies a starting prompt for an agent inside the desktop.
+- Administrators also get **Start**, **Restart**, **Stop**, **Edit**, **Update apps**, **Recreate** and **Delete**, and **Apply image update** when the desktop runs an older image.
+
+Administrators see **App catalog** and **+ New desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
+
+### Machines
+
+Each card is a registered computer, plus the server itself. Every card has the same lines: status, projects, usage and launcher version.
+
+![Machine card with its management menu open](images/dashboard-machine-menu.jpg)
+
+- **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
+- The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
+
+Machines are not added here. Open **Integrations**, pick **Linux desktop** or **Headless server** and run the install command on the computer, or register it under **Machines** in its launcher.
+
+### Projects
+
+Each direct child folder of a storage location is a project. A card shows where it is stored, which machines have it connected and which mount it on demand.
+
+### Jobs
+
+**Active jobs** lists queued and running commands, with **Cancel job** for those you may cancel. **Jobs** lists the most recent finished commands from every machine and project, newest first, with no filter. Click a row to see its output tail.
+
+![Projects and the job list](images/dashboard-jobs.jpg)
+
+### Settings
+
+**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings and your account. Desktops and machines are managed from their cards on the home page.
+
+## The Linux launcher
+
+The graphical launcher runs on a Linux PC and connects it to the server. Closing the window keeps it running in the tray; quit from the tray menu or with `allmachine quit`.
+
+![Launcher worker page](images/launcher-worker.png)
+
+| Page | What you do there |
+| --- | --- |
+| Login | Sign in with your dashboard account. Keep the sign-in across restarts, optionally store the password in the Linux keyring. |
+| Folders | Connect shared folders, add or share local folders, approve parents that admins may share from. A folder this PC shares is never offered for mounting on the same PC. |
+| Machines | Register this PC, import a registration, see other machines. |
+| Remote desktop | Install VNC tools, enable or disable screen sharing, read connection events. |
+| Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |
+| Worker | Report status, and separately allow agents to run commands. Set the command time limit. |
+| Preferences | Server address, route, usage mode, appearance, editor, tray behaviour, folder shortcuts and remote grants. |
+| Updates | Installed version, check for a newer one, install it, and read the change log. |
+
+Worker, remote terminal and remote desktop are independent and off by default.
+
+When an action must stop services first, such as installing an update or signing out, the launcher asks you to confirm:
+
+- If a remote desktop viewer is connected, the question appears first, while the viewer can still answer it.
+- Otherwise the services pause and then the question appears. With no answer in two minutes it is canceled and the services resume.
+
+## The allmachine command
+
+Both the graphical launcher and the headless launcher install `allmachine` in `~/.local/bin`. On a graphical install it controls the running launcher; if another program already uses the name, the command is `allmachine-gui`.
+
+### Run and stop
+
+| Command | Effect |
+| --- | --- |
+| `allmachine start` | Start the launcher. On a graphical install this works over SSH while the account is logged in on the PC's screen. |
+| `allmachine restart` | Restart it. Asks for confirmation. |
+| `allmachine quit` | Stop it and wait until it has exited. |
+| `allmachine status` | Show registration, settings and what is running. |
+| `allmachine cancel` | Graphical only. Dismiss a question or pending action in the launcher. |
+
+`restart` and `quit` accept `--yes` to skip the confirmation and, on a graphical install, `--force` to end a launcher that is busy or not answering. `allmachine service start|stop|restart|status` does the same; on a headless install `service install|remove` manages the systemd user unit.
+
+### Settings
+
+| Command | Effect |
+| --- | --- |
+| `allmachine config-menu` | Edit settings with the arrow keys. |
+| `allmachine set SETTING VALUE` | Change one setting, for example `allmachine set worker on` or `allmachine set timeout 0`. |
+| `allmachine terminal-sudo enable\|disable\|status` | Headless only. Allow the account's normal sudo rules in the remote terminal. |
+
+Settings for `set`: `worker`, `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `remote_config`, `remote_updates`, plus `desktop` on a graphical install and `terminal_sudo` on a headless one. Enabling access still asks you to type `yes`.
+
+### Registration and sign-in
+
+| Command | Effect |
+| --- | --- |
+| `allmachine register` | Register this machine with an admin account. |
+| `allmachine import FILE` | Import a private registration file from the dashboard. |
+| `allmachine forget` | Headless only. Remove the local registration. |
+| `allmachine login` / `logout` | Save or revoke the sign-in used for folders. |
+| `allmachine dashboard` | Print the dashboard and desktop addresses. |
+
+### Folders
+
+| Command | Effect |
+| --- | --- |
+| `allmachine folders` | List folders you can mount. |
+| `allmachine run --mount NAME` | Mount a shared folder under `~/allmachine-mounts`. |
+| `allmachine run --publish PATH` | Share a local folder with authorized users. |
+| `allmachine unmount NAME` / `unpublish PATH` | Forget a mount or a shared folder. |
+| `allmachine roots`, `approve-root PATH`, `remove-root ID` | Manage parent folders that admins may share subfolders from. |
+
+### Tools and updates
+
+| Command | Effect |
+| --- | --- |
+| `allmachine tools --terminal --mount --publish` | Install optional dependencies. `--desktop` on a graphical install sets up screen sharing. |
+| `allmachine update --check` | Show whether a newer launcher is available, with its notes. |
+| `allmachine update` | Install it. |
+
+Run any command with `--help` for its options.
+
+## Updating launchers
+
+Three ways, all from the server the launcher was installed from:
+
+- **In the launcher:** open **Updates**, choose **Check for updates**, then **Install**.
+- **From a shell on the machine:** `allmachine update`. It asks in the terminal and shows no dialog on the PC's screen.
+- **From the dashboard:** **⋯ → Request update** on the machine's card. The machine must have granted **Remote updates**. The launcher waits for running jobs, terminals and viewers.
+
+![Launcher Updates page](images/launcher-updates.png)
+
+Installing restarts the launcher and briefly disconnects shared folders, the worker and remote access.
+
+## When something is stuck
+
+| What you see | What to do |
+| --- | --- |
+| The CLI says the launcher is waiting for an answer on its screen | `allmachine cancel` |
+| The launcher does not answer at all | `allmachine restart --force` |
+| The machine shows offline but the PC is on | `allmachine status`, then `allmachine start` if it is not running |
+| Remote desktop asks for approval on the PC's screen at every connection | Run `allmachine quit`, then `allmachine start`. A launcher started that way runs as the application the saved approval belongs to. |
+| The Integrations install command says to quit Allmachine first | `allmachine quit`, then copy a fresh install command |
+| A connection error | The message names the server and what to check: the address, the network, or whether Allmachine is running there |

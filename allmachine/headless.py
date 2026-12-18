@@ -472,7 +472,7 @@ def folder_command(machine, args):
                         "Updated the user service for SSHFS. Run allmachine service restart when idle to enable mounts."
                     )
             for loc in profile["locations"]:
-                if loc.get("share"):
+                if loc.get("share") and not client.own_share(loc, machine):
                     print(
                         loc["name"],
                         "·",
@@ -648,7 +648,9 @@ class Folders:
                 print("Folder management:", exc, flush=True)
         self.status = status
         available = {
-            x.get("share") for x in self.profile["locations"] if x.get("available")
+            x.get("share")
+            for x in self.profile["locations"]
+            if x.get("available") and not client.own_share(x, self.machine)
         }
         locations = {k: v for k, v in prefs["mounts"].items() if k in available}
         publishing = (

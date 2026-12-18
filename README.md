@@ -23,7 +23,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 
 ## Managed desktops
 
-Choose **Settings → Desktops → New desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
+Choose **Home → Desktops → New desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
 
 Use **Choose apps** when creating a desktop. **App catalog → Add application** adds a named Ubuntu package to the choices for this installation. To change applications later, choose **Recreate** on that desktop. Recreating closes its windows and rebuilds the system layer while preserving the home volume and shared folders.
 
@@ -35,7 +35,7 @@ Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allm
 
 Open **Settings → Graphics** to select a mapped GPU and control desktop rendering and video encoding independently. New installations can run on the CPU. [Attach a GPU](deploy/README.md#gpu-acceleration) to enable acceleration for the shared server desktop.
 
-To refresh the applications selected for a desktop, open **Settings → Desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
+To refresh the applications selected for a desktop, open **Home → Desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
 
 ## Linux desktop client
 
@@ -47,7 +47,8 @@ To refresh the applications selected for a desktop, open **Settings → Desktops
 | Remote terminal | Enable or disable an interactive browser shell. Access defaults to dashboard admins. |
 | Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
 | Worker | Report machine status and optionally allow agents to run commands. |
-| Preferences | Set the server address, route, usage mode, appearance, editor, tray behavior and updates. |
+| Preferences | Set the server address, route, usage mode, appearance, editor and tray behavior. |
+| Updates | Read the change log, check for a newer launcher and install it. |
 
 Choose **System**, **Light** or **Dark** in the dashboard header or **Preferences → Launcher → Appearance** on Linux. Each browser site and Linux installation remembers its own choice. System follows the device theme.
 
@@ -59,7 +60,7 @@ Allmachine serves NAS, server-local and opted-in Linux machine folders through a
 
 Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. Use `allmachine start`, `allmachine restart` or `allmachine quit` to control the launcher. On a graphical installation these also work over SSH while the account is logged in on the PC’s screen. Add `--force` to end a launcher that is busy or waiting for an answer on its screen, and `--yes` to skip the confirmation. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
 
-In **Settings → Machines**, requesting an update checks for a newer launcher. Save files first. The launcher waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
+In **Home → Machines**, requesting an update checks for a newer launcher. Save files first. The launcher waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
 
 ### Headless servers
 
@@ -67,13 +68,13 @@ Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. 
 
 Headless terminals block privilege elevation by default. To use the Linux account's existing sudo rules, enable **Allow sudo in terminal** locally with `allmachine config-menu`. This is a separate choice from enabling the terminal. [Terminal permissions](deploy/README.md#open-a-browser-terminal) covers its effects.
 
-**Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Settings → Machines**.
+**Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Home → Machines**.
 
 ### Stay signed in and manage folders
 
 On the graphical launcher leave **Keep me signed in after updates and restarts** selected. On a headless client run `allmachine login` once. The launcher can then reconnect after a restart. Revoke a saved sign-in from **Settings → My account**. The default offline limit is 30 days.
 
-With **Remote configuration** enabled on the machine, use **Settings → Machines → Folders** to connect it to shared storage. To share in the other direction, approve a dedicated parent on the source machine under **Folders → Approved parents** or run `allmachine approve-root ~/Projects`. Admins can then request an existing subfolder such as `Games/Prototype`. Enabling edits for everyone on the shared desktop requires separate approval. See [managed folders](deploy/README.md#manage-folders-from-the-dashboard).
+With **Remote configuration** enabled on the machine, use **Home → Machines → Folders** to connect it to shared storage. To share in the other direction, approve a dedicated parent on the source machine under **Folders → Approved parents** or run `allmachine approve-root ~/Projects`. Admins can then request an existing subfolder such as `Games/Prototype`. Enabling edits for everyone on the shared desktop requires separate approval. See [managed folders](deploy/README.md#manage-folders-from-the-dashboard).
 
 ### Share a folder from this PC
 
@@ -112,7 +113,7 @@ An admin can create users, change roles, reset passwords and remove accounts in 
 
 Closing a browser tab keeps the desktop running. Replacing the dashboard disconnects viewers and PC mounts briefly. Running desktops stay up. Restarting a desktop closes its programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 
-See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. Register other computers in **Machines** on the client or **Settings → Machines** on the dashboard.
+See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. Register other computers from **Integrations** or in **Machines** on the client, then manage them from their cards under **Home → Machines**.
 
 ## Development
 

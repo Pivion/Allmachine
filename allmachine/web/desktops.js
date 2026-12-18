@@ -7,7 +7,6 @@ const desktopForm=$("#desktopForm"), desktopDialog=$("#desktopDialog");
 let editingDesktop=null;
 function desktopField(name){return desktopForm.elements.namedItem(name);}
 function renderDesktops(model){
-  const list=$("#desktopList");
   const unavailable=!!model.progress || !model.online || (location.protocol!=="https:" && !["127.0.0.1","localhost"].includes(location.hostname));
   const warning=$("#desktopWarning");
   warning.textContent=model.error || (!model.online?"Desktop manager unavailable.":unavailable&&!model.progress?"Use HTTPS to manage desktops.":"");
@@ -26,58 +25,46 @@ function renderDesktops(model){
     return row;
   }));
   $("#newDesktop").disabled=unavailable||model.items.length>=model.limit;
-  list.replaceChildren(...model.items.map(item=>{
-    const row=el("article",undefined,"desk-card");
-    const header=el("div",undefined,"settingHead");
-    const title=el("strong",item.name);
-    const state=el("span",desktopStatus(item.status),"status "+(item.status==="healthy"?"success":item.status==="unhealthy"?"failed":""));
-    header.append(title,state);
-    const info=el("small",[
-      item.id==="main"?"Default":item.access==="admin"?"Admins only":"Shared",
-      item.workspace?"Workspace connected":"Separate home",
-      item.options.cores?item.options.cores+" CPU cores":"Automatic CPU",
-      item.options.memory?item.options.memory+" GiB RAM":"Automatic RAM",
-      item.options.node?item.options.node.split("/").pop():"Software graphics"
-    ].join(" · "));
-    const actions=el("div",undefined,"controls");
-    const stopped=["missing","exited","dead","created"].includes(item.status);
-    if(!stopped && current.desktop){
-      const open=el("a","Open ↗","primary");
-      open.href=current.lan_desktop && localStorage.preferLAN==="true"?new URL(item.url,current.lan_desktop).href:item.url;
-      open.target="_blank";
-      open.rel="noopener noreferrer";
-      actions.append(open);
-    }
-    function command(label,op){
-      const btn=actionButton(label,async()=>{
-        if(op!=="start" && !await ask((op==="apply"?"Recreate "+item.name+" with the installed image":label+" "+item.name)+"? This closes its windows. Save your work first. Its home folder is kept."))return;
-        await desktopOperation({op,id:item.id});
-      });
-      btn.disabled=unavailable||item.status==="updating";
-      actions.append(btn);
-    }
-    if(stopped)command("Start","start");
-    else {command("Restart","restart");command("Stop","stop");}
-    const edit=actionButton("Edit",()=>desktopEditor(item));
-    edit.disabled=unavailable;
-    actions.append(edit);
-    if(item.outdated)command("Apply image update","apply");
-    if(item.apps_checked)info.textContent+=" · Apps checked "+new Date(item.apps_checked*1000).toLocaleString();
-    const updateApps=actionButton("Update apps",async()=>{
-      const hermes=item.options.apps.includes("hermes")?" Hermes will also update its installation in the home folder.":"";
-      if(!await ask("Check for and install updates to the selected apps on "+item.name+"? This recreates the desktop using the installed image and starts it. Save your work first. Windows close and changes outside the home and shared folders are discarded."+hermes))return;
-      await desktopOperation({op:"update-apps",id:item.id});
+}
+// Management for one desktop card on the home page. Admins only.
+function desktopAdminControls(d){
+  const model=adminData?.desktops;
+  const item=model?.items.find(entry=>entry.id===d.id);
+  if(!item)return null;
+  const unavailable=!!model.progress || !model.online || (location.protocol!=="https:" && !["127.0.0.1","localhost"].includes(location.hostname));
+  const info=[
+    item.id==="main"?"Default":item.access==="admin"?"Admins only":"Shared",
+    item.options.cores?item.options.cores+" CPU cores":"Automatic CPU",
+    item.options.memory?item.options.memory+" GiB RAM":"Automatic RAM",
+    item.options.node?item.options.node.split("/").pop():"Software graphics"
+  ].join(" · ")+(item.apps_checked?" · Apps checked "+new Date(item.apps_checked*1000).toLocaleString():"");
+  const buttons=[];
+  const stopped=["missing","exited","dead","created"].includes(item.status);
+  function command(label,op){
+    const btn=actionButton(label,async()=>{
+      if(op!=="start" && !await ask((op==="apply"?"Recreate "+item.name+" with the installed image":label+" "+item.name)+"? This closes its windows. Save your work first. Its home folder is kept."))return;
+      await desktopOperation({op,id:item.id});
     });
-    updateApps.disabled=unavailable||item.status==="updating"||!item.options.apps.length;
-    actions.append(updateApps);
-    const recreate=actionButton("Recreate",()=>chooseApps("recreate",item));
-    const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
-    recreate.disabled=remove.disabled=unavailable;
-    actions.append(recreate,remove);
-    const apps=el("small",appSummary(item.options.apps),"card-apps");
-    row.append(header,info,apps,actions);
-    return row;
-  }));
+    btn.disabled=unavailable||item.status==="updating";
+    buttons.push(btn);
+  }
+  if(stopped)command("Start","start");
+  else {command("Restart","restart");command("Stop","stop");}
+  const edit=actionButton("Edit",()=>desktopEditor(item));
+  edit.disabled=unavailable;
+  buttons.push(edit);
+  if(item.outdated)command("Apply image update","apply");
+  const updateApps=actionButton("Update apps",async()=>{
+    const hermes=item.options.apps.includes("hermes")?" Hermes will also update its installation in the home folder.":"";
+    if(!await ask("Check for and install updates to the selected apps on "+item.name+"? This recreates the desktop using the installed image and starts it. Save your work first. Windows close and changes outside the home and shared folders are discarded."+hermes))return;
+    await desktopOperation({op:"update-apps",id:item.id});
+  });
+  updateApps.disabled=unavailable||item.status==="updating"||!item.options.apps.length;
+  const recreate=actionButton("Recreate",()=>chooseApps("recreate",item));
+  const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
+  recreate.disabled=remove.disabled=unavailable;
+  buttons.push(updateApps,recreate,remove);
+  return {info,apps:appSummary(item.options.apps),buttons};
 }
 function desktopEditor(item){
   editingDesktop=item;
@@ -107,7 +94,7 @@ function desktopEditor(item){
 }
 async function desktopOperation(body){
   busy=true;
-  $("#desktopList").inert=true;
+  $("#desktops").inert=true;
   try{
     status("Updating desktops…");
     const result=await request("desktops",body);
@@ -117,7 +104,7 @@ async function desktopOperation(body){
     await settings(result.pending?"":body.op==="delete"?(body.permanent?"Desktop and home deleted.":"Desktop deleted. Its home was saved.") : body.op==="purge"?"Home permanently deleted.":"Desktop updated.");
   }finally{
     busy=false;
-    $("#desktopList").inert=false;
+    $("#desktops").inert=false;
   }
 }
 desktopForm.onsubmit=async e=>{
@@ -141,27 +128,26 @@ desktopForm.onsubmit=async e=>{
 };
 $("#newDesktop").onclick=()=>desktopEditor(null);
 $("#cancelDesktop").onclick=()=>desktopDialog.close();
-$("#manageDesktops").onclick=()=>{panel="desktopPane";settings();};
-$("#refreshDesktops").onclick=()=>settings();
 setInterval(async()=>{
-  if(busy||document.hidden||desktopDialog.open||$("#appDialog").open||$("#deleteDialog").open||$("#preferences").hidden||$("#desktopPane").hidden)return;
+  if(busy||document.hidden||desktopDialog.open||$("#appDialog").open||$("#deleteDialog").open||$(".shell").hidden||!adminData?.desktops)return;
   try{
     const next=await request("settings");
     if(next.desktops && !desktopDialog.open && !busy && JSON.stringify(next.desktops)!==JSON.stringify(adminData.desktops)){
       adminData.desktops=next.desktops;
       renderDesktops(next.desktops);
+      if(current)draw();
     }
   }catch{}
 },4500);
 
-$("#copyAgent").onclick=async()=>{
+async function copyAgentPrompt(button){
   const text="Run /usr/local/bin/allmachine brief to understand this desktop, available storage, projects and workers. If developing Allmachine itself, read the checkout’s AGENTS.md or /opt/allmachine/AGENTS.md. Summarize where you are and wait for my task.";
   try{
     await navigator.clipboard.writeText(text);
-    $("#copyAgent").textContent="Prompt copied";
-    setTimeout(()=>$("#copyAgent").textContent="Copy agent prompt",2200);
+    button.textContent="Prompt copied";
+    setTimeout(()=>{button.textContent="Copy agent prompt";},2200);
   }catch{ask("Copy this prompt into your agent","Done",null,text);}
-};
+}
 
 let selectedApps=[], draftApps, catalogMode, targetDesk, deleting, savedOnly;
 function appSummary(ids){

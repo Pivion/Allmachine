@@ -27,6 +27,7 @@
 </header>
 <div id="lanNotice" hidden>Unencrypted LAN connection. Use HTTPS for private sign-ins and agent sessions.</div>
 <div id="error" role="alert" hidden></div>
+<div id="notice" role="status" hidden></div>
 <form id="login" hidden method="post">
   <h1 id="welcome">Sign in</h1>
   <label id="initial" hidden>One-time setup token
@@ -46,16 +47,13 @@
   <nav id="sections" aria-label="Settings sections">
     <button data-panel="webPane">Web access</button>
     <button data-panel="generalPane">General</button>
-    <button data-panel="desktopPane">Desktops</button>
     <button data-panel="storagePane">Storage</button>
-    <button data-panel="machinePane">Machines</button>
     <button data-panel="users">Users</button>
     <button data-panel="devicePane">This browser</button>
     <button data-panel="graphicsPane">Graphics</button>
     <button data-panel="hostPane">Docker</button>
     <button data-panel="myAccount">My account</button>
   </nav>
-  <div id="notice" role="status" hidden></div>
   <section class="pane" id="webPane" hidden>
     <h2>Web access</h2>
     <p>Use a hostname you control. Point your HTTPS proxy to Allmachine on port 8790 and enable WebSockets.</p>
@@ -108,39 +106,9 @@
     </div>
     <p id="routeHint"></p>
   </section>
-  <section class="pane" id="machinePane" hidden>
-    <h2>Registered machines</h2>
-    <p>Register a Linux computer here or under Machines in the launcher. Each PC controls its worker and remote desktop independently. Agents can read the built-in guide with the allmachine guide command.</p>
-    <div id="workerList"></div>
-    <h3 id="workerTitle">Add machine</h3>
-    <form id="workerForm" class="fields">
-      <label>Machine ID<input name="id" required maxlength="48" placeholder="desktop"></label>
-      <label>Display name<input name="name" required maxlength="128" placeholder="Main desktop"></label>
-      <label class="wide">Remote screen URL (optional)<input name="screen" placeholder="https://desktop.example.com"></label>
-      <button class="primary" id="saveWorker">Add machine</button><button type="button" id="cancelWorker" hidden>Cancel</button>
-    </form>
-  </section>
-  <section class="pane" id="desktopPane" hidden>
-    <div class="settingHead">
-      <h2>Desktops</h2>
-      <div class="controls"><button id="showCatalog">App catalog</button><button id="refreshDesktops">Refresh</button><button id="newDesktop" class="primary">+ New desktop</button></div>
-    </div>
-    <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps checks and installs updates for selected apps when you choose. This recreates the desktop and closes its windows.</p>
-    <p id="desktopWarning" hidden></p>
-    <div id="desktopProgress" role="status" hidden></div>
-    <div id="desktopList"></div>
-    <section id="savedHomes" hidden>
-      <h3>Saved homes</h3>
-      <p>These desktops have been deleted. Their files and sign-ins still use disk space. Restore a desktop or permanently remove its home.</p>
-      <div id="savedHomeList"></div>
-    </section>
-    <details class="manager-note"><summary>What is Allmachine Manager?</summary>
-      <p>Docker Compose starts the dashboard and manager together. Only the manager has the Docker socket. It creates and maintains the desktops you configure here. Keep it running to create, change, restore or delete desktops.</p>
-    </details>
-  </section>
   <section class="pane" id="graphicsPane" hidden>
     <h2>Server graphics</h2>
-    <p>These settings apply to the default desktop. For other desktops, open Settings → Desktops → Edit.</p>
+    <p>These settings apply to the default desktop. For other desktops, use Edit on the desktop’s card on the home page.</p>
     <form id="graphicsForm" class="fields">
       <label class="wide">GPU device<select name="node" required></select></label>
       <label class="check wide"><input name="render" type="checkbox">Accelerate desktop rendering</label>
@@ -385,26 +353,11 @@
   </form>
 </dialog>
 <div class="shell" hidden>
-  <aside>
-    <h2>Projects</h2>
-    <nav id="list" aria-label="Projects"></nav>
-    <div class="desktop-links">
-      <strong><span class="monitor" aria-hidden="true"></span><span id="desktopHeading">Agent desktop</span></strong>
-      <select id="desktopChoice" aria-label="Select server desktop" hidden></select>
-      <small id="desktopState">Shared Ubuntu workspace</small>
-      <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open desktop</a>
-      <a id="directDesktop" target="_blank" rel="noopener noreferrer" hidden>Open over LAN</a>
-      <small id="nodesk">Desktop unavailable</small>
-      <button id="copyAgent" type="button" hidden>Copy agent prompt</button>
-      <button id="manageDesktops" type="button" hidden>Manage desktops</button>
-    </div>
-  </aside>
   <main>
     <div class="hero">
       <div>
-        <span id="kicker"></span>
+        <span id="kicker">Overview</span>
         <h1 id="project">Workspace</h1>
-        <span id="sourceDetail" hidden></span>
         <span id="count"></span>
       </div>
       <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">
@@ -422,16 +375,47 @@
       </svg>
     </div>
     <section>
+      <div class="sectionHead"><h2>Desktops</h2>
+        <div class="controls" id="desktopAdmin" hidden><button type="button" id="showCatalog">App catalog</button><button type="button" id="newDesktop" class="primary">+ New desktop</button></div>
+      </div>
+      <p id="desktopWarning" hidden></p>
+      <div id="desktopProgress" role="status" hidden></div>
+      <div id="desktops" class="cards"></div>
+      <div id="nodesk" class="empty" hidden></div>
+      <div id="savedHomes" hidden>
+        <h3>Saved homes</h3>
+        <p>These desktops have been deleted. Their files and sign-ins still use disk space. Restore a desktop or permanently remove its home.</p>
+        <div id="savedHomeList"></div>
+      </div>
+      <details class="manager-note" id="desktopHelp" hidden><summary>About managing desktops</summary>
+        <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows.</p>
+        <p>Docker Compose starts the dashboard and the Allmachine Manager together. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
+      </details>
+    </section>
+    <section>
       <h2>Machines</h2>
-      <div id="machines" role="group" aria-label="Execution machine"></div>
-      <div id="actions"></div>
+      <div id="machines" class="cards"></div>
+      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Machines in its launcher.</p>
+      <div id="machineEditor" hidden>
+        <h3 id="workerTitle">Edit machine</h3>
+      <form id="workerForm" class="fields">
+        <label>Machine ID<input name="id" required maxlength="48" placeholder="desktop" readonly></label>
+        <label>Display name<input name="name" required maxlength="128" placeholder="Main desktop"></label>
+        <label class="wide">Remote screen URL (optional)<input name="screen" placeholder="https://desktop.example.com"></label>
+        <button class="primary" id="saveWorker">Save machine</button><button type="button" id="cancelWorker">Cancel</button>
+      </form>
+      </div>
+    </section>
+    <section>
+      <h2>Projects</h2>
+      <div id="list" class="cards"></div>
     </section>
     <section id="activeSection" hidden>
       <h2>Active jobs</h2>
       <div id="activeJobs" aria-live="polite"></div>
     </section>
     <section>
-      <h2>Recent jobs</h2>
+      <div class="sectionHead"><h2>Jobs</h2><small id="jobNote"></small></div>
       <div id="history" aria-live="polite"></div>
     </section>
   </main>

@@ -55,7 +55,7 @@ function integrationEditor(machine,device){
 $("#integrations").onclick=()=>integrationEditor();
 $("#closeIntegration").onclick=()=>integrationDialog.close();
 integrationDialog.onclose=clearInstaller;
-$("#machineSettings").onclick=()=>{integrationDialog.close();panel="machinePane";settings();};
+$("#machineSettings").onclick=()=>{integrationDialog.close();if($(".shell").hidden)$("#back").click();$("#machines").scrollIntoView({block:"start"});};
 for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
   tab.onclick=()=>{installKind=tab.dataset.kind;integrationControls();};
 }

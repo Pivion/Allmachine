@@ -207,7 +207,7 @@ delete these files. Only check the desktop option if everyone on the server
 desktop should have that access. Stay signed in while sharing. Choose Stop
 sharing to disconnect others and keep the folder private.
 With Remote configuration on, admins can connect shared folders in
-Settings → Machines → Folders. To let them share existing subfolders
+Home → Machines → Folders. To let them share existing subfolders
 from this machine, use Folders → Approved parents locally.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
@@ -244,8 +244,9 @@ The launcher renews its session while connected if the server allows it.
 If your session expires, open Login and sign in again. The worker can keep
 running while you reconnect. Renewal does not require saving a password.
 
-The launcher checks the original HTTPS server for newer versions. Use
-Preferences to update or disable checks. Your settings are preserved.
+The launcher checks the original HTTPS server for newer versions. Open
+Updates to see the change log, check and install. Turn startup checks
+off in Preferences. Your settings are preserved.
 Set System, Light or Dark under Preferences → Launcher → Appearance.
 The standalone run-worker.py still accepts a reviewed local worker.toml.
 This archive contains no user passwords, enrollment tokens or worker keys.

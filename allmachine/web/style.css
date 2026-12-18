@@ -304,3 +304,37 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #folderMachine{min-width:0;flex:1;margin:0}
 #machineFolders>.controls{margin-top:15px;justify-content:space-between}
 #machineFolders .member small{display:block}
+
+/* Home overview: one column of sections, each a grid of cards. */
+.shell{display:block;max-width:1180px}
+.sectionHead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.sectionHead h2{margin:0}
+.sectionHead button{font-size:13px;padding:7px 12px}
+.cards,#machines{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:12px}
+.card{display:flex;flex-direction:column;gap:6px;padding:17px;background:white;border:1px solid var(--line);border-radius:13px;min-width:0;overflow-wrap:anywhere}
+.card-head{display:flex;align-items:center;gap:10px;min-width:0;margin-bottom:2px}
+.card-head strong{flex:1;min-width:0;font-size:15px}
+.card-head .monitor,.card-head .server{margin:0 2px 0 0}
+.card-head .monitor{margin-bottom:5px}
+.card .controls{margin-top:auto;padding-top:10px}
+.card .controls a,.card .controls button{font-size:13px;padding:8px 12px}
+.card label{margin-top:6px;font-size:13px}
+.card select{padding:8px 10px;font-size:14px}
+.card.machine{cursor:default;font-size:inherit;align-items:stretch;text-align:left;gap:6px}
+.card.machine small{margin-top:0}
+.card.machine:after{content:none}
+.card.offline{opacity:.72}
+.folder{flex:none;width:17px;height:13px;border-radius:3px;clip-path:polygon(0 0,40% 0,55% 22%,100% 22%,100% 100%,0 100%);background:var(--accent);opacity:.75}
+.job .job-place{display:block;margin-top:3px}
+[data-theme=dark] .card{background:var(--panel);border-color:#3c5851}
+.card .controls.manage{margin-top:6px;padding-top:10px;border-top:1px solid var(--line)}
+.card .card-apps{padding:0;border:0}
+#notice{width:min(94%,1180px);margin:14px auto 0}
+#machineEditor form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end;background:none;border:0;max-width:none;padding:0;margin:12px 0 0}
+#machineEditor form button{justify-self:start}
+#savedHomes{margin-top:18px}
+#savedHomes h3{font-size:15px;margin:0 0 4px}
+#desktopWarning,#desktopProgress{margin:0 0 12px}
+.section-note{margin:12px 0 0;font-size:13px;color:var(--quiet)}
+#machineEditor{margin-top:16px;padding:16px;border:1px solid var(--line);border-radius:12px}
+#machineEditor h3{margin:0;font-size:15px}

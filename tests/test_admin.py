@@ -283,6 +283,9 @@ class AdminTest(unittest.TestCase):
                 "wayland_helper", other.get("/api/launcher-version").json()
             )
             self.assertEqual(other.get("/api/wayland-helper").status_code, 404)
+            changes = other.get("/api/launcher-changes").json()
+            self.assertEqual(changes[0]["version"], updates.VERSION)
+            self.assertTrue(all(item["notes"] for item in changes))
         with patch(
             "allmachine.server.wayland_helper", return_value=(meta, b"helper archive")
         ):
@@ -412,3 +415,19 @@ class LauncherTest(unittest.TestCase):
                 updates.install(URL, info, base)
             with self.assertRaises(ValueError):
                 updates.check("http://192.168.10.5:8790")
+
+    def test_change_log_marks_newer_and_installed_versions(self):
+        listed = [
+            dict(version="9.0.0", notes=["Future feature."]),
+            dict(version=updates.VERSION, notes=["Current feature."]),
+        ]
+        with patch.object(updates, "read", return_value=json.dumps(listed).encode()):
+            entries = updates.news(URL)
+        text = updates.describe(entries)
+        self.assertIn("Version 9.0.0 · available\n  • Future feature.", text)
+        self.assertIn(f"Version {updates.VERSION} · installed", text)
+        # A server without a change log falls back to the bundled one.
+        with patch.object(updates, "read", side_effect=OSError("HTTP 404")):
+            self.assertEqual(updates.news(URL), updates.CHANGES)
+        self.assertEqual(updates.CHANGES[0][0], updates.VERSION)
+        self.assertEqual(updates.news(), updates.CHANGES)

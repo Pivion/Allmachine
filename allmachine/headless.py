@@ -227,6 +227,17 @@ def install(profile):
         return subprocess.call([str(BIN), "run"], cwd=HOME)
 
 
+def print_news(origin):
+    """What an available update changes, for versions newer than this copy."""
+    newer = [
+        entry
+        for entry in updates.news(origin)
+        if updates.version(entry[0]) > updates.version(updates.VERSION)
+    ]
+    if newer:
+        print(updates.describe(newer))
+
+
 def upgrade(machine, check=False):
     from .common import web_url
 
@@ -236,6 +247,7 @@ def upgrade(machine, check=False):
         print("Up to date", updates.VERSION)
         return False
     print("Available", manifest["version"])
+    print_news(url)
     if check:
         return False
     payload = updates.read(url, "cli-update", updates.MAX_SIZE)
@@ -1161,7 +1173,7 @@ def dispatch(args):
             signout(machine)
             KEY.unlink()
             print(
-                "Local registration forgotten. Revoke the machine in Settings → Machines."
+                "Local registration forgotten. Revoke the machine in Home → Machines."
             )
         return
     if action == "terminal-sudo":

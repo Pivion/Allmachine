@@ -122,8 +122,6 @@ $("#login").onsubmit=async e=>{
 async function settings(message=""){
   try{
     const data=await request("settings");
-    $("#preferences").hidden=false;
-    $(".shell").hidden=true;
     $("#account").textContent=current.me.name+" · "+current.me.role;
     renderAdmin(data);
     const sessions=data.saved_logins||[];
@@ -180,9 +178,19 @@ async function settings(message=""){
       return row;
     }));
     status(message);
+    // Management controls also live on the home page cards.
+    if(!$(".shell").hidden&&current){previous=null;draw();}
   }catch(e){failure(e);}
 }
-$("#settings").onclick=()=>{panel="";settings();};
+// Open the Settings view. settings() alone only reloads its data, so the
+// management controls on the home page can refresh without leaving it.
+function openSettings(id=""){
+  panel=id;
+  $("#preferences").hidden=false;
+  $(".shell").hidden=true;
+  return settings();
+}
+$("#settings").onclick=()=>openSettings();
 $("#back").onclick=()=>{status("");$("#preferences").hidden=true;$(".shell").hidden=false;refresh();};
 $("#cancelReset").onclick=()=>$("#resetDialog").close();
 function submit(selector,action,payload,success){

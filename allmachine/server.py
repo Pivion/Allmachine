@@ -310,7 +310,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     queue.screens = desktops.online
     queue.terminals = terminals.online
     queue.share_id = shares.identity
-    from .updates import VERSION
+    from .updates import CHANGES, VERSION
 
     queue.details = dict(
         version=VERSION,
@@ -398,6 +398,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             in (
                 "launcher-version",
                 "launcher-update",
+                "launcher-changes",
                 "wayland-helper",
                 "cli-update",
                 "cli-version",
@@ -407,6 +408,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             and sites.general["updates"]
             and site.secure
         ):
+            if action == "launcher-changes":
+                return JSONResponse(
+                    [dict(version=number, notes=list(notes)) for number, notes in CHANGES]
+                )
             if action in ("cli-update", "cli-version"):
                 payload = cli_package(site.origin)
                 if action == "cli-version":

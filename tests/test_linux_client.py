@@ -1652,12 +1652,8 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertEqual(win.stack.currentIndex(), win.pages["Login"])
                     for name, widgets in {
                         "Login": [win.password, win.login],
-                        "Preferences": [
-                            win.server,
-                            win.mode,
-                            win.cert_button,
-                            win.update_btn,
-                        ],
+                        "Preferences": [win.server, win.mode, win.cert_button],
+                        "Updates": [win.update_btn, win.install_btn, win.change_log],
                         "Machines": [win.register_btn, win.import_btn, win.clear_key],
                         "Remote desktop": [win.screen_btn, win.vnc_btn, win.screen_log],
                         "Worker": [win.worker_btn, win.agent_work],
@@ -1837,6 +1833,18 @@ class NativeWorkflowTest(unittest.TestCase):
                         wait(lambda: not win.checking)
                         self.assertTrue(win.update_btn.isEnabled())
                         self.assertTrue(win.install_btn.isEnabled())
+                        self.assertEqual(
+                            win.links[list(win.pages).index("Updates")].text(),
+                            "Updates  ●",
+                        )
+                        win.go("Updates")
+                        self.assertTrue(
+                            win.links[list(win.pages).index("Updates")].isChecked()
+                        )
+                        self.assertIn(
+                            "Version " + linux.updates.VERSION + " · installed",
+                            win.change_log.toPlainText(),
+                        )
                     self.assertIn("memory", live()["metrics"])
                     self.assertEqual(live()["projects"], {})
                     self.assertEqual(owner.call("state")["jobs"], [])

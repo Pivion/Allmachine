@@ -345,6 +345,7 @@ class Window(W.QWidget if W else object):
             ("Remote terminal", self.terminal_page),
             ("Worker", self.worker_page),
             ("Preferences", self.preferences_page),
+            ("Updates", self.updates_page),
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
@@ -415,8 +416,10 @@ class Window(W.QWidget if W else object):
 
     def go(self, name):
         self.stack.setCurrentIndex(self.pages[name])
-        for item in self.links:
-            item.setChecked(item.text() == name)
+        # Match by position: a link's text can carry a marker such as "Updates  ●".
+        chosen = list(self.pages).index(name)
+        for index, item in enumerate(self.links):
+            item.setChecked(index == chosen)
 
         if name == "Remote desktop":
             self.check_desktop(log=False)
@@ -2180,7 +2183,7 @@ class Window(W.QWidget if W else object):
                 if self.worker_state.text().startswith("Running"):
                     raise ValueError("Wait for active work before disconnecting.")
                 if location["name"] in self.managed_shares.values():
-                    raise ValueError("Disconnect this folder in Settings → Machines.")
+                    raise ValueError("Disconnect this folder in Home → Machines.")
                 self.forget_location(dict(location, remote=True))
             else:
                 if client.requirements():
@@ -3305,7 +3308,7 @@ class Window(W.QWidget if W else object):
                 else "This machine is registered with a different server."
             )
             if registered
-            else "Sign in as an admin or import a private worker file from Settings → Machines."
+            else "Sign in as an admin or import a private worker file from Home → Machines."
         )
         saved = self.service_enabled("worker")
         stopping = active and self.stop_event.is_set()
@@ -3429,7 +3432,7 @@ class Window(W.QWidget if W else object):
             terminal=True,
             prompt=(
                 "Forget registration",
-                "Remove this PC’s local key, saved display and sharing permissions? To revoke it on the server use Settings → Machines.",
+                "Remove this PC’s local key, saved display and sharing permissions? To revoke it on the server use Home → Machines.",
             ),
         )
 
@@ -3649,19 +3652,36 @@ class Window(W.QWidget if W else object):
             layout.setSpacing(9)
             setup(layout)
             tabs.addTab(panel, title)
+        p.addLayout(row(button("Save preferences", self.save_prefs, True), None))
+        p.addStretch()
+
+    def updates_page(self, p):
         self.checking = False
+        p.addWidget(text("Installed version " + updates.VERSION, "section"))
+        self.update_text = text("Not checked yet.", "subtle")
+        p.addWidget(self.update_text)
         self.update_btn = button("Check for updates", self.check_update)
         self.install_btn = button("Install update", self.do_update, True)
         self.install_btn.hide()
-        self.update_text = text("Installed version " + updates.VERSION, "subtle")
-        p.addLayout(
-            row(
-                button("Save preferences", self.save_prefs, True), None, self.update_btn
+        p.addLayout(row(self.update_btn, self.install_btn, None))
+        p.addWidget(
+            text(
+                "Updates come from the server this launcher was installed from. Installing restarts the launcher and briefly disconnects shared folders, the worker and remote access.",
+                "subtle",
             )
         )
-        p.addWidget(self.update_text)
-        p.addLayout(row(None, self.install_btn))
-        p.addStretch()
+        p.addWidget(text("What’s new", "section"))
+        self.change_log = W.QPlainTextEdit()
+        self.change_log.setReadOnly(True)
+        self.change_log.setAccessibleName("Change log")
+        self.change_log.setPlainText(updates.describe(updates.CHANGES))
+        p.addWidget(self.change_log, 1)
+
+    def show_update(self, info):
+        """Mark the Updates entry in the sidebar when a newer version waits."""
+        tab = self.links[list(self.pages).index("Updates")]
+        tab.setText("Updates  ●" if info else "Updates")
+        tab.setAccessibleName("Updates · new version available" if info else "Updates")
 
     def apply_theme(self):
         value = self.cfg.get("theme", "system")
@@ -3838,19 +3858,20 @@ class Window(W.QWidget if W else object):
         self.update_text.setText("Looking for updates…")
         self.install_btn.setEnabled(False)
 
-        def done(info):
+        def done(result):
+            info, entries = result
             self.checking = False
             self.info = info
             self.install_btn.setVisible(bool(info))
+            self.show_update(info)
+            self.change_log.setPlainText(updates.describe(entries))
             self.refresh_controls()
             if info:
                 self.install_btn.setText("Install " + info["version"])
                 self.update_text.setText(
                     "Version " + info["version"] + " available. " + self.update_origin()
                 )
-                self.report(
-                    "Launcher " + info["version"] + " available in Preferences."
-                )
+                self.report("Launcher " + info["version"] + " available in Updates.")
             else:
                 self.update_text.setText("Up to date · " + updates.VERSION)
 
@@ -3858,13 +3879,16 @@ class Window(W.QWidget if W else object):
             self.checking = False
             self.info = None
             self.install_btn.hide()
-            self.update_text.setText(
-                "Update check requires a trusted HTTPS server. " + str(exc)
-            )
+            self.show_update(None)
+            self.update_text.setText("Could not check for updates. " + str(exc))
             if not automatic:
                 self.failed(exc)
 
-        self.background(lambda: updates.check(self.update_origin()), done, failed)
+        def look():
+            origin = self.update_origin()
+            return updates.check(origin), updates.news(origin)
+
+        self.background(look, done, failed)
 
     def do_update(self):
         if not self.info:

@@ -34,7 +34,6 @@ function ask(message,confirmLabel,cancelLabel,copyText){
   });
 }
 let current, previous, busy=false;
-let project=sessionStorage.project, target=sessionStorage.machine;
 const showError = message => {
   $("#error").hidden=!message;
   $("#error").textContent=message;
@@ -50,11 +49,12 @@ function authView(locked) {
   if (locked) {
     previous=null;
     current=null;
+    if(typeof adminData!=="undefined")adminData=undefined;
     for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
     $("#history").replaceChildren();
     $("#activeJobs").replaceChildren();
     $("#activeSection").hidden=true;
-    $("#list").replaceChildren();
+    for(const id of ["#list","#machines","#desktops"])$(id).replaceChildren();
   }
 }
 async function request(action,body) {
@@ -67,12 +67,6 @@ async function request(action,body) {
   }
   if (!response.ok) throw new Error((await response.text()).slice(0,200));
   return response.json();
-}
-function choose(next,host) {
-  project=next;
-  target=host;
-  showError("");
-  draw();
 }
 function resourceSummary(machine){
   if(!machine.online||!machine.metrics)return "";
@@ -109,147 +103,154 @@ function restoreFocus(key){
     :[...document.querySelectorAll(".shell [data-key]")].find(item=>item.dataset.key===key);
   node?.focus({preventScroll:true});
 }
+function link(text,href,cls){
+  const node=el("a",text,cls);
+  node.target="_blank";
+  node.rel="noopener noreferrer";
+  node.href=href;
+  return node;
+}
 function draw() {
   const focused=focusKey(document.activeElement);
   const {machines,jobs,demo}=current;
-  const desktops=current.desktops||[];
-  const active=desktops.find(item=>item.id===sessionStorage.desktopId)||desktops[0];
-  const desktop=active?.url||current.desktop;
-  const picker=$("#desktopChoice");
-  if(JSON.stringify(desktops)!==picker.dataset.signature){
-    picker.dataset.signature=JSON.stringify(desktops);
-    picker.replaceChildren(...desktops.map(d=>new Option(d.name,d.id)));
-  }
-  picker.hidden=desktops.length<2;
-  if(active)picker.value=active.id;
-  picker.onchange=()=>{sessionStorage.desktopId=picker.value;draw();};
-  $("#copyAgent").hidden=!desktop || (active && !active.workspace);
-  $("#manageDesktops").hidden=!(current.has_manager || (current.me?.role==="admin" && desktops.length));
-  $("#desktopHeading").textContent=desktops.length>1?"Desktops":active?.name||"Agent desktop";
-  $("#desktopState").textContent=active?desktopStatus(active.status)+" · "+(active.workspace?"Shared workspace":"Separate home"):"Shared Ubuntu workspace";
-  const stopped=active && ["missing","exited","dead","created"].includes(active.status);
+  const admin=current.me.role==="admin";
   const sources=current.project_sources||{};
-  const sourceFor=name=>Object.hasOwn(sources,name)?sources[name]:null;
-  const sourceLabel=name=>{
-    const location=sourceFor(name);
-    if(location){
-      const on=location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server";
-      return on+" · "+location.folder;
-    }
-    const hosts=machines.filter(m=>Object.hasOwn(m.projects,name)).map(m=>m.name);
-    return hosts.length?hosts.join(", "):"Storage offline";
-  };
-  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources),jobs.filter(j=>j.project && activeJob(j)).map(j=>j.project)))].sort();
-  if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
-  const storage=sourceFor(project);
-  const ready=m=>m.online && ((m.id==="vm" && storage?.kind==="machine" && storage.mounted) || (m.mounted && Object.hasOwn(m.projects,project)));
-  const usable=m=>ready(m)||!!(m.online&&m.work&&m.on_demand?.includes(project));
-  function machineStatus(m){
-    const sharing=current.machine_folders?.some(f=>f.machine===m.id);
-    if(m.terminal && !m.online && !sharing && !m.remote)return m.terminal==="busy"?"Terminal in use · Worker off":"Terminal ready · Worker off";
-    if(sharing && !m.online) return m.remote?"Files and desktop online · Worker off":"Sharing folders · Worker off";
-    if(!m.online) return m.remote?"Desktop online · Worker stopped":"Offline";
-    if(m.id==="vm" && storage?.kind==="machine")return storage.mounted?"Mounted on agent desktop":storage.desktop?"Connecting to source PC":"Linux clients only";
-    if(!ready(m)&&usable(m)) return "Work enabled · Mounts on demand";
-    if(m.monitoring) return m.work?"Work enabled · Home directory":"Online · Monitoring only";
-    if(!m.mounted) return m.id==="vm"&&!current.storage?"Choose project storage":"Storage unavailable";
-    if(!project) return "Storage connected · No projects";
-    if(!ready(m)) return "Project not in this folder";
-    if(demo)return "Ready · Local process";
-    if(m.id==="vm")return "Ready · Storage connected";
-    if(m.work)return "Work enabled · Project connected";
-    return "Project connected";
-  }
-  const selected=machines.find(m=>m.id===target) || machines.find(ready) || machines[0];
-  target=selected.id;
-  if (project) sessionStorage.project=project;
-  sessionStorage.machine=target;
+  const sharing=m=>(current.machine_folders||[]).filter(f=>f.machine===m.id);
+  const stoppedDesktop=d=>["missing","exited","dead","created"].includes(d.status);
+  // A server without the manager still has its single linked desktop.
+  const desktops=current.desktops?.length?current.desktops:current.desktop?[{id:"main",name:"Agent desktop",url:current.desktop,status:"",workspace:true,single:true}]:[];
+  const workers=machines.filter(m=>m.online&&m.work);
+
   $("#mode").textContent=demo?"Local demo":"";
-  $("#selkies").hidden=!desktop||!!stopped;
-  $("#nodesk").hidden=!!desktop;
-  $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":current.has_manager?"Create or restore a desktop":"No desktop linked";
-  const local=current.lan_desktop && active?new URL(active.url,current.lan_desktop).href:current.lan_desktop;
-  const direct=local && (localStorage.preferLAN==="true" || location.hostname===new URL(local).hostname);
-  $("#selkies").textContent=direct?"Open over LAN":"Open desktop";
-  $("#directDesktop").hidden=!!stopped || !local || location.hostname===new URL(local).hostname;
-  if(desktop){
-    $("#selkies").href=direct?local:desktop;
-    $("#directDesktop").textContent=direct?"Use current site":"Open over LAN";
-    $("#directDesktop").href=direct?desktop:local||desktop;
-  }
-  $("#list").replaceChildren(...names.map(name=>{
-    const button=el("button");
-    const content=el("span",sourceFor(name)?.project||name);
-    content.append(el("small",sourceLabel(name)));
-    button.append(content);
-    button.title=name+" · "+sourceLabel(name);
-    button.dataset.key="project:"+name;
-    button.setAttribute("aria-pressed",name===project);
-    button.onclick=()=>choose(name,target);
-    return button;
-  }));
-  $("#kicker").textContent=demo?"Sample project":project?sourceLabel(project):"Projects";
-  $("#project").textContent=storage?.project||project||"Waiting for projects";
-  const detail=$("#sourceDetail");
-  detail.hidden=storage?.kind!=="machine";
-  detail.textContent=detail.hidden?"":storage.mounted?"Agent desktop · ~/Machine folders/"+storage.folder+" · "+storage.machine:storage.desktop?"Waiting for desktop mount":"Shared with Linux clients only";
-  $("#count").textContent=project?machines.filter(usable).length+" of "+machines.length+" machines ready":demo?"Waiting for a worker":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.";
-  $("#machines").replaceChildren(...machines.map(m=>{
-    const button=el("button",undefined,"machine");
-    const text=el("span",m.name);
-    text.append(el("small",machineStatus(m)));
-    for(const folder of current.machine_folders||[]){
-      if(folder.machine===m.id)text.append(el("small","Sharing · "+folder.name));
+  const online=machines.filter(m=>m.online||m.remote||m.terminal).length;
+  const running=desktops.filter(d=>!stoppedDesktop(d)).length;
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources)))].sort();
+  $("#count").textContent=[
+    online+" of "+machines.length+(machines.length===1?" machine":" machines")+" online",
+    desktops.length?running+" of "+desktops.length+(desktops.length===1?" desktop":" desktops")+" running":"",
+    names.length+(names.length===1?" project":" projects"),
+  ].filter(Boolean).join(" · ");
+
+  // Desktops
+  const managing=typeof adminData!=="undefined"&&adminData?.configuration?adminData:null;
+  $("#desktopAdmin").hidden=$("#desktopHelp").hidden=!managing?.desktops;
+  $("#machineHint").hidden=!managing;
+  if(!managing)$("#machineEditor").hidden=true;
+  $("#nodesk").hidden=!!desktops.length;
+  $("#nodesk").textContent=current.me.role==="viewer"?"Opening a desktop needs operator access.":current.has_manager?"No desktop yet. Create one with New desktop or restore a saved home.":demo?"The demo has no desktop. A full installation opens one here.":"No desktop is linked to this server.";
+  $("#desktops").replaceChildren(...desktops.map(d=>{
+    const card=el("div",undefined,"card");
+    const head=el("div",undefined,"card-head");
+    head.append(el("span",undefined,"monitor"),el("strong",d.name));
+    if(d.status)head.append(el("span",desktopStatus(d.status),"status "+(d.status==="healthy"||d.status==="running"?"success":d.status==="unhealthy"?"failed":"")));
+    card.append(head,el("small",d.workspace?"Shared workspace · projects, storage and work machines":"Separate home · no project folders"));
+    const stopped=stoppedDesktop(d);
+    if(d.workspace&&!stopped&&current.can_choose_worker&&location.protocol==="https:"){
+      const chosen=d.single?current.preferred_machine:current.desktop_targets?.[d.id];
+      const label=el("label","Test machine for agents");
+      const pick=el("select");
+      pick.dataset.key="target:"+d.id;
+      if(!workers.some(m=>m.id===chosen))pick.append(new Option(workers.length?"Choose a machine":"No work-enabled machine online",""));
+      for(const m of workers)pick.append(new Option(m.name,m.id));
+      pick.value=workers.some(m=>m.id===chosen)?chosen:"";
+      pick.disabled=!workers.length;
+      pick.onchange=async()=>{
+        if(!pick.value)return;
+        try{await request("work-target",{machine:pick.value,desktop_id:d.id});previous=null;await refresh();}
+        catch(error){showError(error.message);}
+      };
+      label.append(pick);
+      card.append(label);
     }
-    const usage=resourceSummary(m);
-    if(usage)text.append(el("small",usage,"usage"));
-    button.append(el("span",undefined,m.id==="vm"?"server":"monitor"),text);
-    button.setAttribute("aria-pressed",m.id===target);
-    button.dataset.key="machine:"+m.id;
-    button.onclick=()=>choose(project,m.id);
-    return button;
+    const actions=el("div",undefined,"controls");
+    if(stopped)actions.append(el("small",admin?"Stopped. Use Start below.":"Stopped. Ask an administrator to start it."));
+    else{
+      const local=current.lan_desktop?new URL(d.url,current.lan_desktop).href:null;
+      const here=local&&location.hostname===new URL(local).hostname;
+      const direct=local&&(localStorage.preferLAN==="true"||here);
+      actions.append(link(direct?"Open over LAN ↗":"Open desktop ↗",direct?local:d.url,"primary"));
+      if(local&&!here)actions.append(link(direct?"Use current site ↗":"Open over LAN ↗",direct?d.url:local));
+      if(d.workspace){
+        const copy=el("button","Copy agent prompt");
+        copy.type="button";
+        copy.onclick=()=>copyAgentPrompt(copy);
+        actions.append(copy);
+      }
+    }
+    card.append(actions);
+    const manage=managing?desktopAdminControls(d):null;
+    if(manage){
+      card.append(el("small",manage.info),el("small",manage.apps,"card-apps"));
+      const row=el("div",undefined,"controls manage");
+      row.append(...manage.buttons);
+      card.append(row);
+    }
+    for(const node of card.querySelectorAll("a,button"))node.dataset.key="desktop:"+d.id+":"+node.textContent;
+    return card;
   }));
-  const activeJobs=jobs.filter(activeJob);
-  const history=jobs.filter(j=>!activeJob(j) && (j.project===project || (!j.project && j.machine===target)));
-  const actions=$("#actions");
-  actions.replaceChildren();
-  if(!current.storage && !demo && current.me.role==="admin" && selected.id==="vm"){
-    actions.append(actionButton("Add project storage",()=>{panel="storagePane";return settings();},"primary"));
+
+  // Machines
+  function machineStatus(m){
+    const shared=sharing(m).length;
+    if(!m.online){
+      if(shared)return m.remote?"Files and desktop online · Worker off":"Sharing folders · Worker off";
+      if(m.remote)return "Desktop online · Worker stopped";
+      if(m.terminal)return m.terminal==="busy"?"Terminal in use · Worker off":"Terminal ready · Worker off";
+      return "Offline";
+    }
+    if(demo)return "Ready · Local process";
+    if(m.id==="vm")return current.storage?"Online · Storage connected":"Online · Choose project storage";
+    return m.work?"Online · Agents can run commands":"Online · Monitoring only";
   }
-  if(selected.online && selected.work)actions.append(el("small","Server agents can run commands here · "+selected.id));
-  if(selected.online && selected.work && current.can_choose_worker && desktop && !stopped && (!active||active.workspace) && location.protocol==="https:"){
-    const use=el("button",(active?current.desktop_targets?.[active.id]:current.preferred_machine)===selected.id?"Open agent desktop ↗":"Use with agent desktop ↗","primary");
-    use.title="Set this computer as the test machine for the shared agent desktop";
-    use.onclick=async()=>{
-      try{
-        await request("work-target",{machine:selected.id,desktop_id:active?.id||"main"});
-        location.assign($("#selkies").href);
-      }catch(error){showError(error.message);}
-    };
-    actions.append(use);
-  }
-  if(selected.terminal==="ready"){
-    const link=el("a","Open terminal ↗");
-    link.target="_blank";
-    link.rel="noopener noreferrer";
-    link.href="/terminal.html?machine="+encodeURIComponent(selected.id);
-    actions.append(link);
-  }else if(selected.terminal==="busy")actions.append(el("small","Terminal in use"));
-  if(selected.remote==="ready"){
-    const link=el("a","Open remote desktop ↗","primary");
-    link.target="_blank";
-    link.rel="noopener noreferrer";
-    link.href="/remote.html?machine="+encodeURIComponent(selected.id);
-    actions.append(link);
-  }else if(selected.remote==="busy"){
-    actions.append(el("small","Remote desktop in use"));
-  }else if(selected.screen) {
-    const link=el("a","Open remote screen ↗");
-    link.target="_blank";
-    link.rel="noopener noreferrer";
-    link.href=selected.screen;
-    actions.append(link);
-  }
+  $("#machines").replaceChildren(...machines.map(m=>{
+    const card=el("div",undefined,"card machine"+(m.online||m.remote||m.terminal?"":" offline"));
+    const head=el("div",undefined,"card-head");
+    head.append(el("span",undefined,m.id==="vm"?"server":"monitor"),el("strong",m.name));
+    card.append(head,el("small",machineStatus(m)));
+    const connected=Object.keys(m.projects).length;
+    const later=(m.on_demand||[]).length;
+    if(m.online&&(connected||later))card.append(el("small",connected?connected+(connected===1?" project connected":" projects connected"):later+(later===1?" project mounts on demand":" projects mount on demand")));
+    for(const folder of sharing(m))card.append(el("small","Sharing · "+folder.name));
+    const usage=resourceSummary(m);
+    if(usage)card.append(el("small",usage,"usage"));
+    if(m.system?.version)card.append(el("small","Launcher "+m.system.version+(m.system.os?" · "+m.system.os:"")));
+    const actions=el("div",undefined,"controls");
+    if(m.id==="vm"&&!current.storage&&!demo&&admin)actions.append(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
+    if(m.terminal==="ready")actions.append(link("Open terminal ↗","/terminal.html?machine="+encodeURIComponent(m.id)));
+    else if(m.terminal==="busy")actions.append(el("small","Terminal in use"));
+    if(m.remote==="ready")actions.append(link("Open remote desktop ↗","/remote.html?machine="+encodeURIComponent(m.id),"primary"));
+    else if(m.remote==="busy")actions.append(el("small","Remote desktop in use"));
+    else if(m.screen)actions.append(link("Open remote screen ↗",m.screen));
+    if(actions.children.length)card.append(actions);
+    const manage=managing?machineAdminControls(m):null;
+    if(manage){
+      card.append(...manage.notes);
+      const row=el("div",undefined,"controls manage");
+      row.append(...manage.buttons);
+      card.append(row);
+    }
+    for(const node of card.querySelectorAll("a,button"))node.dataset.key="machine:"+m.id+":"+node.textContent;
+    return card;
+  }));
+
+  // Projects
+  $("#list").replaceChildren(...(names.length?names.map(name=>{
+    const location=Object.hasOwn(sources,name)?sources[name]:null;
+    const card=el("div",undefined,"card project");
+    const head=el("div",undefined,"card-head");
+    head.append(el("span",undefined,"folder"),el("strong",location?.project||name));
+    card.append(head);
+    const hosts=machines.filter(m=>Object.hasOwn(m.projects,name));
+    card.append(el("small",location?(location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server")+" · "+location.folder:hosts.length?"On "+hosts.map(m=>m.name).join(", "):"Storage offline"));
+    if(location?.kind==="machine")card.append(el("small",location.mounted?"Agent desktop · ~/Machine folders/"+location.folder+" · "+location.machine:location.desktop?"Waiting for desktop mount":"Shared with Linux clients only"));
+    const ready=hosts.filter(m=>m.online&&m.mounted).map(m=>m.name);
+    const later=machines.filter(m=>m.online&&m.work&&m.on_demand?.includes(name)&&!ready.includes(m.name)).map(m=>m.name);
+    if(ready.length&&location)card.append(el("small","Connected on "+ready.join(", ")));
+    if(later.length)card.append(el("small","Mounts on demand on "+later.join(", ")));
+    return card;
+  }):[el("div",demo?"Waiting for a worker.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.","empty")]));
+
+  // Jobs from every machine and project, newest first, with no filter.
   const open=new Set([...document.querySelectorAll("details[open]")].map(node=>node.id));
   function jobRow(j){
     const row=el("details",undefined,"job");
@@ -260,11 +261,12 @@ function draw() {
     const unknown=!host?.online && activeJob(j);
     const stopping=activeJob(j) && (j.cancellation==="requested"||j.cancellation==="sent");
     const date=new Date(j.created*1000);
-    const when=el("time",date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
+    const today=date.toDateString()===new Date().toDateString();
+    const when=el("time",(today?"":date.toLocaleDateString([],{month:"short",day:"numeric"})+" ")+date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
     when.dateTime=date.toISOString();
     const machine=host?.name||j.machine;
-    const info=el("span",j.title+" · "+machine+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
-    if(activeJob(j)||!j.project)info.append(el("small","#"+j.id+" · "+(j.project||"Home"),"job-place"));
+    const info=el("span",j.title+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
+    info.append(el("small","#"+j.id+" · "+machine+" · "+(j.project||"Home folder"),"job-place"));
     const label=stopping?(unknown?"Cancel pending":"Canceling…"):unknown?"Connection lost":j.cancellation==="canceled"?"Canceled":j.status;
     const status=el("span",label,"status "+(stopping?"stopping":j.status));
     if(stopping)status.title="Waiting for the worker to stop this command.";
@@ -281,14 +283,15 @@ function draw() {
     wrap.append(row,cancel);
     return wrap;
   }
+  const activeJobs=jobs.filter(activeJob);
+  const finished=jobs.filter(j=>!activeJob(j));
   $("#activeSection").hidden=!activeJobs.length;
   $("#activeJobs").replaceChildren(...activeJobs.map(jobRow));
-  const results=history.map(jobRow);
-  $("#history").replaceChildren(...(results.length?results:[el("div","No finished jobs for this selection yet.","empty")]));
-  for(const node of actions.querySelectorAll("button,a"))node.dataset.key="action:"+node.textContent;
+  $("#jobNote").textContent=finished.length?"Latest "+finished.length+" from all machines and projects":"";
+  $("#history").replaceChildren(...(finished.length?finished.map(jobRow):[el("div","No jobs have run yet.","empty")]));
   restoreFocus(focused);
 }
-let loading=false;
+let loading=false, loadingAdmin=false;
 async function refresh(){
   if(loading) return;
   loading=true;
@@ -307,10 +310,14 @@ async function refresh(){
     authView(false);
     const now=JSON.stringify(data);
     if(now!==previous) {draw(); previous=now;}
+    // Admins manage machines and desktops from the home cards, so load that data once.
+    if(data.me.role==="admin"&&!data.demo&&typeof adminData!=="undefined"&&!adminData&&!loadingAdmin){
+      loadingAdmin=true;
+      settings().finally(()=>{loadingAdmin=false;});
+    }
   } catch(error) {
     showError("Dashboard disconnected. Retrying…");
     previous=null;
-    $("#actions").replaceChildren();
   } finally { loading=false; }
 }
 $("#logout").onclick=async()=>{

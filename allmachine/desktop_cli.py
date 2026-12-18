@@ -444,6 +444,7 @@ def dispatch(args):
             print("Up to date", updates.VERSION)
             return
         print("Available", info["version"])
+        headless.print_news(origin)
         if args.check:
             return
         if (

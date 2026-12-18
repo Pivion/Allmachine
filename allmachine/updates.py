@@ -15,7 +15,47 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.8"
+VERSION = "0.6.9"
+# Newest first. Shown in the launcher's Updates page and by allmachine update.
+CHANGES = (
+    (
+        "0.6.9",
+        (
+            "Updates page in the launcher with this change log.",
+            "Dashboard home shows desktops, machines, projects and every job.",
+            "Machines and desktops are managed from their cards on the dashboard home page.",
+        ),
+    ),
+    (
+        "0.6.8",
+        (
+            "allmachine start and restart keep the saved screen-sharing approval, also over SSH.",
+        ),
+    ),
+    (
+        "0.6.7",
+        (
+            "New commands: allmachine start, restart, quit, cancel and set.",
+            "A connected remote desktop viewer is asked before being disconnected.",
+            "Confirmations that pause services give up after two minutes and resume them.",
+            "Connection errors explain what failed and what to check.",
+            "The window says once that it keeps running in the tray.",
+            "The remote terminal no longer clips its last rows.",
+        ),
+    ),
+    (
+        "0.6.6",
+        ("Move folder shortcuts to another location in Preferences.",),
+    ),
+    (
+        "0.6.5",
+        (
+            "allmachine command included with the graphical launcher.",
+            "Live update status in the dashboard.",
+            "Local choice to allow sudo in headless terminals.",
+        ),
+    ),
+)
 COSMIC_HELPER = "1.16.2-cosmic2"
 MODULES = (
     "__init__.py",
@@ -66,6 +106,41 @@ def check(origin):
     if not re.fullmatch(r"[a-f0-9]{64}", info["sha256"]):
         raise ValueError("Invalid update checksum.")
     return info
+
+
+def news(origin=None):
+    """Change log entries as (version, notes), newest first.
+
+    With an origin, ask the server so that versions newer than this copy are
+    included. Older servers have no change log, so fall back to the local one.
+    """
+    entries = CHANGES
+    if origin:
+        try:
+            listed = json.loads(read(origin, "launcher-changes", 32768))
+            entries = tuple(
+                (item["version"], tuple(str(note)[:300] for note in item["notes"][:20]))
+                for item in listed[:40]
+                if version(item["version"])
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            entries = CHANGES
+    return entries
+
+
+def describe(entries, installed=VERSION):
+    """Plain text for a change log, marking versions newer than this copy."""
+    lines = []
+    for number, notes in entries:
+        newer = version(number) > version(installed)
+        current = number == installed
+        lines.append(
+            f"Version {number}"
+            + (" · available" if newer else " · installed" if current else "")
+        )
+        lines.extend("  • " + note for note in notes)
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def install(origin, info, base):

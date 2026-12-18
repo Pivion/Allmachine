@@ -627,19 +627,19 @@ class IntegrationTests(unittest.TestCase):
         target = self.root / "allmachine"
         with patch.object(headless, "BIN", target):
             with patch.object(
-                updates, "read", side_effect=[json.dumps(manifest), b"bad"]
+                updates, "read", side_effect=[json.dumps(manifest), OSError("no change log"), b"bad"]
             ):
                 with self.assertRaises(ValueError):
                     headless.upgrade(machine)
             self.assertFalse(target.exists())
             with patch.object(
-                updates, "read", side_effect=[json.dumps(manifest), archive]
+                updates, "read", side_effect=[json.dumps(manifest), OSError("no change log"), archive]
             ):
                 self.assertTrue(headless.upgrade(machine))
             self.assertEqual(target.read_bytes(), archive)
             self.assertEqual(target.stat().st_mode & 0o777, 0o700)
             with patch.object(
-                updates, "read", side_effect=[json.dumps(manifest), archive]
+                updates, "read", side_effect=[json.dumps(manifest), OSError("no change log"), archive]
             ):
                 with self.assertRaises(ValueError):
                     headless.upgrade(dict(server="https://other.invalid"))

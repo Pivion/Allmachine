@@ -149,13 +149,16 @@ $("#applyStorage").onclick=async()=>{
     await changeLocation(editingLocation?"edit":"add",editingLocation,{...choice($("#changeStorage")),name:$("#locationName").value.trim()});
   }catch(e){failure(e);}finally{button.disabled=false;}
 };
+// Machines are added from Integrations or their launcher. The dashboard only
+// edits the name and screen link of one that is already registered.
 function editWorker(machine){
   $("#workerForm").reset();
-  if(machine)loadValues("#workerForm",machine);
-  controls("#workerForm","id").readOnly=!!machine;
-  $("#workerTitle").textContent=machine?"Edit machine":"Add machine";
-  $("#saveWorker").textContent=machine?"Save machine":"Add machine";
-  $("#cancelWorker").hidden=!machine;
+  $("#machineEditor").hidden=!machine;
+  if(!machine)return;
+  loadValues("#workerForm",machine);
+  $("#workerTitle").textContent="Edit "+machine.name;
+  $("#machineEditor").scrollIntoView({block:"nearest"});
+  controls("#workerForm","name").focus();
 }
 $("#cancelWorker").onclick=()=>editWorker(null);
 async function workerAction(data){
@@ -197,76 +200,55 @@ function launcherSummary(device,machine){
 }
 let checkingDevices=false;
 async function refreshDevices(){
-  if(checkingDevices||busy||document.hidden||$("#preferences").hidden||$("#machinePane").hidden||!adminData?.configuration||location.protocol!=="https:")return;
+  if(checkingDevices||busy||document.hidden||$(".shell").hidden||!adminData?.configuration||location.protocol!=="https:")return;
   checkingDevices=true;
   const snapshot=adminData;
   try{
     const next=await request("device-status");
-    if(snapshot!==adminData||$("#preferences").hidden||$("#machinePane").hidden)return;
-    const before=adminData.installations;
+    if(snapshot!==adminData||$(".shell").hidden)return;
+    const changed=JSON.stringify(next.installations)!==JSON.stringify(adminData.installations)||adminData.configuration.general.updates!==next.updates;
     adminData.installations=next.installations;
     adminData.configuration.general.updates=next.updates;
-    for(const row of $("#workerList").children){
-      const id=row.dataset.id;
-      const machine=current.machines.find(m=>m.id===id);
-      if(!machine)continue;
-      const device=Object.hasOwn(next.installations,id)?next.installations[id]:null;
-      const old=Object.hasOwn(before,id)?before[id]:null;
-      if(!!device!==!!old||device?.grants.remote_updates!==old?.grants.remote_updates||device?.grants.remote_config!==old?.grants.remote_config||!!row.querySelector(".requestUpdate")!==!!(device?.grants.remote_updates && next.updates)){
-        renderWorkers(false);
-        break;
-      }
-      if(!device)continue;
-      const summary=launcherSummary(device,machine);
-      const note=row.querySelector(".launcherStatus");
-      if(note.textContent!==summary)note.textContent=summary;
-      const update=row.querySelector(".requestUpdate");
-      if(update)update.disabled=device.update>device.checked;
-    }
-  }catch{
-    if(snapshot===adminData && !$("#preferences").hidden && !$("#machinePane").hidden)
-      for(const row of $("#workerList .launcherStatus"))row.textContent="Launcher status unavailable. Retrying…";
-  }finally{checkingDevices=false;}
+    if(changed&&current)draw();
+  }catch{}finally{checkingDevices=false;}
 }
 setInterval(refreshDevices,4000);
 document.addEventListener("visibilitychange",refreshDevices);
 function renderWorkers(reset=true){
   if(reset)editWorker(null);
-  const workers=current.machines.filter(m=>m.id!=="vm");
-  $("#workerList").replaceChildren(...workers.map(m=>{
-    const row=el("div",undefined,"member");
-    row.dataset.id=m.id;
-    row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":m.terminal?"Terminal online":"Worker offline"),
-      actionButton("Edit",()=>editWorker(m)),
-      actionButton("Rotate key",async()=>{
-        if(await ask("Replace the worker key for "+m.name+"? Install the new file on this machine.","Replace key"))await workerAction({op:"rotate",id:m.id});
-      }),actionButton("Remove",async()=>{
-        if(await ask("Remove "+m.name+" and revoke its worker key?","Remove"))await workerAction({op:"delete",id:m.id});
-      },"remove"));
-    const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
-    if(device){
-      const summary=el("small",launcherSummary(device,m),"launcherStatus");
-      summary.setAttribute("role","status");
-      row.append(summary);
-      if(device.grants.remote_config){
-        row.append(actionButton("Configure",()=>integrationEditor(m,adminData.installations[m.id])));
-        row.append(actionButton("Folders",()=>machineFolders(m,adminData.installations[m.id].folders)));
-      }
-      if(device.grants.remote_updates && adminData.configuration.general.updates){
-        const update=actionButton("Request update",async()=>{
-          if(!await ask("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update.","Request update"))return;
-          await request("device-config",{machine:m.id,op:"update",restart_folders:true});
-          await settings();
-        });
-        update.classList.add("requestUpdate");
-        update.disabled=device.update>device.checked;
-        row.append(update);
-      }
-    }
-    return row;
-  }));
 }
-handleForm("#workerForm",values=>workerAction({...values,op:controls("#workerForm","id").readOnly?"update":"create"}));
+// Management for one machine card on the home page. Admins only.
+function machineAdminControls(m){
+  if(!adminData?.configuration||m.id==="vm")return null;
+  const notes=[],buttons=[
+    actionButton("Edit",()=>editWorker(m)),
+    actionButton("Rotate key",async()=>{
+      if(await ask("Replace the worker key for "+m.name+"? Install the new file on this machine.","Replace key"))await workerAction({op:"rotate",id:m.id});
+    })];
+  const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
+  if(device){
+    const summary=el("small",launcherSummary(device,m),"launcherStatus");
+    notes.push(summary);
+    if(device.grants.remote_config){
+      buttons.push(actionButton("Configure",()=>integrationEditor(m,adminData.installations[m.id])));
+      buttons.push(actionButton("Folders",()=>machineFolders(m,adminData.installations[m.id].folders)));
+    }
+    if(device.grants.remote_updates && adminData.configuration.general.updates){
+      const update=actionButton("Request update",async()=>{
+        if(!await ask("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update.","Request update"))return;
+        await request("device-config",{machine:m.id,op:"update",restart_folders:true});
+        await settings("Update requested for "+m.name+".");
+      });
+      update.disabled=device.update>device.checked;
+      buttons.push(update);
+    }
+  }
+  buttons.push(actionButton("Remove",async()=>{
+    if(await ask("Remove "+m.name+" and revoke its worker key?","Remove"))await workerAction({op:"delete",id:m.id});
+  },"remove"));
+  return {notes,buttons};
+}
+handleForm("#workerForm",values=>workerAction({...values,op:"update"}));
 $("#workerDialog").onclose=()=>{workerKey=null;};
 $("#closeWorker").onclick=()=>$("#workerDialog").close();
 handleForm("#workerConfig",values=>{

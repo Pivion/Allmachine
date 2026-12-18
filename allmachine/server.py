@@ -308,6 +308,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
+    queue.terminals = terminals.online
     queue.share_id = shares.identity
     from .updates import VERSION
 
@@ -624,6 +625,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                             else storage.selected
                             and storage.selected["kind"].split("/")[0]
                         ),
+                    )
+                )
+            if action == "device-status" and not demo:
+                if not admin or not site.secure:
+                    raise HTTPException(403, "Use the HTTPS admin dashboard.")
+                return JSONResponse(
+                    dict(
+                        installations=await run_in_threadpool(
+                            devices.list, folders=shares.permitted(user)
+                        ),
+                        updates=sites.general["updates"],
+                        version=VERSION,
                     )
                 )
             if action == "settings" and not demo:

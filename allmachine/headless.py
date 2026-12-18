@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from . import client, updates
 from .common import DEVICE_SWITCHES, device_settings, label, load
@@ -169,6 +169,10 @@ def autostart(enabled):
 
 def replace_binary(payload):
     BIN.parent.mkdir(parents=True, exist_ok=True)
+    if BIN.is_symlink():
+        raise ValueError(
+            f"{BIN} is a link to another installation. Choose a different Linux account or remove the link first."
+        )
     if BIN.exists():
         try:
             with ZipFile(BIN) as archive:
@@ -256,14 +260,36 @@ def options(machine):
     return dict(state["grants"], **state["settings"])
 
 
+def set_terminal_sudo(machine, enabled):
+    """Local only. Never include this flag in grants, remote settings or enrollment."""
+    if (
+        enabled
+        and UNIT.is_file()
+        and not UNIT.is_symlink()
+        and UNIT.read_text() == OLD_SERVICE
+    ):
+        setup_unit()
+        print(
+            "Migrated the original service. Restart it when idle with allmachine service restart."
+        )
+    machine["terminal_sudo"] = enabled
+    client.private_json(KEY, machine)
+    print(
+        "Remote terminal uses the Linux account’s normal privilege policy."
+        if enabled
+        else "Remote terminal privilege elevation disabled."
+    )
+
+
 def configure(machine):
     from .console_menu import edit
 
-    before = options(machine)
+    before = dict(options(machine), terminal_sudo=machine.get("terminal_sudo") is True)
     values = edit(machine, before)
     if values is None or values == before:
         print("No changes.")
         return
+    terminal_sudo = values.pop("terminal_sudo", False)
     values = device_settings(values, "cli", install=True)
     requests = [
         k
@@ -276,6 +302,11 @@ def configure(machine):
         )
         if values[k] and not before[k]
     ]
+    if terminal_sudo and not before["terminal_sudo"]:
+        requests.append("terminal_sudo")
+        print(
+            "Terminal users can use sudo and other privileged programs under your Linux account’s existing policy, including any passwordless rules."
+        )
     if requests:
         print("Enabling", ", ".join(requests))
         if "remote_config" in requests:
@@ -300,7 +331,10 @@ def configure(machine):
         grants=values,
         settings={k: values[k] for k in (*DEVICE_SWITCHES, "timeout")},
     )
-    client.private_json(KEY, machine)
+    if terminal_sudo != before["terminal_sudo"]:
+        set_terminal_sudo(machine, terminal_sudo)
+    else:
+        client.private_json(KEY, machine)
     print("Saved. A running launcher will pick up the changes.")
 
 
@@ -677,6 +711,8 @@ class Runtime:
         self.terminal_status = "Off"
         self.worker_status = "Off"
         self.reexec = False
+        self.terminal_sudo = False
+        self.update_feedback = None
 
     def stop_worker(self):
         if self.worker_thread:
@@ -706,6 +742,9 @@ class Runtime:
             settings["metrics"],
             settings["timeout"],
         )
+        allow_sudo = self.machine.get("terminal_sudo") is True
+        if self.term_thread and self.terminal_sudo != allow_sudo:
+            self.stop_terminal()
         if not settings["terminal"]:
             self.stop_terminal()
         elif not self.term_thread or not self.term_thread.is_alive():
@@ -725,8 +764,11 @@ class Runtime:
                 except Exception as exc:
                     self.notify("terminal", str(exc))
 
+            self.terminal_sudo = allow_sudo
             self.term_thread = threading.Thread(
-                target=restricted, args=(terminal,), daemon=True
+                target=terminal if allow_sudo else restricted,
+                args=() if allow_sudo else (terminal,),
+                daemon=True,
             )
             self.term_thread.start()
         if work == self.work_options and (
@@ -776,23 +818,49 @@ class Runtime:
             or old.get("report_once")
         ):
             return
-        new = client.device_poll(self.machine)
+        new = client.device_poll(self.machine, feedback=self.update_feedback)
+        restart_folders = new.pop("restart_folders", False)
         if key() != saved:
             return
         if new["settings"]["autostart"] != old["settings"]["autostart"]:
             autostart(new["settings"]["autostart"])
         new.pop("report_once", None)
         if new["checked"] != old["checked"]:
-            if new["applied"] != old["applied"] or (
-                self.terminal_status.startswith("Terminal in use")
-                or self.worker_status.startswith("Running")
-                or self.folders.once is not None
-            ):
-                new["checked"] = old["checked"]
-            else:
-                self.reexec = upgrade(self.machine)
-                if self.reexec:
-                    self.stop.set()
+            request = new["checked"]
+            reason = None
+            if new["applied"] != old["applied"]:
+                reason = "settings"
+            elif self.terminal_status.startswith("Terminal in use"):
+                reason = "terminal"
+            elif self.worker_status.startswith("Running"):
+                reason = "job"
+            elif self.folders.once is not None:
+                reason = "temporary"
+            elif (
+                self.folders.tunnels or self.folders.publishers
+            ) and not restart_folders:
+                reason = "folders"
+            try:
+                # A no-op needs no restart, even if a terminal is open.
+                if reason and upgrade(self.machine, check=True):
+                    self.update_feedback = (request, reason)
+                    new["checked"] = old["checked"]
+                else:
+                    self.update_feedback = None
+                    self.reexec = not reason and upgrade(self.machine)
+                    if self.reexec:
+                        self.stop.set()
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                subprocess.SubprocessError,
+                BadZipFile,
+            ) as exc:
+                self.update_feedback = (request, "failed")
+                raise ValueError("Launcher update failed. " + str(exc)) from exc
+        else:
+            self.update_feedback = None
         if new != old:
             self.machine["managed"] = new
             client.private_json(KEY, self.machine)
@@ -859,14 +927,18 @@ def run(machine, args):
         os.execv(str(BIN), [str(BIN), "run", "--route", args.route])
 
 
-def parser():
+def parser(*, graphical=False):
     top = argparse.ArgumentParser(
-        prog="allmachine", description="Allmachine headless Linux launcher"
+        prog="allmachine",
+        description="Allmachine graphical launcher controls"
+        if graphical
+        else "Allmachine headless Linux launcher",
     )
     top.add_argument("--version", action="version", version=updates.VERSION)
     sub = top.add_subparsers(dest="action", required=True)
-    p = sub.add_parser("install", help="Install for this Linux user")
-    p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
+    if not graphical:
+        p = sub.add_parser("install", help="Install for this Linux user")
+        p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
     p = sub.add_parser("register", help="Register with an admin account")
     p.add_argument("--server")
     p.add_argument(
@@ -883,20 +955,34 @@ def parser():
     p.add_argument("file", type=Path)
     p.add_argument("--certificate", type=Path)
     sub.add_parser("config-menu", help="Edit local settings with the arrow keys")
-    sub.add_parser(
-        "forget", help="Forget this registration locally after stopping the service"
-    )
+    if not graphical:
+        sub.add_parser(
+            "terminal-sudo",
+            help="Choose normal Linux sudo policy in this machine’s terminal only",
+        ).add_argument("operation", choices=("enable", "disable", "status"))
+        sub.add_parser(
+            "forget", help="Forget this registration locally after stopping the service"
+        )
     sub.add_parser("status", help="Show local configuration and service status")
     sub.add_parser("dashboard", help="Show dashboard and desktop addresses")
     p = sub.add_parser("tools", help="Install optional dependencies for this account")
     for option in ("terminal", "mount", "publish"):
         p.add_argument("--" + option, action="store_true")
-    p = sub.add_parser("service", help="Manage your systemd user unit")
+    if graphical:
+        p.add_argument(
+            "--desktop", action="store_true", help="Set up graphical desktop sharing"
+        )
+    p = sub.add_parser(
+        "service",
+        help="Manage the GUI process" if graphical else "Manage your systemd user unit",
+    )
     p.add_argument(
-        "operation", choices=["start", "stop", "restart", "status", "install", "remove"]
+        "operation",
+        choices=["start", "stop", "restart", "status"]
+        + ([] if graphical else ["install", "remove"]),
     )
     p = sub.add_parser(
-        "update", help="Update the installed CLI from the configured server"
+        "update", help="Update the installed launcher from the configured server"
     )
     p.add_argument("--check", action="store_true")
     p = sub.add_parser(
@@ -924,14 +1010,20 @@ def parser():
     )
     p = sub.add_parser("folders", help="Sign in and list available folders")
     p.add_argument("--user")
-    p = sub.add_parser("run", help="Run enabled services until Ctrl+C")
-    p.add_argument("--user", help="Dashboard username for folders")
-    p.add_argument(
-        "--once",
-        action="store_true",
-        help="Use a temporary folder sign-in and choices for this run",
+    p = sub.add_parser(
+        "run",
+        help="Open the GUI or connect folders in the running launcher"
+        if graphical
+        else "Run enabled services until Ctrl+C",
     )
-    p.add_argument("--route", choices=["auto", "remote", "direct"], default="auto")
+    if not graphical:
+        p.add_argument("--user", help="Dashboard username for folders")
+        p.add_argument(
+            "--once",
+            action="store_true",
+            help="Use a temporary folder sign-in and choices for this run",
+        )
+        p.add_argument("--route", choices=["auto", "remote", "direct"], default="auto")
     p.add_argument(
         "--mount",
         action="append",
@@ -1015,6 +1107,11 @@ def dispatch(args):
                 "Local registration forgotten. Revoke the machine in Settings → Machines."
             )
         return
+    if action == "terminal-sudo":
+        if args.operation == "status":
+            print("Enabled" if machine.get("terminal_sudo") is True else "Disabled")
+            return
+        return set_terminal_sudo(machine, args.operation == "enable")
     if action == "config-menu":
         return configure(machine)
     if action == "status":
@@ -1023,6 +1120,7 @@ def dispatch(args):
             machine=machine["machine"],
             server=machine["server"],
             settings=options(machine),
+            terminal_sudo=machine.get("terminal_sudo") is True,
             signed_in_as=(credentials(machine) or {}).get("user"),
         )
         path = CONFIG / "state.json"

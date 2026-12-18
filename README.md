@@ -55,9 +55,17 @@ The installer checks the tools on each computer and helps install missing packag
 
 Allmachine serves NAS, server-local and opted-in Linux machine folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
 
+### Command line on desktop and headless Linux
+
+Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
+
+In **Settings → Machines**, requesting an update checks for a newer launcher. Save files first. The launcher waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
+
 ### Headless servers
 
 Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the launcher or `allmachine run` to run it in the foreground. Both launchers offer worker commands, shared folders and a remote terminal. The graphical launcher also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
+
+Headless terminals block privilege elevation by default. To use the Linux account's existing sudo rules, enable **Allow sudo in terminal** locally with `allmachine config-menu`. This is a separate choice from enabling the terminal. [Terminal permissions](deploy/README.md#open-a-browser-terminal) covers its effects.
 
 **Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Settings → Machines**.
 

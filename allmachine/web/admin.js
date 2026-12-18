@@ -168,11 +168,74 @@ async function workerAction(data){
     $("#workerDialog").showModal();
   }
 }
-function renderWorkers(){
-  editWorker(null);
+function launcherSummary(device,machine){
+  let summary=(device.kind==="cli"?"Headless":"Desktop")+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for launcher":"Local settings"));
+  if(device.revision>device.applied)summary+=" · Changes pending";
+  if(device.update<=device.checked){
+    if(device.checked && device.version===current.client_version)summary+=" · Up to date";
+    return summary;
+  }
+  const waits={
+    job:"Waiting for the running job to finish",
+    terminal:"Waiting for the terminal to disconnect",
+    viewer:"Waiting for the viewer to disconnect",
+    folders:"Waiting for folders to disconnect",
+    temporary:"Waiting for the temporary folder session to end",
+    settings:"Applying settings first",
+    failed:"Update failed. Retrying automatically. Check the launcher log",
+    checking:"Checking for updates",
+    installing:"Installing update"
+  };
+  let message=waits[device.update_status]||"Waiting for the next launcher check";
+  if(!adminData.configuration.general.updates)message="Updates disabled on the server";
+  else if(!device.seen || Date.now()/1000-device.seen>65)message="Waiting for launcher to reconnect";
+  else if(machine.terminal==="busy")message=waits.terminal;
+  else if(machine.remote==="busy")message=waits.viewer;
+  else if(!device.update_status && device.kind==="client" && /^0\.6\.[34]$/.test(device.version))
+    message="Older launcher · Disconnect folders and viewers, or update locally in Preferences";
+  return summary+" · "+message;
+}
+let checkingDevices=false;
+async function refreshDevices(){
+  if(checkingDevices||busy||document.hidden||$("#preferences").hidden||$("#machinePane").hidden||!adminData?.configuration||location.protocol!=="https:")return;
+  checkingDevices=true;
+  const snapshot=adminData;
+  try{
+    const next=await request("device-status");
+    if(snapshot!==adminData||$("#preferences").hidden||$("#machinePane").hidden)return;
+    const before=adminData.installations;
+    adminData.installations=next.installations;
+    adminData.configuration.general.updates=next.updates;
+    for(const row of $("#workerList").children){
+      const id=row.dataset.id;
+      const machine=current.machines.find(m=>m.id===id);
+      if(!machine)continue;
+      const device=Object.hasOwn(next.installations,id)?next.installations[id]:null;
+      const old=Object.hasOwn(before,id)?before[id]:null;
+      if(!!device!==!!old||device?.grants.remote_updates!==old?.grants.remote_updates||device?.grants.remote_config!==old?.grants.remote_config||!!row.querySelector(".requestUpdate")!==!!(device?.grants.remote_updates && next.updates)){
+        renderWorkers(false);
+        break;
+      }
+      if(!device)continue;
+      const summary=launcherSummary(device,machine);
+      const note=row.querySelector(".launcherStatus");
+      if(note.textContent!==summary)note.textContent=summary;
+      const update=row.querySelector(".requestUpdate");
+      if(update)update.disabled=device.update>device.checked;
+    }
+  }catch{
+    if(snapshot===adminData && !$("#preferences").hidden && !$("#machinePane").hidden)
+      for(const row of $("#workerList .launcherStatus"))row.textContent="Launcher status unavailable. Retrying…";
+  }finally{checkingDevices=false;}
+}
+setInterval(refreshDevices,4000);
+document.addEventListener("visibilitychange",refreshDevices);
+function renderWorkers(reset=true){
+  if(reset)editWorker(null);
   const workers=current.machines.filter(m=>m.id!=="vm");
   $("#workerList").replaceChildren(...workers.map(m=>{
     const row=el("div",undefined,"member");
+    row.dataset.id=m.id;
     row.append(el("strong",m.name+" · "+m.id),el("small",m.online?resourceSummary(m)||"Online":m.remote?"Remote desktop online":m.terminal?"Terminal online":"Worker offline"),
       actionButton("Edit",()=>editWorker(m)),
       actionButton("Rotate key",async()=>{
@@ -182,19 +245,20 @@ function renderWorkers(){
       },"remove"));
     const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
     if(device){
-      const summary=el("small",(device.kind==="cli"?"Headless":"Desktop")+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for launcher":"Local settings"))+
-        (device.revision>device.applied?" · Changes pending":"")+(device.update>device.checked?" · Update pending":""));
+      const summary=el("small",launcherSummary(device,m),"launcherStatus");
+      summary.setAttribute("role","status");
       row.append(summary);
       if(device.grants.remote_config){
-        row.append(actionButton("Configure",()=>integrationEditor(m,device)));
-        row.append(actionButton("Folders",()=>machineFolders(m,device.folders)));
+        row.append(actionButton("Configure",()=>integrationEditor(m,adminData.installations[m.id])));
+        row.append(actionButton("Folders",()=>machineFolders(m,adminData.installations[m.id].folders)));
       }
       if(device.grants.remote_updates && adminData.configuration.general.updates){
         const update=actionButton("Request update",async()=>{
-          if(!confirm("Ask "+m.name+" to install a newer launcher from this server when idle?"))return;
-          await request("device-config",{machine:m.id,op:"update"});
-          await settings("Update requested. The launcher checks when idle.");
+          if(!confirm("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update."))return;
+          await request("device-config",{machine:m.id,op:"update",restart_folders:true});
+          await settings();
         });
+        update.classList.add("requestUpdate");
         update.disabled=device.update>device.checked;
         row.append(update);
       }

@@ -25,6 +25,11 @@ OPTIONS = (
         "Authorized dashboard users can control a shell as your Linux user.",
     ),
     (
+        "terminal_sudo",
+        "Allow sudo in terminal",
+        "Use this account's Linux privilege policy in the terminal. Worker commands stay restricted. Local setting only.",
+    ),
+    (
         "autostart",
         "Automatic startup",
         "Start the user service when your systemd user manager starts.",
@@ -45,6 +50,16 @@ OPTIONS = (
 
 
 def menu(screen, machine, values):
+    options = tuple(
+        (
+            "desktop",
+            "Remote desktop",
+            "Share this Linux desktop with authorized dashboard users.",
+        )
+        if key == "terminal_sudo" and "terminal_sudo" not in values
+        else (key, name, tip)
+        for key, name, tip in OPTIONS
+    )
     curses.curs_set(0)
     screen.keypad(True)
     pos = 0
@@ -70,8 +85,8 @@ def menu(screen, machine, values):
         )
         line(1, 1, machine["server"])
         rows = height - 7
-        first = max(0, min(pos - rows + 1, len(OPTIONS) - rows))
-        for index, (key, name, _) in enumerate(OPTIONS[first : first + rows], first):
+        first = max(0, min(pos - rows + 1, len(options) - rows))
+        for index, (key, name, _) in enumerate(options[first : first + rows], first):
             value = values.get(key)
             state = (
                 (str(value) + " s" if value else "No limit")
@@ -89,7 +104,7 @@ def menu(screen, machine, values):
                 + state,
                 curses.A_REVERSE if index == pos else 0,
             )
-        key, name, tip = OPTIONS[pos]
+        key, name, tip = options[pos]
         import textwrap
 
         for i, s in enumerate(textwrap.wrap(tip, width - 3)[:2]):
@@ -104,9 +119,9 @@ def menu(screen, machine, values):
         if k in (27, ord("q")):
             return None
         if k in (curses.KEY_UP, ord("k")):
-            pos = (pos - 1) % len(OPTIONS)
+            pos = (pos - 1) % len(options)
         elif k in (curses.KEY_DOWN, ord("j"), 9):
-            pos = (pos + 1) % len(OPTIONS)
+            pos = (pos + 1) % len(options)
         elif k in (ord("s"), ord("S")):
             return values
         elif k in (10, 13, 32, curses.KEY_ENTER, curses.KEY_LEFT, curses.KEY_RIGHT):

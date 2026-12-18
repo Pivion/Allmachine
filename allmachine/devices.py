@@ -11,6 +11,19 @@ from . import registry
 from .accounts import digest, transaction
 from .common import DEVICE_SWITCHES, device_settings, label
 
+# Only send fixed update states. No file names, commands or exception text.
+UPDATE_STATES = (
+    "job",
+    "viewer",
+    "terminal",
+    "folders",
+    "temporary",
+    "checking",
+    "failed",
+    "settings",
+    "installing",
+)
+
 
 class Devices:
     def __init__(self, queue, accounts):
@@ -315,12 +328,22 @@ class Devices:
                     info["update"] = info["checked"]
                 if info["revision"] == info["applied"]:
                     info["desired"] = settings
+                pending = info["update"] > info["checked"]
+                if not pending:
+                    info.pop("update_status", None)
+                    info.pop("restart_folders", None)
+                elif (
+                    body.get("update_request") == info["update"]
+                    and body.get("update_status") in UPDATE_STATES
+                ):
+                    info["update_status"] = body["update_status"]
                 info.update(seen=int(time.time()), version=version, grants=permissions)
                 self.save(db, key, info)
                 return dict(
                     desired=info["desired"],
                     revision=info["revision"],
                     update=info["update"] if self.queue.sites.general["updates"] else 0,
+                    restart_folders=info.get("restart_folders", False),
                 )
             if body.get("op") == "update":
                 if (
@@ -329,6 +352,8 @@ class Devices:
                 ):
                     raise HTTPException(403, "Dashboard updates are disabled.")
                 info["update"] += 1
+                info["restart_folders"] = body.get("restart_folders") is True
+                info.pop("update_status", None)
             elif body.get("op") == "configure":
                 if not grants["remote_config"]:
                     raise HTTPException(

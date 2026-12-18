@@ -26,9 +26,40 @@ def wayland_helper():
     ), payload
 
 
+def desktop_command():
+    """Bundle the local controls in the existing six-file graphical update."""
+    root = Path(__file__).parent
+    data = io.BytesIO()
+    data.write(b"#!/usr/bin/env python3\n")
+    with ZipFile(data, "w") as archive:
+        archive.writestr(
+            ZipInfo("__main__.py"),
+            """import sys
+from pathlib import Path
+archive=Path(sys.argv[0]).resolve()
+sys.path.insert(0,str(archive.parent))
+import allmachine
+allmachine.__path__.append(str(archive/"allmachine"))
+from allmachine.desktop_cli import main
+sys.exit(main())
+""",
+        )
+        for file in ("desktop_cli.py", "headless.py", "console_menu.py"):
+            archive.writestr(
+                ZipInfo("allmachine/" + file),
+                (root / file).read_bytes(),
+                compress_type=ZIP_DEFLATED,
+            )
+    return data.getvalue()
+
+
 def launcher_source(name):
     root = Path(__file__).parent
     data = (root / name).read_bytes()
+    if name == "linux.py":
+        data += (
+            b"\nCOMMAND_ARCHIVE = " + repr(desktop_command()).encode("ascii") + b"\n"
+        )
     if name == "__init__.py":
         # Previously installed launchers accept exactly six filenames. Keep their
         # update contract, with lazy imports for the optional SFTP subprocess.
@@ -128,6 +159,7 @@ if missing:
     print("Setting up shared folders with " + ", ".join(missing), flush=True)
     setup_tools(missing, terminal=True)' || echo "Folder setup is incomplete. You can retry from Folders."
 cp -R allmachine site.json run.py run-worker.py "$d/"
+(cd "$d" && "$py" -c 'from allmachine.linux import install_command; print("CLI installed at", install_command())')
 cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -149,6 +181,10 @@ This adds a per-user application menu entry. The installer checks Python,
 Qt, SSHFS, FUSE, WebSockets and desktop utilities. Linux may ask for
 permission to install missing packages. Use Folders → Check connection
 tools to retry. Python 3.11+ and a desktop with FUSE support are required.
+
+The allmachine command uses this GUI's registration. Run allmachine status
+or allmachine config-menu from a terminal. Look in ~/.local/bin if needed.
+If another command already uses that name, try allmachine-gui.
 
 Set the server in Preferences → Connection. Sign in under Login.
 Keep me signed in restores folder access after updates and restarts.

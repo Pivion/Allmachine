@@ -1561,7 +1561,7 @@ def provision(path, kind, target, prepare=None):
     return machine
 
 
-def device_poll(machine):
+def device_poll(machine, *, feedback=None):
     from .common import device_settings
 
     state = machine["managed"]
@@ -1578,6 +1578,8 @@ def device_poll(machine):
             settings=state["settings"],
             remote_config=bool(grants["remote_config"]),
             remote_updates=bool(grants["remote_updates"]),
+            update_request=feedback[0] if feedback else None,
+            update_status=feedback[1] if feedback else None,
         ),
     )
     new = dict(state)
@@ -1586,7 +1588,49 @@ def device_poll(machine):
         new.update(settings=settings, applied=reply["revision"])
     if grants["remote_updates"] and reply["update"] > state["checked"]:
         new["checked"] = reply["update"]
+        if reply.get("restart_folders") is True:
+            new["restart_folders"] = True
     return new
+
+
+def desktop_options(machine):
+    managed = machine.get("managed", {})
+    current = managed.get("settings", {})
+    values = dict(
+        worker=False,
+        commands=False,
+        terminal=False,
+        desktop=False,
+        metrics=True,
+        timeout=1800,
+        autostart=False,
+    )
+    values.update(current)
+    for k in ("terminal", "worker", "desktop"):
+        if machine.get(k + "_user"):
+            values[k] = True
+    for grant in ("remote_config", "remote_updates"):
+        values[grant] = managed.get("grants", {}).get(grant, False)
+    return values
+
+
+def desktop_configuration(machine, values):
+    from .common import DEVICE_SWITCHES, device_settings
+
+    values = device_settings(values, "client", install=True)
+    old = machine.get("managed", {})
+    state = dict(
+        kind="client",
+        settings={k: values[k] for k in (*DEVICE_SWITCHES, "timeout")},
+        grants={k: values[k] for k in ("remote_config", "remote_updates")},
+        report_once=True,
+        applied=old.get("applied", 0),
+        checked=old.get("checked", 0),
+    )
+    updated = dict(machine, managed=state)
+    for k in ("worker_user", "desktop_user", "terminal_user"):
+        updated.pop(k, None)
+    return updated
 
 
 def prepare_graphical_tools(server, required):

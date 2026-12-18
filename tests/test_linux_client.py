@@ -638,6 +638,45 @@ class ServiceControlsTest(unittest.TestCase):
             self.wait(lambda: w.terminal is None)
             self.assertNotIn("terminal_user", w.machine)
 
+    def test_update_restarts_with_mount_only_after_dashboard_confirmation(self):
+        w = self.win
+        self.accept = True
+        w.remote_updates.setChecked(True)
+        w.manage_save.click()
+        from unittest.mock import Mock
+
+        w.tunnels["Mounted"] = Mock()
+        pending = dict(w.machine["managed"], checked=1)
+        with (
+            patch.object(
+                client, "device_poll", side_effect=lambda *a, **kw: dict(pending)
+            ),
+            patch.object(client.updates, "check", return_value={"version": "10.0.0"}),
+            patch.object(w, "install_update") as install,
+        ):
+
+            def poll():
+                w.next_device_poll = 0
+                w.sync_device()
+                self.wait(lambda: not w.device_polling)
+
+            poll()
+            install.assert_not_called()
+            self.assertEqual(w.update_feedback, (1, "folders"))
+            pending["restart_folders"] = True
+            w.worker_state.setText("Running · job")
+            poll()
+            install.assert_not_called()
+            self.assertEqual(w.update_feedback, (1, "job"))
+            w.worker_state.setText("Idle")
+            poll()
+            install.assert_called_once()
+            self.assertNotIn("restart_folders", w.machine["managed"])
+            self.assertEqual(w.machine["managed"]["checked"], 1)
+            install.call_args.args[2]()
+            self.assertEqual(w.machine["managed"]["checked"], 0)
+            self.assertEqual(w.update_feedback, (1, "failed"))
+
     def test_machine_preferences_enable_management_explicitly(self):
         w = self.win
         self.accept = False

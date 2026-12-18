@@ -154,6 +154,102 @@ def app_icon():
     return G.QIcon(pix)
 
 
+def install_command():
+    """Publish only our own launcher link, even when upgrading an older installation."""
+    import tempfile
+
+    base = Path(__file__).resolve().parents[1]
+    command = base / "allmachine-cli.pyz"
+    archive = globals().get("COMMAND_ARCHIVE")
+    if not archive:
+        from .download import desktop_command
+
+        archive = desktop_command()
+    if not command.is_file() or command.is_symlink() or command.read_bytes() != archive:
+        with tempfile.NamedTemporaryFile(dir=base, delete=False) as out:
+            out.write(archive)
+        tmp = Path(out.name)
+        tmp.chmod(0o700)
+        tmp.replace(command)
+    directory = Path.home() / ".local/bin"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("allmachine", "allmachine-gui"):
+        link = directory / name
+        if link.is_symlink() and link.readlink() == command:
+            return link
+        try:
+            link.symlink_to(command)
+            return link
+        except FileExistsError:
+            continue
+    return command
+
+
+def listen_local(window, server):
+    """Serve one small request at a time from the same Linux UID."""
+    import struct
+
+    while not window.closing:
+        try:
+            connection, _ = server.accept()
+        except OSError:
+            return
+        with connection:
+            try:
+                credentials = connection.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                )
+                if struct.unpack("3i", credentials)[1] != os.getuid():
+                    continue
+                connection.settimeout(4)
+                with connection.makefile("rb") as stream:
+                    command = json.loads(stream.read(16385))
+                if not isinstance(command, dict):
+                    continue
+                result = {}
+                ready = threading.Event()
+
+                def execute(request, reply=result, done=ready):
+                    if done.is_set():
+                        return
+                    try:
+                        reply.update(window.local_command(request) or {})
+                    except Exception as exc:
+                        reply["error"] = str(exc)[:240]
+                    finally:
+                        done.set()
+
+                window.pending.put((execute, command))
+                if not ready.wait(30):
+                    ready.set()
+                    result = {"error": "The launcher is busy. Try again."}
+                connection.sendall(json.dumps(result).encode())
+            except (OSError, ValueError, RecursionError):
+                continue
+
+
+def start_control(window):
+    import stat
+
+    path = window.path.parent / "desktop.sock"
+    if path.exists():
+        info = path.lstat()
+        if info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode):
+            raise ValueError("Unexpected local launcher socket path.")
+        path.unlink()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    path.chmod(0o600)
+    server.listen(4)
+    threading.Thread(target=listen_local, args=(window, server), daemon=True).start()
+
+    def close():
+        server.close()
+        path.unlink(missing_ok=True)
+
+    W.QApplication.instance().aboutToQuit.connect(close)
+
+
 class Window(W.QWidget if W else object):
     def __init__(self, base, config_dir, site):
         super().__init__()
@@ -170,6 +266,7 @@ class Window(W.QWidget if W else object):
         self.nearby = False
         self.closing = False
         self.polling = False
+        self.cli_mounts = []
         self.resume_at = 0 if client.login_path(config_dir).is_file() else None
         self.generation = 0
         self.pausing = False
@@ -202,6 +299,7 @@ class Window(W.QWidget if W else object):
         self.screen = None
         self.terminal = None
         self.device_polling = False
+        self.update_feedback = None
         self.next_device_poll = 0
         self.stop_event = threading.Event()
         self.info = None
@@ -674,8 +772,15 @@ class Window(W.QWidget if W else object):
             self.resume_desktop()
             self.resume_terminal()
             self.resume_publications()
+            mounts, self.cli_mounts = self.cli_mounts, []
+            for folder in mounts:
+                try:
+                    self.local_command(dict(op="mount", name=folder))
+                except (ValueError, OSError) as exc:
+                    self.failed(exc)
 
         def fail(exc):
+            self.cli_mounts = []
             for field in self.auth_fields:
                 field.setEnabled(True)
             self.login.setEnabled(True)
@@ -1842,6 +1947,203 @@ class Window(W.QWidget if W else object):
             )
         )
 
+    def local_command(self, request):
+        """Apply local CLI changes on the Qt thread, respecting the normal service lifecycle."""
+        op = request.get("op")
+        user = self.profile.get("me", {}).get("name")
+        if op == "status":
+            return dict(
+                running=True,
+                signed_in_as=user,
+                worker=self.running(),
+                terminal=bool(self.terminal),
+                desktop=self.sharing(),
+                mounted=list(self.connections),
+                sharing=[Path(p).name for p in self.publishers],
+                folders=[
+                    x["name"]
+                    for x in self.profile.get("locations", [])
+                    if x.get("share")
+                ],
+            )
+        if (
+            self.installing
+            or self.closing
+            or self.pausing
+            or self.setting_up
+            or self.registering
+        ):
+            raise ValueError("The launcher is busy. Try again shortly.")
+        if op == "configure":
+            if (
+                not self.machine
+                or self.machine.get("machine") != request["machine"]
+                or client.desktop_options(self.machine) != request["before"]
+            ):
+                raise ValueError("Settings changed. Reopen the menu.")
+            if self.machine["server"] != self.cfg["server"]:
+                raise ValueError("Select the registered server in Preferences.")
+            previous = request["before"]
+            machine = client.desktop_configuration(self.machine, request["values"])
+            values = machine["managed"]["settings"]
+
+            def apply(resume):
+                if previous["autostart"] != values["autostart"]:
+                    client.gui_autostart(values["autostart"])
+                client.private_json(self.key_path, machine)
+                self.machine = machine
+                self.folder_generation += 1
+                if not client.folder_control(machine):
+                    self.apply_folders({}, {}, {})
+                self.agent_work.setChecked(values["commands"])
+                self.timeout.setValue(values["timeout"])
+                self.metrics.setChecked(values["metrics"])
+                self.save_worker_choices()
+                self.load_management()
+                self.next_device_poll = 0
+                self.refresh_controls()
+                self.start_services()
+                self.report("Settings applied from the local CLI.")
+
+            self.pause_for(
+                apply,
+                worker=any(
+                    values[k] != previous[k]
+                    for k in ("worker", "commands", "timeout", "metrics")
+                ),
+                desktop=values["desktop"] != previous["desktop"],
+                terminal=values["terminal"] != previous["terminal"],
+            )
+            return
+        if op == "login":
+            if (
+                self.portal
+                or not self.login.isEnabled()
+                or request["server"] != self.cfg["server"]
+            ):
+                raise ValueError("Check Login and the server in Preferences.")
+            record = client.saved_login(
+                self.path.parent, self.cfg["server"], request["user"], self.machine
+            )
+            if not record:
+                raise ValueError("Missing sign-in for this launcher.")
+            self.username.setText(record["user"])
+            self.stay.setChecked(True)
+            self.cli_mounts = request.get("mount", [])
+            self.sign_in(automatic=True)
+            return
+        if op == "logout":
+            self.resume_at = None
+            if self.portal:
+                self.pause_for(
+                    lambda _: self.finish_sign_out(),
+                    worker=True,
+                    terminal=True,
+                    desktop=True,
+                )
+            return
+        if op in ("restart", "stop", "update"):
+            if self.worker_state.text().startswith("Running"):
+                raise ValueError("Wait for the running job to finish.")
+
+            def restart(_):
+                if op == "stop":
+                    return self.finish_quit(None)
+                self.close_shares()
+                self.lock.unlock()
+                os.execv(sys.executable, [sys.executable, str(self.base / "run.py")])
+
+            def ready(info):
+                if op == "update" and not info:
+                    return
+                self.pause_for(
+                    restart
+                    if op != "update"
+                    else lambda resume: self.install_update(
+                        info, self.update_origin(), resume
+                    ),
+                    worker=True,
+                    terminal=True,
+                    desktop=True,
+                )
+
+            if op == "update":
+                self.background(lambda: updates.check(self.update_origin()), ready)
+            else:
+                C.QTimer.singleShot(200, self, lambda: ready(None))
+            return
+        if op in ("mount", "unmount"):
+            location = next(
+                (
+                    x
+                    for x in self.profile.get("locations", [])
+                    if x.get("share") and x["name"] == request.get("name")
+                ),
+                None,
+            )
+            if not location or not self.portal:
+                raise ValueError(
+                    "Sign in and select a shared folder by its exact name."
+                )
+            if op == "unmount":
+                if self.worker_state.text().startswith("Running"):
+                    raise ValueError("Wait for active work before disconnecting.")
+                if location["name"] in self.managed_shares.values():
+                    raise ValueError("Disconnect this folder in Settings → Machines.")
+                self.forget_location(dict(location, remote=True))
+            else:
+                if client.requirements():
+                    raise ValueError("Run allmachine tools --mount first.")
+                if self.cfg["mode"] == "browser" or self.own_folder(location):
+                    raise ValueError("Choose a remote folder in folder mode.")
+                approval = self.approval(location)
+                if approval not in self.cfg["shares"]:
+                    self.cfg["shares"].append(approval)
+                    self.save()
+                self.auto_mount()
+            return
+        if op in ("publish", "unpublish"):
+            path = request["root"]
+            item = next(
+                (
+                    p
+                    for p in self.cfg["places"]
+                    if p.get("root") == path and p["kind"] == "local"
+                ),
+                None,
+            )
+            if op == "unpublish":
+                if not item or not item.get("publication"):
+                    raise ValueError("No matching locally shared folder.")
+                self.stop_publication(item)
+                item.pop("publication")
+                self.save_local(item)
+                return
+            if (
+                not self.can_publish()
+                or request["user"] != user
+                or request["machine"] != self.machine["machine"]
+            ):
+                raise ValueError("Sign in with folder permissions.")
+            if request["desktop"] and not self.profile.get("desktop_mounts"):
+                raise ValueError("Desktop mounts are unavailable.")
+            if path in self.publishers or item and item.get("publication"):
+                raise ValueError("Folder is already shared.")
+            adding = item is None
+            item = item or dict(kind="local", root=path, name=Path(path).name)
+            item["publication"] = dict(
+                id=secrets.token_hex(16),
+                directory=client.local_folder(path),
+                server=self.portal.url,
+                user=user,
+                machine=self.machine["machine"],
+                desktop=request["desktop"] is True,
+            )
+            self.save_local(item, adding)
+            self.start_publication(item)
+            return
+        raise ValueError("Unknown desktop launcher command.")
+
     def monitor(self):
         data = self.sampler.read()
         for key, (bar, caption) in self.bars.items():
@@ -2330,7 +2632,7 @@ class Window(W.QWidget if W else object):
         snapshot = json.loads(json.dumps(self.machine))
 
         def check():
-            new = client.device_poll(snapshot)
+            new = client.device_poll(snapshot, feedback=self.update_feedback)
             if new["applied"] != state["applied"] and grants["remote_config"]:
                 desired = new["settings"]
                 if desired["terminal"] and not state["settings"]["terminal"]:
@@ -2346,9 +2648,18 @@ class Window(W.QWidget if W else object):
             update = None
             if new["checked"] != state["checked"]:
                 if new["applied"] != state["applied"]:
+                    self.update_feedback = (new["checked"], "settings")
                     new["checked"] = state["checked"]
                 else:
-                    update = updates.check(snapshot["server"])
+                    try:
+                        update = updates.check(snapshot["server"])
+                    except Exception:
+                        self.update_feedback = (new["checked"], "failed")
+                        raise
+                    if not update:
+                        self.update_feedback = None
+            else:
+                self.update_feedback = None
             return new, update
 
         def done(result):
@@ -2366,18 +2677,32 @@ class Window(W.QWidget if W else object):
                 return
             new, update = result
             new.pop("report_once", None)
-            if update and (
-                self.tunnels
-                or self.publishers
-                or self.terminal_state.text().startswith("Terminal in use")
-                or "Viewer connected" in self.screen_state.text()
-                or self.worker_state.text().startswith("Running")
-            ):
-                new["checked"] = state["checked"]
-                update = None
-                self.management_status.setText(
-                    "Update waiting for active connections to close."
-                )
+            restart_folders = new.pop("restart_folders", False)
+            if update:
+                reason = None
+                if self.worker_state.text().startswith("Running"):
+                    reason = "job"
+                elif self.terminal_state.text().startswith("Terminal in use"):
+                    reason = "terminal"
+                elif "Viewer connected" in self.screen_state.text():
+                    reason = "viewer"
+                elif (self.tunnels or self.publishers) and not restart_folders:
+                    reason = "folders"
+                if reason:
+                    self.update_feedback = (new["checked"], reason)
+                    self.management_status.setText(
+                        "Update waiting for "
+                        + {
+                            "job": "active work to finish.",
+                            "terminal": "the terminal to disconnect.",
+                            "viewer": "the viewer to disconnect.",
+                            "folders": "folder connections to close.",
+                        }[reason]
+                    )
+                    if new["checked"] != state["checked"]:
+                        self.next_device_poll = time.monotonic() + 10
+                    return
+                self.update_feedback = None
             changed = new["applied"] != state["applied"]
             if new == state:
                 return
@@ -2404,12 +2729,14 @@ class Window(W.QWidget if W else object):
                 self.load_management()
                 self.refresh_controls()
                 if update:
+                    request_id = new["checked"]
 
                     def failed_update():
                         # Do not acknowledge an update that failed to install.
                         self.machine["managed"]["checked"] = state["checked"]
                         client.private_json(self.key_path, self.machine)
-                        self.next_device_poll = time.monotonic() + 120
+                        self.update_feedback = (request_id, "failed")
+                        self.next_device_poll = time.monotonic() + 15
                         self.start_services()
 
                     self.install_update(update, machine["server"], failed_update)
@@ -3519,6 +3846,12 @@ def run():
         return
     window = Window(base, folder, site)
     window.lock = lock
+    try:
+        if base == Path.home() / ".local/share/allmachine":
+            install_command()
+        start_control(window)
+    except (OSError, ValueError) as exc:
+        window.report("Local CLI unavailable. " + str(exc), True)
     app.aboutToQuit.connect(window.close_shares)
     window.show()
     app.exec()

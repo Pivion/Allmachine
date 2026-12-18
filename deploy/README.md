@@ -165,10 +165,16 @@ Admins can check **Register and start this machine during installation**, choose
 
 - **Automatic startup** uses an application menu entry in the graphical user's autostart directory or a systemd user unit on a headless server. A user service starts when the user's systemd manager starts. For boot before login, a system administrator can enable lingering for the chosen Linux account. The installer leaves host login policy alone.
 - **Remote configuration** lets an admin change all supported service options, including those initially disabled. This includes startup, resource reporting, worker commands, time limits, terminal access and graphical desktop sharing. Terminal and command access can control files anywhere the Linux user has access. Choose this only for trusted administrators. Local dependencies and Linux display permission still apply.
-- **Remote updates** separately allows an admin to request installation of a newer launcher from its configured server. The updater checks the release version, HTTPS origin and SHA-256 digest. The server must have launcher updates enabled. Active jobs, terminals, mounted folders or viewers can delay installation.
+- **Remote updates** separately allows an admin to request installation of a newer launcher from its configured server. The updater checks the release version, HTTPS origin and SHA-256 digest. The server must have launcher updates enabled. The Machines page refreshes its status automatically. Launchers wait for active jobs, terminal sessions, viewers and temporary folder sessions. Starting with 0.6.5 the dashboard asks you to save open files before an update can interrupt mounted or published folders. A saved sign-in restores remembered folders when possible. A temporary sign-in may need to be repeated. On older graphical launchers, use **Preferences → Check for updates** locally if an open folder prevents a remote update.
 - Account credentials, connection settings, enrollment keys and the two dashboard permissions stay under local control. Use **Preferences → Machine** or `allmachine config-menu` on the machine to change permissions. Without remote configuration, the service settings stay local.
 
 Use **Settings → Machines** to configure or request an update on machines that have granted the corresponding permission. Launchers contact the dashboard periodically, so allow a few seconds. A paused or offline service picks up saved changes when running again. Revoke a lost registration by rotating or removing its key.
+
+### Shared command line
+
+Both launcher installers include the `allmachine` command in `~/.local/bin`. An upgraded graphical launcher installs the command at its next start. If a separate CLI already has that name, use `allmachine-gui` to control the graphical installation. The existing command stays untouched.
+
+Use `allmachine --help` for the installed variant. On a desktop, `allmachine status` shows the GUI's registration and active services. `allmachine config-menu` uses that same registration and includes remote desktop. `allmachine login` can sign the running GUI in. Use `allmachine run --mount Projects` or `allmachine run --publish ~/Projects/Game` with the GUI running, or manage local parent approvals with `allmachine approve-root ~/Projects`. Desktop service commands start, stop or restart the GUI. `allmachine update` updates both the GUI and its command line. The GUI handles the worker and mounts, so there is no second registration or background worker. With the GUI stopped, a saved configuration applies on the next launch. The live control socket accepts only the same Linux user.
 
 ### Headless Linux servers
 
@@ -195,7 +201,7 @@ After installation, run `allmachine config-menu` over SSH. Use the arrow keys to
 | `allmachine update --check` | Check the configured server. Use `allmachine update` to install a newer version. |
 | `allmachine forget` | Forget the local registration after stopping the launcher. |
 
-Run one worker per machine ID. The configured installer starts a systemd user service where available. Leave that service running for `allmachine login` and dashboard management. On an upgrade from 0.6.3, the login command recognizes the original unmodified unit and updates it so the Linux FUSE helper can mount folders. Restart the user service once when prompted and idle. Worker commands and terminal processes still run with Linux no-new-privileges enabled. Custom service files stay untouched.
+Run one worker per machine ID. The configured installer starts a systemd user service where available. Leave that service running for `allmachine login` and dashboard management. On an upgrade from 0.6.3, the login command recognizes the original unmodified unit and updates it so the Linux FUSE helper can mount folders. Restart the user service once when prompted and idle. Worker commands and, by default, headless terminals still run with Linux no-new-privileges enabled. Custom service files stay untouched.
 
 For foreground use, stop the service with `allmachine service stop`, then use `allmachine run` with folder options. The launcher remembers connections and confirmed publications for that account and registration when persistent sign-in is available. Use `--once` for temporary choices. Ctrl+C closes mounts and lets the active command finish. Restart your service with `allmachine service start` when done. Folder mounts need SSHFS, FUSE and a private Linux runtime directory. A user service starts when the user's service manager starts. Boot-time access without an interactive login depends on the system's user-service configuration.
 
@@ -209,6 +215,10 @@ For foreground use, stop the service with `allmachine service stop`, then use `a
 Remote configuration also grants admins the power to enable a terminal and worker commands as the local Linux user. Parent approvals constrain the folder sharing controls. They cannot restrict what a shell running as that user can access. Enable remote configuration only for trusted administrators.
 
 ### Open a browser terminal
+
+The headless client uses Linux no-new-privileges by default for worker commands and terminal shells. This prevents normal sudo elevation. A trusted machine owner can opt into the account's normal privilege policy for **the terminal only** in `allmachine config-menu` or with `allmachine terminal-sudo enable`. Check with `allmachine terminal-sudo status` and revert with `allmachine terminal-sudo disable`. Changing this setting can disconnect the terminal. If the CLI reports an older service unit was migrated, run `allmachine service restart` when idle. Custom systemd restrictions remain in effect.
+
+This setting is local to the headless installation. The dashboard configuration API cannot change it. The launcher continues running as the same non-root Linux user. Existing sudo password requirements, passwordless rules and access to other privileged programs apply to everyone with that terminal. Use only a trusted HTTPS dashboard. Allmachine does not change sudoers. Anyone already allowed to run commands as this user can also modify the user's files and settings.
 
 Choose **Remote terminal → Install terminal tools** and enable access on a registered graphical launcher, or use the headless configuration menu. The installer can set this up during enrollment. Select a machine on the HTTPS dashboard and choose **Open terminal**. The server allows only admins by default. Change that under **Settings → General → Open client terminals**.
 

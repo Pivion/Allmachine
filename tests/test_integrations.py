@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -338,6 +339,227 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publication(id="d" * 32)
 
+    def test_update_feedback_and_acknowledgement(self):
+        poll = dict(
+            machine="testpc",
+            kind="cli",
+            key=KEY,
+            version=updates.VERSION,
+            applied=0,
+            checked=0,
+            remote_config=True,
+            remote_updates=True,
+            settings={k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")},
+        )
+        self.post("device-poll", poll)
+        self.post(
+            "device-config",
+            dict(
+                machine="testpc",
+                op="configure",
+                settings=dict(poll["settings"], terminal_sudo=True),
+            ),
+            400,
+        )
+        self.post(
+            "device-config", dict(machine="testpc", op="update", restart_folders=True)
+        )
+
+        def status():
+            return self.admin.get("/api/device-status").json()["installations"][
+                "testpc"
+            ]
+
+        self.assertEqual(self.browser.get("/api/device-status").status_code, 401)
+        self.post("device-poll", dict(poll, update_request=0, update_status="job"))
+        self.assertNotIn("update_status", status())
+        request = self.post(
+            "device-poll", dict(poll, update_request=1, update_status="terminal")
+        )
+        self.assertTrue(request["restart_folders"])
+        self.assertEqual(status()["update_status"], "terminal")
+        self.post(
+            "device-poll",
+            dict(poll, update_request=1, update_status="unknown or sensitive"),
+        )
+        self.assertEqual(status()["update_status"], "terminal")
+        self.post("device-poll", dict(poll, checked=1))
+        self.assertNotIn("update_status", status())
+        self.assertNotIn("restart_folders", status())
+        self.assertEqual(status()["checked"], status()["update"])
+
+    def test_terminal_sudo_is_local_only_and_preserves_service_customizations(self):
+        machine = dict(
+            machine="testpc",
+            token=KEY,
+            server=URL,
+            managed=dict(settings=dict(terminal=True), grants={}),
+        )
+        unit = self.root / "unit"
+        binary = self.root / "allmachine"
+        binary.touch()
+        with (
+            patch.object(headless, "UNIT", unit),
+            patch.object(headless, "BIN", binary),
+            patch.object(headless, "KEY", self.root / "machine.json"),
+            patch.object(headless, "systemctl") as ctl,
+        ):
+            unit.write_text(headless.OLD_SERVICE)
+            headless.set_terminal_sudo(machine, True)
+            self.assertEqual(unit.read_text(), headless.SERVICE)
+            ctl.assert_called_once_with("daemon-reload")
+            self.assertTrue(headless.key()["terminal_sudo"])
+            self.assertNotIn("terminal_sudo", headless.options(headless.key()))
+            unit.write_text("custom")
+            headless.set_terminal_sudo(machine, False)
+            self.assertFalse(headless.key()["terminal_sudo"])
+            self.assertEqual(unit.read_text(), "custom")
+
+    def test_worker_and_terminal_thread_policies(self):
+        import queue
+
+        def flag():
+            return next(
+                int(s.split()[1])
+                for s in Path("/proc/thread-self/status").read_text().splitlines()
+                if s.startswith("NoNewPrivs:")
+            )
+
+        reports = queue.Queue()
+
+        def worker(config, stop, notify):
+            reports.put(("worker", flag()))
+            stop.wait(10)
+
+        def terminal(session, machine, cert, notify):
+            reports.put(("terminal", flag()))
+            session.stop_event.wait(10)
+
+        settings = dict(headless.DEFAULTS, terminal=True, worker=True)
+        machine = dict(
+            machine="testpc",
+            token=KEY,
+            server=URL,
+            managed=dict(settings=settings, grants={}),
+        )
+        runtime = headless.Runtime(machine, headless.parser().parse_args(["run"]))
+        with (
+            patch.object(client, "terminal_requirements", return_value=[]),
+            patch.object(client, "start_worker", side_effect=worker),
+            patch.object(
+                client.TerminalShare, "serve", autospec=True, side_effect=terminal
+            ),
+        ):
+            try:
+                runtime.apply()
+                self.assertEqual(
+                    dict(reports.get(timeout=3) for _ in range(2)),
+                    {"worker": 1, "terminal": 1},
+                )
+                machine["terminal_sudo"] = True
+                runtime.apply()
+                self.assertEqual(reports.get(timeout=3), ("terminal", flag()))
+                runtime.stop_worker()
+                runtime.apply()
+                self.assertEqual(reports.get(timeout=3), ("worker", 1))
+                machine["terminal_sudo"] = False
+                runtime.apply()
+                self.assertEqual(reports.get(timeout=3), ("terminal", 1))
+            finally:
+                runtime.stop_worker()
+                runtime.stop_terminal()
+
+    def test_graphical_installation_bundles_cli_and_preserves_existing_command(self):
+        from allmachine.download import client_zip
+
+        base = self.root / ".local/share/allmachine"
+        base.mkdir(parents=True)
+        env = dict(
+            os.environ,
+            HOME=str(self.root),
+            PYTHONPATH=str(base),
+            QT_QPA_PLATFORM="offscreen",
+        )
+        with ZipFile(io.BytesIO(client_zip(URL, None))) as archive:
+            for name in archive.namelist():
+                target = base / Path(name).relative_to("Allmachine")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(name))
+
+        def install():
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from allmachine.linux import install_command; install_command()",
+                ],
+                cwd=base,
+                env=env,
+                check=True,
+            )
+
+        install()
+        binary = self.root / ".local/bin/allmachine"
+
+        def run(*args):
+            return subprocess.check_output(
+                [str(binary), *args], cwd=self.root, env=env, text=True
+            )
+
+        self.assertIn("config-menu", run("--help"))
+        self.assertNotIn("terminal-sudo", run("--help"))
+        self.assertIn(updates.VERSION, run("--version"))
+        client.private_json(
+            self.root / ".config/allmachine/machine.json",
+            dict(machine="existing", server=URL, token=KEY),
+        )
+        data = run("status")
+        self.assertNotIn(KEY, data)
+        self.assertEqual(json.loads(data)["machine"], "existing")
+        self.assertFalse((self.root / ".config/allmachine/cli").exists())
+        binary.unlink()
+        binary.write_text("unrelated")
+        install()
+        self.assertEqual(binary.read_text(), "unrelated")
+        self.assertTrue(binary.with_name("allmachine-gui").is_symlink())
+
+    def test_headless_update_wait_and_reconnect(self):
+        self.enterContext(patch.object(headless, "KEY", self.root / "machine.json"))
+        machine = dict(
+            server=URL,
+            machine="testpc",
+            token=KEY,
+            managed=dict(
+                kind="cli",
+                settings=dict(autostart=False),
+                grants=dict(remote_config=False, remote_updates=True),
+                applied=0,
+                checked=0,
+            ),
+        )
+        client.private_json(headless.KEY, machine)
+        runtime = headless.Runtime(machine, headless.parser().parse_args(["run"]))
+        runtime.folders.tunnels["x"] = object()
+
+        def poll(machine, **_):
+            return dict(machine["managed"], checked=1, restart_folders=True)
+
+        with (
+            patch.object(client, "device_poll", side_effect=poll),
+            patch.object(headless, "upgrade", return_value=True) as upgrade,
+        ):
+            runtime.terminal_status = "Terminal in use"
+            runtime.poll()
+            self.assertEqual(runtime.update_feedback, (1, "terminal"))
+            self.assertFalse(runtime.reexec)
+            self.assertEqual(headless.key()["managed"]["checked"], 0)
+            upgrade.assert_called_once_with(machine, check=True)
+            runtime.terminal_status = "Ready"
+            runtime.poll()
+            self.assertTrue(runtime.reexec)
+            self.assertEqual(headless.key()["managed"]["checked"], 1)
+            self.assertNotIn("restart_folders", headless.key()["managed"])
+
     def test_local_settings_ignore_unsolicited_remote_changes(self):
         settings = {k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")}
         managed = dict(
@@ -458,3 +680,11 @@ class IntegrationTests(unittest.TestCase):
                     session.receive_bytes()
                 with self.assertRaises(WebSocketDisconnect):
                     host.receive_bytes()
+                # Reply to the close frame as the launcher does. Exiting the
+                # test context before the relay unregisters cancels its task.
+                host.close(1000)
+                for _ in range(100):
+                    if "testpc" not in self.app.state.queue.terminals:
+                        break
+                    time.sleep(0.01)
+                self.assertNotIn("testpc", self.app.state.queue.terminals)

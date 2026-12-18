@@ -1,0 +1,180 @@
+"""Apply a validated application selection to this desktop's disposable layer."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from allmachine.applications import (
+    BASE,
+    BUNDLED,
+    UBUNTU,
+    installed_packages,
+    validate_packages,
+)
+from allmachine.desktop_spec import BRIDGE
+
+MARKER = Path("/var/lib/allmachine/installed-apps.json")
+
+
+def report(text):
+    tmp = BRIDGE / "install.tmp"
+    tmp.write_text(text)
+    tmp.replace(BRIDGE / "install.txt")
+    print(text, flush=True)
+
+
+def run(*command):
+    subprocess.run(
+        command,
+        check=True,
+        timeout=700,
+        cwd="/",
+        env={
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": "/root",
+            "LC_ALL": "C.UTF-8",
+            "DEBIAN_FRONTEND": "noninteractive",
+            "NEEDRESTART_MODE": "a",
+        },
+    )
+
+
+def vendor_source(folder, name, key_url, fingerprint, url, suite):
+    key = folder / (name + ".asc")
+    run(
+        "curl",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "2",
+        "-fsSL",
+        key_url,
+        "-o",
+        str(key),
+    )
+    result = subprocess.check_output(
+        ["gpg", "--batch", "--show-keys", "--with-colons", str(key)], text=True
+    )
+    records = result.splitlines()
+    if (
+        sum(s.startswith("pub:") for s in records) != 1
+        or next(s.split(":")[9] for s in records if s.startswith("fpr:")) != fingerprint
+    ):
+        raise ValueError("Unexpected package signing key")
+    key.chmod(0o644)
+    (folder / (name + ".list")).write_text(
+        f"deb [arch=amd64 signed-by={key}] {url} {suite} main\n"
+    )
+
+
+def install(missing):
+    with tempfile.TemporaryDirectory(prefix="desktop-packages-", dir="/var/tmp") as tmp:
+        folder = Path(tmp)
+        folder.chmod(0o755)
+        shutil.copyfile(UBUNTU, folder / "ubuntu.sources")
+        args = sorted(missing)
+        if "code" in missing:
+            vendor_source(
+                folder,
+                "vscode",
+                "https://packages.microsoft.com/keys/microsoft.asc",
+                "BC528686B50D79E339D3721CEB3E94ADBE1229CF",
+                "https://packages.microsoft.com/repos/code",
+                "stable",
+            )
+        if "claude-desktop" in missing:
+            vendor_source(
+                folder,
+                "claude",
+                "https://downloads.claude.ai/claude-desktop/key.asc",
+                "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+                "https://downloads.claude.ai/claude-desktop/apt/stable",
+                "stable",
+            )
+        if "chatgpt" in missing:
+            archive = folder / "chatgpt.deb"
+            run(
+                "curl",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--retry",
+                "2",
+                "-fsSL",
+                "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb",
+                "-o",
+                str(archive),
+            )
+            if (
+                subprocess.check_output(
+                    ["dpkg-deb", "-f", archive, "Package"], text=True
+                ).strip()
+                != "chatgpt"
+            ):
+                raise ValueError("Unexpected Codex package")
+            args[args.index("chatgpt")] = str(archive)
+        sources = folder / "sources"
+        sources.mkdir()
+        for source in [*folder.glob("*.list"), *folder.glob("*.sources")]:
+            source.rename(sources / source.name)
+        opts = [
+            "apt-get",
+            "-o",
+            "Dir::Etc::sourcelist=-",
+            "-o",
+            "Dir::Etc::sourceparts=" + str(sources),
+            "-o",
+            "Acquire::Retries=2",
+            "-o",
+            "Acquire::http::Timeout=30",
+        ]
+        run(*opts, "update", "--error-on=any")
+        # Never pass unchecked package expressions (including apt's regex fallback).
+        for name in missing - {"chatgpt"}:
+            cache = subprocess.check_output(
+                ["apt-cache", *opts[1:], "show", "--no-all-versions", name],
+                text=True,
+                errors="replace",
+            )
+            if "Package: " + name not in cache.splitlines():
+                raise ValueError("Package unavailable")
+        run(*opts, "install", "--no-install-recommends", "--no-remove", "-y", *args)
+        run("apt-get", "clean")
+
+
+def plan(apps, installed):
+    wanted = set(validate_packages(apps))
+    removable = (BASE | BUNDLED) - {"hermes"}
+    remove = (installed & removable) - wanted
+    if "vim" in remove:
+        remove.update(installed & {"vim-common", "vim-runtime"})
+    missing = wanted - installed - {"hermes"}
+    if "hermes" in wanted:
+        missing.update(
+            {"build-essential", "git", "pkg-config", "libsecret-1-0"} - installed
+        )
+    return remove, missing
+
+
+def configure():
+    choices = validate_packages(json.loads(os.environ["DESKTOP_APPS"]))
+    if MARKER.is_file() and json.loads(MARKER.read_text()) == choices:
+        report("Ready")
+        return
+    remove, missing = plan(choices, installed_packages())
+    if remove:
+        report("Removing unselected applications")
+        run("dpkg", "--remove", *sorted(remove))
+    if missing:
+        report("Installing " + ", ".join(sorted(missing))[:220])
+        install(missing)
+    if any(plan(choices, installed_packages())):
+        raise RuntimeError("The chosen applications require conflicting packages")
+    MARKER.write_text(json.dumps(choices))
+    report("Ready")

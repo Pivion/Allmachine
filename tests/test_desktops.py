@@ -20,7 +20,7 @@ OPTIONS = dict(
     cores=2,
     memory=4,
     workspace=False,
-    hermes=False,
+    apps=[],
     node="",
     render=False,
     encode=False,
@@ -114,7 +114,7 @@ class EngineBoundary(unittest.TestCase):
             dict(Image="other"),
             dict(Mounts=["/:/host"]),
             dict(workspace=1),
-            dict(hermes=0),
+            dict(apps=["not valid"]),
         ):
             with self.assertRaises(ValueError):
                 self.spec(**overrides)
@@ -135,6 +135,71 @@ class EngineBoundary(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.home("main")
 
+    def test_purge_rejects_attached_and_foreign_volumes(self):
+        controller = Controller.__new__(Controller)
+        controller.project = "test"
+        request = dict(op="purge", id=KEY)
+        with (
+            patch.object(controller, "owned", return_value={KEY: {}}),
+            patch("deploy.container.manager.engine") as engine,
+        ):
+            with self.assertRaises(ValueError):
+                controller.perform(request)
+            engine.assert_not_called()
+        with (
+            patch.object(controller, "owned", return_value={}),
+            patch(
+                "deploy.container.manager.engine",
+                return_value=dict(Driver="local", Labels={}),
+            ) as engine,
+        ):
+            with self.assertRaises(ValueError):
+                controller.perform(request)
+            engine.assert_called_once_with(
+                "GET", "/volumes/test_home-" + KEY, missing=True
+            )
+            with self.assertRaises(ValueError):
+                controller.perform(dict(request, volume="other"))
+            with self.assertRaises(ValueError):
+                controller.perform(dict(request, id="../dashboard-data"))
+
+    def test_packages_have_no_apt_or_shell_syntax(self):
+        for bad in [
+            "--fix-broken",
+            "../foo",
+            "path/to/app",
+            "git-",
+            "curl+",
+            "sed;echo",
+            "a*",
+            "git:amd64",
+            "code=5",
+            "$(id)",
+            "https://example.com/",
+            "foo bar",
+            None,
+        ]:
+            with self.assertRaises(ValueError):
+                self.spec(apps=[bad])
+        with self.assertRaises(ValueError):
+            self.spec(apps=["code", "code"])
+
+    def test_app_plan_only_removes_desktop_apps(self):
+        from deploy.container.app_setup import plan
+
+        installed = {
+            "google-chrome-stable",
+            "git",
+            "firefox",
+            "chatgpt",
+            "bash",
+            "python3",
+            "libc6",
+        }
+        remove, missing = plan(["firefox", "code", "micro"], installed)
+        self.assertEqual(remove, {"google-chrome-stable", "chatgpt"})
+        self.assertEqual(missing, {"code", "micro"})
+
 
 class DesktopIntegration(unittest.TestCase):
     def setUp(self):
@@ -153,6 +218,9 @@ class DesktopIntegration(unittest.TestCase):
         def fake(request):
             if request["op"] == "list":
                 return dict(self.running)
+            if request["op"] in ("delete", "purge"):
+                self.running.pop(request["id"], None)
+                return {}
             self.running[request["id"]] = dict(
                 state="exited" if request["op"] == "stop" else "running",
                 health="healthy",
@@ -253,3 +321,131 @@ class DesktopIntegration(unittest.TestCase):
             ),
             400,
         )
+
+    def test_catalog_persistence_permissions_and_recreate(self):
+        app = dict(op="add-app", name="Micro editor", package="micro")
+        self.post("desktops", app, 403, self.op)
+        with patch("allmachine.applications.ubuntu_package", return_value=False):
+            self.post("desktops", app, 400)
+        with patch("allmachine.applications.ubuntu_package", return_value=True):
+            self.post("desktops", app)
+            self.post("desktops", app, 400)
+        prefs = self.c.get("/api/settings").json()["desktops"]
+        self.assertIn("micro", [x["id"] for x in prefs["catalog"]["entries"]])
+        self.assertIn("google-chrome-stable", prefs["catalog"]["defaults"])
+        create = dict(
+            op="create",
+            access="admin",
+            name="Dev",
+            options=dict(OPTIONS, apps=["micro", "code", "firefox"]),
+        )
+        key = self.post("desktops", create).json()["id"]
+        self.assertIn(
+            "micro", Desktops(self.path, self.gpu).items[key]["options"]["apps"]
+        )
+        recreate = dict(
+            create,
+            id=key,
+            op="recreate",
+            options=dict(OPTIONS, apps=["google-chrome-stable", "chatgpt"]),
+        )
+        with patch.object(self.d, "call", wraps=self.d.call) as manager:
+            self.post("desktops", recreate)
+            self.assertTrue(
+                any(c.args[0]["op"] == "apply" for c in manager.call_args_list)
+            )
+        self.assertNotIn("micro", self.d.items[key]["options"]["apps"])
+        self.assertIn("chatgpt", self.d.items[key]["options"]["apps"])
+        self.post(
+            "desktops",
+            dict(recreate, options=dict(OPTIONS, apps=["unknown-package"])),
+            400,
+        )
+
+    def test_base_packages_do_not_exhaust_selection_limit(self):
+        from allmachine.applications import MAX_APPS
+
+        catalog = self.d.catalog
+        required = {f"base{i}" for i in range(MAX_APPS + 1)}
+        catalog.pinned.update(required)
+        opts = catalog.options(dict(OPTIONS, apps=[*required, "chatgpt"]))
+        self.assertEqual(opts["apps"], ["chatgpt"])
+        visible = self.d.visible({"role": "admin"}, admin=True)
+        self.assertTrue(required.issubset(visible[0]["options"]["apps"]))
+        self.assertFalse(required.intersection(self.d.items["main"]["options"]["apps"]))
+
+    def test_failed_first_install_can_be_fixed(self):
+        from starlette.exceptions import HTTPException
+
+        create = dict(op="create", access="admin", name="Retry", options=OPTIONS)
+
+        def fail_start(request):
+            if request["op"] == "list":
+                return {}
+            raise HTTPException(409, "Installation failed.")
+
+        with patch.object(self.d, "call", side_effect=fail_start):
+            self.post("desktops", create, 409)
+        saved = Desktops(self.path, self.gpu).items
+        key = next(k for k in saved if k != "main")
+        self.assertTrue(saved[key]["stopped"])
+        self.assertEqual(saved[key]["name"], "Retry")
+        self.post("desktops", dict(create, op="recreate", id=key))
+        self.assertIn(key, self.running)
+        self.assertFalse(self.d.items[key]["stopped"])
+
+    def test_delete_while_busy_and_permanent_confirmation(self):
+        delete = dict(op="delete", id="main", confirm="Agent desktop")
+        self.post("desktops", delete, 403, self.op)
+        self.post("desktops", dict(delete, permanent="true"), 400)
+        self.post("desktops", dict(delete, permanent=True, confirm="different"), 400)
+        with transaction(self.path) as db:
+            db.execute("INSERT INTO jobs(machine,status) VALUES('pc','running')")
+        self.post("desktops", delete, 409)
+        self.assertFalse(self.d.items["main"].get("deleted"))
+
+    def test_delete_restore_and_permanently_remove(self):
+        other = self.post(
+            "desktops", dict(op="create", name="Lab", access="admin", options=OPTIONS)
+        ).json()["id"]
+        delete = dict(op="delete", id="main", confirm="Agent desktop")
+        self.post("desktops", delete)
+        self.assertTrue(Desktops(self.path, self.gpu).items["main"]["deleted"])
+        self.assertFalse(self.d.allowed("main", self.creds))
+        self.assertIsNone(self.c.get("/api/settings").json()["graphics"])
+        self.assertEqual(
+            self.c.get("/api/state").json()["desktop"], "/desktop-" + other + "/"
+        )
+        self.assertIsNone(self.op.get("/api/state").json()["desktop"])
+        self.assertEqual(self.c.get("/desktop/asset").status_code, 403)
+        self.post("desktops", dict(op="start", id="main"), 400)
+        self.post("desktops", dict(op="restore", id="main"))
+        self.assertEqual(self.c.get("/api/state").json()["desktop"], "/desktop/")
+        self.post("desktops", delete)
+        self.post("desktops", dict(delete, op="purge"), 400)
+        self.post("desktops", dict(delete, op="purge", permanent=True))
+        self.assertNotIn("main", self.d.items)
+        self.post(
+            "desktops", dict(op="delete", id=other, confirm="Lab", permanent=True)
+        )
+        self.assertFalse(self.c.get("/api/settings").json()["desktops"]["homes"])
+        self.assertEqual(Desktops(self.path, self.gpu).items, {})
+        self.assertIsNone(self.c.get("/api/state").json()["desktop"])
+
+    def test_old_hermes_option_migrates_with_existing_apps(self):
+        import json
+
+        with transaction(self.path) as db:
+            old = dict(self.d.items["main"])
+            old["options"] = dict(OPTIONS, hermes=False)
+            old["options"].pop("apps")
+            db.execute(
+                "UPDATE preferences SET value=? WHERE name='desktops'",
+                (json.dumps({"main": old}),),
+            )
+        apps = Desktops(self.path, self.gpu, bundled=True).items["main"]["options"][
+            "apps"
+        ]
+        self.assertIn("chatgpt", apps)
+        self.assertIn("claude-desktop", apps)
+        self.assertNotIn("hermes", apps)

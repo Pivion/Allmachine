@@ -367,6 +367,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         )
         admin = user and user["role"] == "admin"
         operator = user and user["role"] in ("admin", "operator")
+        current_desktop = managed.default_url(user) if managed and user else desktop
         if request.method == "GET":
             if not user:
                 raise HTTPException(401)
@@ -414,7 +415,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         and sites.general["renew_launchers"],
                         can_publish=shares.permitted(user),
                         desktop_mounts=queue.publications.desktop_enabled(),
-                        desktop=desktop
+                        desktop=current_desktop
                         if sites.permits("desktop_access", user)
                         else None,
                         lan=sites.direct.origin if direct else None,
@@ -471,14 +472,17 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(
                         **state,
                         me=user,
-                        desktop=desktop
+                        desktop=current_desktop
                         if sites.permits("desktop_access", user)
                         else None,
-                        lan_desktop=sites.direct.origin + "/desktop/"
+                        lan_desktop=sites.direct.origin
+                        + (current_desktop if managed else "/desktop/")
                         if sites.direct
+                        and current_desktop
                         and sites.network["lan_enabled"]
                         and sites.permits("desktop_access", user)
                         else None,
+                        has_manager=bool(managed and admin),
                         desktops=managed.visible(user)
                         if managed and sites.permits("desktop_access", user)
                         else [],
@@ -543,7 +547,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 return Response(
                     client_zip(
                         client_origin,
-                        desktop if not demo else site.origin,
+                        current_desktop if not demo else site.origin,
                         sites.network["primary"]
                         if sites.network["primary"].startswith("https://")
                         else None,

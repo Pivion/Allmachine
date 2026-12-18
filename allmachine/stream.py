@@ -44,7 +44,10 @@ class Desktop:
 
     def allowed(self, conn):
         user = self.accounts.user(conn.cookies.get(conn.state.site.cookie, ""))
-        if self.managed and not self.managed.allowed(self.target(conn), user):
+        if self.managed and (
+            self.managed.pending == self.target(conn)
+            or not self.managed.allowed(self.target(conn), user)
+        ):
             return False
         return self.sites.resolve(conn) == conn.state.site and self.sites.permits(
             "desktop_access", user

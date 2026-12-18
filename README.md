@@ -25,6 +25,10 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 
 Choose **Settings → Desktops → New desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
 
+Use **Choose apps** when creating a desktop. **App catalog → Add application** adds a named Ubuntu package to the choices for this installation. To change applications later, choose **Recreate** on that desktop. Recreating closes its windows and rebuilds the system layer while preserving the home volume and shared folders.
+
+**Delete** keeps the home by default. Choose **Restore** under **Saved homes** to start a new container with the same files and application choices. Permanent deletion requires typing the desktop name. See [desktop and app management](deploy/README.md#desktop-applications-and-ubuntu-packages) for storage and package details.
+
 Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allmachine brief` command prints the guide and live environment. For development on Allmachine itself see [AGENTS.md](AGENTS.md).
 
 ## GPU acceleration
@@ -92,4 +96,4 @@ python3 -m venv .venv
 ./demo --port 8791
 ```
 
-Only the optional bundled profile downloads vendor apps and installs Hermes into the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).
+The bundled profile includes Codex and Claude by default. The dashboard can install optional vendor applications on individual desktops, including Hermes in the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).

@@ -9,6 +9,7 @@ import time
 from starlette.exceptions import HTTPException
 
 from .accounts import transaction
+from .applications import Catalog
 from .common import label
 from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
 
@@ -16,7 +17,7 @@ from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
 def manager(request):
     try:
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(100 if request["op"] != "list" else 4)
+            sock.settimeout(940 if request["op"] != "list" else 4)
             sock.connect(str(CONTROL))
             sock.sendall(json.dumps(request).encode() + b"\n")
             reply = json.loads(sock.makefile("rb").readline(32768))
@@ -34,6 +35,9 @@ class Desktops:
         self.path = path
         self.call = call
         self.nodes = graphics.nodes
+        self.catalog = Catalog(path, bundled)
+        self.progress = None
+        self.last_error = ""
         self.lock = threading.Lock()
         self.status = {}
         self.online = False
@@ -54,14 +58,16 @@ class Desktops:
                             cores=0,
                             memory=0,
                             workspace=True,
-                            hermes=bundled,
+                            apps=self.catalog.defaults(main=True),
                             **graphics.active,
                         ),
                     )
                 )
             )
         for item in self.items.values():
-            item["options"].setdefault("hermes", bundled)
+            if "apps" not in item["options"]:
+                item["options"].setdefault("hermes", bundled)
+            item["options"] = self.catalog.options(item["options"])
         self.save(self.items)
 
     def save(self, items):
@@ -75,8 +81,22 @@ class Desktops:
     def allowed(self, key, user):
         item = self.items.get(key)
         return bool(
-            user and item and (user["role"] == "admin" or item["access"] == "shared")
+            user
+            and item
+            and not item.get("deleted")
+            and (user["role"] == "admin" or item["access"] == "shared")
         )
+
+    def default_url(self, user):
+        # The original desktop can be removed. Older launcher links then use
+        # the first remaining desktop accessible to the signed-in user.
+        return next(
+            ("/" + prefix(key) + "/" for key in self.items if self.allowed(key, user)),
+            None,
+        )
+
+    def active_count(self):
+        return sum(not item.get("deleted") for item in self.items.values())
 
     def refresh(self):
         try:
@@ -93,8 +113,12 @@ class Desktops:
             try:
                 with self.lock:
                     self.refresh()
-                    if "main" not in self.status and not self.items["main"].get(
-                        "stopped"
+                    default = self.items.get("main")
+                    if (
+                        default
+                        and not default.get("deleted")
+                        and not default.get("stopped")
+                        and "main" not in self.status
                     ):
                         self.call(
                             dict(
@@ -134,7 +158,10 @@ class Desktops:
             )
             if admin:
                 row.update(
-                    options=item["options"],
+                    options=dict(
+                        item["options"],
+                        apps=sorted(set(item["options"]["apps"]) | self.catalog.pinned),
+                    ),
                     access=item["access"],
                     outdated=state.get("outdated", False),
                 )
@@ -142,15 +169,32 @@ class Desktops:
         return result
 
     def describe(self, user):
+        progress = self.progress
+        if progress:
+            try:
+                note = (BUS / progress["id"] / "install.txt").read_text()[:240]
+                if note != "Ready":
+                    progress = dict(progress, step=note)
+            except OSError:
+                pass
         return dict(
+            catalog=self.catalog.describe(),
+            progress=progress,
             items=self.visible(user, admin=True),
+            homes=[
+                dict(id=k, name=v["name"])
+                for k, v in self.items.items()
+                if v.get("deleted")
+            ],
             nodes=self.nodes,
             online=self.online,
-            error=self.error,
+            error=self.last_error or self.error,
             limit=LIMIT,
         )
 
     def graphics(self):
+        if "main" not in self.items or self.items["main"].get("deleted"):
+            return None
         options = self.items["main"]["options"]
         try:
             probe = json.loads((BUS / "main" / "graphics-status.json").read_text())
@@ -168,6 +212,8 @@ class Desktops:
         values = body.get("values")
         if not isinstance(values, dict) or set(values) != {"node", "render", "encode"}:
             raise HTTPException(400, "Invalid GPU options.")
+        if not self.graphics():
+            raise HTTPException(409, "Choose graphics settings on an active desktop.")
         main = self.items["main"]
         if values == self.graphics()["active"]:
             return False
@@ -182,31 +228,100 @@ class Desktops:
         )
         return True
 
+    def check_jobs(self):
+        with transaction(self.path) as db:
+            if db.execute(
+                "SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1"
+            ).fetchone():
+                raise HTTPException(409, "Wait for active jobs to finish.")
+
+    def purge(self, key, item, body):
+        if body.get("permanent") is not True or body.get("confirm") != item["name"]:
+            raise ValueError("Type the desktop name to permanently delete its home.")
+        self.call(dict(op="purge", id=key))
+        self.save({k: v for k, v in self.items.items() if k != key})
+        return dict(id=key)
+
+    def remove(self, key, item, body):
+        if type(body.get("permanent", False)) is not bool:
+            raise ValueError("Choose whether to keep this home.")
+        if body.get("confirm") != item["name"]:
+            raise ValueError("Confirm the current desktop name.")
+        if item["options"]["workspace"]:
+            self.check_jobs()
+        self.pending = key
+        self.call(dict(op="delete", id=key))
+        self.save({**self.items, key: dict(item, deleted=True, stopped=True)})
+        if body.get("permanent"):
+            self.purge(key, item, body)
+        self.refresh()
+        return dict(id=key)
+
+    def provision(self, key, item, action):
+        self.call(dict(op=action, id=key, options=item["options"]))
+        self.save({**self.items, key: dict(item, deleted=False, stopped=False)})
+        self.refresh()
+
+    def provisioning_thread(self, key, item, action):
+        try:
+            self.provision(key, item, action)
+        except HTTPException as exc:
+            self.last_error = f"{item['name']} · {exc.detail}"
+        except Exception as exc:
+            print("Desktop preparation failed", type(exc).__name__, flush=True)
+            self.last_error = "Desktop preparation failed. Check the manager logs."
+        finally:
+            self.progress = None
+            self.pending = None
+            self.lock.release()
+
     def change(self, body):
         if not self.lock.acquire(timeout=2):
             raise HTTPException(409, "The desktop manager is busy. Try again shortly.")
+        deferred = False
         try:
             self.refresh()
             op = body.get("op")
+            self.last_error = ""
+            if op == "add-app":
+                return self.catalog.add(body.get("name"), body.get("package"))
             key = body.get("id")
             if op == "create":
-                if len(self.items) >= LIMIT:
+                if self.active_count() >= LIMIT:
                     raise ValueError("Desktop limit reached.")
                 key = "d" + secrets.token_hex(8)
             elif not valid_id(key) or key not in self.items:
                 raise ValueError("Choose an existing desktop.")
             item = self.items.get(key)
-            if op in ("create", "edit"):
+            if item and item.get("deleted"):
+                if op == "purge":
+                    return self.purge(key, item, body)
+                if op != "restore":
+                    raise ValueError("Choose a saved home to restore.")
+                if self.active_count() >= LIMIT:
+                    raise ValueError("Desktop limit reached.")
+                if any(
+                    v["name"].casefold() == item["name"].casefold()
+                    and not v.get("deleted")
+                    for v in self.items.values()
+                ):
+                    raise ValueError(
+                        "Rename the active desktop with this name before restoring."
+                    )
+                action = "restore"
+            elif op == "delete":
+                return self.remove(key, item, body)
+            elif op in ("create", "edit", "recreate"):
                 name = body.get("name")
                 access = body.get("access")
-                opts = body.get("options")
+                opts = self.catalog.options(body.get("options"))
                 if (
                     not label(name)
                     or len(name) > 48
                     or any(
                         v["name"].casefold() == name.casefold()
                         for k, v in self.items.items()
-                        if k != key
+                        if k != key and not v.get("deleted")
                     )
                 ):
                     raise ValueError(
@@ -223,7 +338,13 @@ class Desktops:
                     )
                 changed = item and item["options"] != opts
                 item = dict(name=name, access=access, options=opts)
-                action = "start" if op == "create" else "apply" if changed else None
+                action = (
+                    "start"
+                    if op == "create"
+                    else "apply"
+                    if changed or op == "recreate"
+                    else None
+                )
                 if not action and self.items[key].get("stopped"):
                     item["stopped"] = True
             elif op in ("start", "stop", "restart", "apply"):
@@ -233,12 +354,31 @@ class Desktops:
             if action in ("stop", "restart", "apply") and (
                 item["options"]["workspace"] or self.items[key]["options"]["workspace"]
             ):
-                with transaction(self.path) as db:
-                    if db.execute(
-                        "SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1"
-                    ).fetchone():
-                        raise HTTPException(409, "Wait for active jobs to finish.")
+                self.check_jobs()
             self.pending = key
+            if action in ("apply", "restore") or (
+                action in ("start", "restart") and key not in self.status
+            ):
+                # Record the random ID before the manager can create a home.
+                # A failed first install remains editable and removable.
+                if op == "create":
+                    self.save({**self.items, key: dict(item, stopped=True)})
+                # Package installations can outlast an HTTP proxy timeout. The
+                # worker keeps the same catalog lock until commit or rollback.
+                if self.call is manager:
+                    self.progress = dict(
+                        id=key, name=item["name"], step="Preparing desktop"
+                    )
+                    thread = threading.Thread(
+                        target=self.provisioning_thread,
+                        args=(key, item, action),
+                        daemon=True,
+                    )
+                    thread.start()
+                    deferred = True
+                    return dict(id=key, pending=True)
+                self.provision(key, item, action)
+                return dict(id=key)
             if action:
                 self.call(dict(op=action, id=key, options=item["options"]))
                 item = dict(item, stopped=action == "stop")
@@ -248,5 +388,6 @@ class Desktops:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         finally:
-            self.pending = None
-            self.lock.release()
+            if not deferred:
+                self.pending = None
+                self.lock.release()

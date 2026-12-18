@@ -71,6 +71,9 @@ def main():
                 dict(
                     location="Allmachine shared server desktop",
                     desktop_id=os.environ.get("DESKTOP_ID", "main"),
+                    desktop_app_choices=json.loads(
+                        os.environ.get("DESKTOP_APPS", "[]")
+                    ),
                     cwd=str(Path.cwd()),
                     default=str(Path.home() / "Projects"),
                     **request(args),

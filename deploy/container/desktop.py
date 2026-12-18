@@ -13,6 +13,8 @@ from pathlib import Path
 from allmachine import graphics
 from allmachine.desktop_spec import BRIDGE, prefix
 
+from . import app_setup
+
 key = os.environ["DESKTOP_ID"]
 gid = int(os.environ.get("PROJECT_GID", "1000"))
 if not 1 <= gid < 2**31:
@@ -96,6 +98,19 @@ async def relay(reader, writer):
 
 
 async def main():
+    try:
+        app_setup.configure()
+    except Exception as exc:
+        step = (
+            (BRIDGE / "install.txt").read_text()
+            if (BRIDGE / "install.txt").is_file()
+            else "Preparing desktop"
+        )
+        app_setup.report("Failed to prepare apps. " + step[:105])
+        print("Desktop package setup failed", type(exc).__name__, flush=True)
+        # Let the manager observe the failure before Docker retries.
+        await asyncio.sleep(4)
+        raise
     keyfile = BRIDGE / "password"
     keyfile.unlink(missing_ok=True)
     fd = os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)

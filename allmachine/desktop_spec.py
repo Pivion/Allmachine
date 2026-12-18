@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+from .applications import validate_packages
+
 CONTROL = Path("/run/allmachine-control/manager.sock")
 BUS = Path("/run/allmachine-desktops")
 BRIDGE = Path("/run/allmachine-desktop")
@@ -26,7 +28,7 @@ def check_limits(data):
         "cores",
         "memory",
         "workspace",
-        "hermes",
+        "apps",
         "node",
         "render",
         "encode",
@@ -36,10 +38,10 @@ def check_limits(data):
         if type(data[key]) is not int or not 0 <= data[key] <= limit:
             raise ValueError(f"Choose {key} between 0 and {limit}.")
     if any(
-        type(data[field]) is not bool
-        for field in ("workspace", "render", "encode", "hermes")
+        type(data[field]) is not bool for field in ("workspace", "render", "encode")
     ):
         raise ValueError("Invalid desktop switches.")
+    validate_packages(data["apps"])
     node = data["node"]
     if not isinstance(node, str) or not re.fullmatch(
         r"(?:/dev/dri/renderD[0-9]{3})?", node

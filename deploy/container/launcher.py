@@ -2,13 +2,14 @@
 """A desktop-native application chooser for the shared Selkies session."""
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "Adwaita")
 home = Path.home()
@@ -74,12 +75,68 @@ for name, cmd in [
         continue
     if cmd[0] == "pcmanfm-qt" and os.environ.get("SHARED_WORKSPACE") != "1":
         continue
-    if os.environ.get("DESKTOP_PROFILE") != "bundled" and cmd[0] != "pcmanfm-qt":
+    if name != "Hermes Desktop" and not shutil.which(cmd[0]):
         continue
     btn = Gtk.Button(label=name)
     btn.set_size_request(340, 48)
     btn.connect("clicked", launch, cmd)
     box.pack_start(btn, False, False, 0)
+
+
+def applications(_):
+    dialog = Gtk.Dialog(title="Installed applications", transient_for=win)
+    dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+    dialog.set_default_size(440, 470)
+    panel = dialog.get_content_area()
+    panel.set_spacing(12)
+    panel.set_border_width(14)
+    # Keep this dialog text-only. Loading theme icons through the sandboxed
+    # SVG loader can abort GTK inside restricted desktop containers.
+    search = Gtk.Entry()
+    search.set_placeholder_text("Find an application")
+    panel.pack_start(search, False, False, 0)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    panel.pack_start(scroll, True, True, 0)
+    rows = Gtk.ListBox()
+    scroll.add(rows)
+    for app in sorted(
+        Gio.AppInfo.get_all(), key=lambda x: x.get_display_name().casefold()
+    ):
+        if not app.should_show() or (app.get_id() or "").startswith("allmachine"):
+            continue
+        row = Gtk.ListBoxRow()
+        row.app = app
+        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        line.set_border_width(7)
+        line.add(Gtk.Label(label=app.get_display_name(), xalign=0))
+        row.add(line)
+        rows.add(row)
+    rows.set_filter_func(
+        lambda row: (
+            search.get_text().casefold() in row.app.get_display_name().casefold()
+        )
+    )
+    search.connect("changed", lambda *_: rows.invalidate_filter())
+
+    def start(_, row):
+        try:
+            row.app.launch([], None)
+            status.set_text("Opening " + row.app.get_display_name() + "…")
+        except GLib.Error as exc:
+            status.set_text("Application could not open. " + exc.message[:120])
+        dialog.response(Gtk.ResponseType.CLOSE)
+
+    rows.connect("row-activated", start)
+    dialog.show_all()
+    search.grab_focus()
+    dialog.run()
+    dialog.destroy()
+
+
+installed_button = Gtk.Button(label="Installed applications")
+installed_button.connect("clicked", applications)
+box.pack_start(installed_button, False, False, 0)
 
 
 def guide(_):

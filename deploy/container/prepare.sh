@@ -8,9 +8,17 @@ if [ "$SHARED_WORKSPACE" = 1 ]; then
     if [ "${MACHINE_FOLDERS:-}" = 1 ] && [ ! -e "Machine folders" ] && [ ! -L "Machine folders" ]; then ln -s /opt/allmachine/machine-folders "Machine folders"; fi
     if [ ! -e Storage ] && [ ! -L Storage ]; then ln -s /opt/allmachine/workspace/locations Storage; fi
 fi
-# All three apps discover user skills in their own persistent home directories.
+# Keep user-managed shortcuts and configuration intact across recreations.
+selected() {
+    case "$1" in
+      codex) test -x /usr/bin/chatgpt ;;
+      claude) test -x /usr/bin/claude-desktop ;;
+      hermes) test "${ENABLE_HERMES:-0}" = 1 ;;
+    esac
+}
 roots=(.agents)
-if [ "$DESKTOP_PROFILE" = bundled ]; then roots+=(.claude .hermes); fi
+if selected claude; then roots+=(.claude); fi
+if selected hermes; then roots+=(.hermes); fi
 for root in "${roots[@]}"; do
     folder="$HOME/$root/skills/allmachine"
     mkdir -p "$folder"
@@ -19,19 +27,23 @@ for root in "${roots[@]}"; do
         touch "$folder/.allmachine-managed"
     fi
 done
-if [ "$DESKTOP_PROFILE" = bundled ]; then
 for app in codex claude hermes; do
-    if [ "$app" = hermes ] && [ "${ENABLE_HERMES:-0}" != 1 ]; then continue; fi
     case "$app" in
       codex) label="Codex · ChatGPT"; cmd="/usr/bin/chatgpt"; icon=chatgpt ;;
       claude) label="Claude Code"; cmd='/usr/bin/claude-desktop "claude://code/new?source=desktop_action"'; icon=claude-desktop ;;
       hermes) label="Hermes Desktop"; cmd="/home/ubuntu/.local/bin/hermes desktop --skip-build"; icon=hermes ;;
     esac
     file=".local/share/applications/allmachine-$app.desktop"
-    printf '%s\n' '[Desktop Entry]' 'Type=Application' "Name=$label" "Exec=$cmd" "Icon=$icon" 'Terminal=false' 'Categories=Development;' > "$file"
-    install -m755 "$file" "Desktop/allmachine-$app.desktop"
+    shortcut="Desktop/allmachine-$app.desktop"
+    if selected "$app"; then
+        printf '%s\n' '[Desktop Entry]' 'Type=Application' "Name=$label" "Exec=$cmd" "Icon=$icon" 'Terminal=false' 'Categories=Development;' > "$file"
+        install -m755 "$file" "$shortcut"
+    else
+        for path in "$file" "$shortcut"; do
+            if [ -f "$path" ] && grep -Fxq "Exec=$cmd" "$path"; then unlink "$path"; fi
+        done
+    fi
 done
-fi
 install -m755 /usr/share/applications/allmachine.desktop Desktop/allmachine.desktop
 update-desktop-database .local/share/applications || true
 (
@@ -44,7 +56,7 @@ update-desktop-database .local/share/applications || true
         sleep 1
     done
 ) &
-if [ "$DESKTOP_PROFILE" != bundled ] || [ "${ENABLE_HERMES:-0}" != 1 ]; then wait; exit 0; fi
+if ! selected hermes; then wait; exit 0; fi
 if [ ! -x "$HOME/.local/bin/hermes" ]; then
     echo "Preparing Hermes Desktop in the persistent agent home."
     curl -fsSL --retry 3 https://hermesagent.com/install.sh -o .cache/allmachine/install-hermes.sh

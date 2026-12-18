@@ -141,7 +141,8 @@ def specification(project, image, server, key, params, home, bus, profile):
         PUBLIC_URL=config["PUBLIC_URL"],
         MACHINE_FOLDERS="1" if any(m["Target"] == MOUNTS for m in mounts) else "0",
         SHARED_WORKSPACE="1" if params["workspace"] else "0",
-        ENABLE_HERMES="1" if params["hermes"] else "0",
+        DESKTOP_APPS=json.dumps(params["apps"]),
+        ENABLE_HERMES="1" if "hermes" in params["apps"] else "0",
         GRAPHICS=json.dumps({k: params[k] for k in ("node", "render", "encode")}),
     )
     host = dict(
@@ -191,10 +192,14 @@ class Controller:
     def name(self, key):
         return f"{self.project}-desktop-{key}"
 
-    def home(self, key):
+    def home(self, key, *, create=True):
+        if not valid_id(key):
+            raise ValueError("Invalid desktop ID.")
         name = self.project + ("_agent-home" if key == "main" else "_home-" + key)
         current = engine("GET", "/volumes/" + name, missing=True)
         if current is None:
+            if not create:
+                return None
             current = engine(
                 "POST",
                 "/volumes/create",
@@ -217,6 +222,32 @@ class Controller:
         ):
             raise ValueError("Desktop home volume belongs to another installation.")
         return name
+
+    def remove_desktop(self, key):
+        # Remove only the container with our project, ID and canonical name.
+        # Never pass Docker's volume removal flag, including on partial retries.
+        old = self.owned().get(key)
+        if old is not None:
+            path = "/containers/" + old["Id"]
+            if old["State"] not in ("created", "exited", "dead"):
+                engine("POST", path + "/stop?t=10")
+            engine("DELETE", path)
+        directory = BUS / key
+        if directory.is_dir() and not directory.is_symlink():
+            for child in (
+                "password",
+                "selkies.sock",
+                "graphics-status.json",
+                "install.txt",
+                "install.tmp",
+            ):
+                (directory / child).unlink(missing_ok=True)
+            try:
+                directory.rmdir()
+            except OSError:
+                # A nonempty directory is never recursively deleted.
+                pass
+        return {}
 
     def spec(self, key, params):
         servers = series({PROJECT: self.project, SERVICE: "allmachine"})
@@ -260,15 +291,32 @@ class Controller:
             }
         key = request.get("id")
         op = request.get("op")
+        if valid_id(key) and set(request) == {"op", "id"}:
+            if op == "delete":
+                return self.remove_desktop(key)
+            if op == "purge":
+                if key in self.owned():
+                    raise ValueError(
+                        "Delete the desktop before removing its saved home."
+                    )
+                # Exact local volume name and ownership labels, never a path
+                # supplied by the caller. Docker refuses any attached volume.
+                name = self.home(key, create=False)
+                if name:
+                    engine("DELETE", "/volumes/" + name)
+                return {}
         if (
             not valid_id(key)
-            or op not in ("start", "stop", "restart", "apply")
+            or op not in ("start", "stop", "restart", "apply", "restore")
             or set(request) != {"op", "id", "options"}
         ):
             raise ValueError("Unsupported desktop operation.")
         params = check_limits(request["options"])
         existing = self.owned()
         old = existing.get(key)
+        if op == "restore":
+            if old or not self.home(key, create=False):
+                raise ValueError("Saved desktop home unavailable or already attached.")
         if not old and len(existing) >= LIMIT:
             raise ValueError("Desktop limit reached.")
         name = self.name(key)
@@ -285,18 +333,23 @@ class Controller:
             engine("POST", path + "/rename?name=" + name + "-previous")
         new = None
         try:
+            progress = BUS / key / "install.txt"
+            progress.unlink(missing_ok=True)
             new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
             engine("POST", "/containers/" + new + "/start")
-            if old:
-                for _ in range(40):
-                    state = engine("GET", "/containers/" + new + "/json")["State"]
-                    if state.get("Health", {}).get("Status") == "healthy":
-                        break
-                    if not state["Running"]:
-                        raise RuntimeError("Desktop startup failed.")
-                    time.sleep(1)
-                else:
-                    raise RuntimeError("Desktop readiness timed out.")
+            for _ in range(840):
+                state = engine("GET", "/containers/" + new + "/json")["State"]
+                if state.get("Health", {}).get("Status") == "healthy":
+                    break
+                if progress.is_file() and progress.read_text().startswith("Failed"):
+                    raise RuntimeError(progress.read_text()[:145])
+                if not state["Running"] or state.get("Restarting"):
+                    raise RuntimeError(
+                        "Desktop startup failed. Check the manager logs."
+                    )
+                time.sleep(1)
+            else:
+                raise RuntimeError("Desktop readiness timed out.")
         except Exception:
             if new:
                 engine("DELETE", "/containers/" + new + "?force=1")
@@ -329,8 +382,8 @@ def serve():
                     continue
                 try:
                     peer.settimeout(5)
-                    raw = peer.makefile("rb").readline(4097)
-                    if len(raw) > 4096:
+                    raw = peer.makefile("rb").readline(8193)
+                    if len(raw) > 8192:
                         continue
                     result = {"result": controller.perform(json.loads(raw))}
                 except (ValueError, RuntimeError) as exc:

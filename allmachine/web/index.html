@@ -120,11 +120,20 @@
   <section class="pane" id="desktopPane" hidden>
     <div class="settingHead">
       <h2>Desktops</h2>
-      <div class="controls"><button id="refreshDesktops">Refresh</button><button id="newDesktop" class="primary">+ New desktop</button></div>
+      <div class="controls"><button id="showCatalog">App catalog</button><button id="refreshDesktops">Refresh</button><button id="newDesktop" class="primary">+ New desktop</button></div>
     </div>
     <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts.</p>
     <p id="desktopWarning" hidden></p>
+    <div id="desktopProgress" role="status" hidden></div>
     <div id="desktopList"></div>
+    <section id="savedHomes" hidden>
+      <h3>Saved homes</h3>
+      <p>These desktops have been deleted. Their files and sign-ins still use disk space. Restore a desktop or permanently remove its home.</p>
+      <div id="savedHomeList"></div>
+    </section>
+    <details class="manager-note"><summary>What is Allmachine Manager?</summary>
+      <p>Docker Compose starts the dashboard and manager together. Only the manager has the Docker socket. It creates and maintains the desktops you configure here. Keep it running to create, change, restore or delete desktops.</p>
+    </details>
   </section>
   <section class="pane" id="graphicsPane" hidden>
     <h2>Server graphics</h2>
@@ -160,9 +169,9 @@
       <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
       <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
       <label>Bind address without LAN<input name="bind_address" required></label>
-      <label>Desktop applications<select name="desktop_profile"><option value="clean">Clean desktop · no agents</option><option value="bundled">Codex, Claude Code and Hermes</option></select></label>
+      <label>Default image profile<select name="desktop_profile"><option value="clean">Clean desktop · no agents</option><option value="bundled">Codex, Claude Code and Hermes</option></select></label>
       <label>Additional Ubuntu packages<input name="apt_packages" placeholder="git cmake ninja-build"></label>
-      <small class="wide">Use space-separated package names. Rebuilding keeps the desktop home and its existing user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
+      <small class="wide">Use space-separated package names. Configure individual desktops in Desktops → Recreate. Rebuilding keeps home folders and their user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
       <button class="primary">Download settings</button>
     </form>
     <h3>Attach a host folder</h3>
@@ -241,12 +250,52 @@
     <label class="wide">Graphics device<select name="node"></select></label>
     <label class="check"><input type="checkbox" name="render">GPU rendering</label>
     <label class="check"><input type="checkbox" name="encode">Video encoding</label>
-    <label class="check wide" id="desktopHermes"><input type="checkbox" name="hermes">Set up Hermes in this home (several GiB)</label>
+    <div class="wide apps-summary"><span><strong>Applications</strong><small id="selectionSummary"></small></span><button type="button" id="chooseApps">Choose apps</button></div>
     <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
     <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and enabled workers. Leave off for a separate home without project access.</small>
     <small class="wide" id="desktopFormNote"></small>
     <div id="desktopFormError" role="alert" class="wide" hidden></div>
     <div class="controls wide"><button id="cancelDesktop" type="button">Cancel</button><button class="primary" id="saveDesktop">Create and start</button></div>
+  </form>
+</dialog>
+<dialog id="appDialog" aria-labelledby="catalogTitle">
+  <div class="settingHead">
+    <h2 id="catalogTitle">App catalog</h2>
+    <button id="addApp" type="button">+ Add application</button>
+  </div>
+  <form id="catalogAdd" hidden>
+    <label>Display name<input name="name" required maxlength="48" placeholder="Directory tree"></label>
+    <label>Ubuntu package<input name="package" required maxlength="64" placeholder="tree" spellcheck="false" autocapitalize="off"></label>
+    <button class="primary">Add to catalog</button>
+    <small class="wide">Enter one package from Ubuntu’s repositories. This makes it available to every desktop.</small>
+    <small id="catalogError" class="wide" role="alert" hidden></small>
+  </form>
+  <div class="app-search">
+    <input id="findApp" type="search" aria-label="Search apps" placeholder="Find an application or package">
+    <select id="appGroup" aria-label="Filter applications"></select>
+  </div>
+  <div id="appList" role="group" aria-label="Applications"></div>
+  <small id="catalogNote"></small>
+  <div class="controls" id="appButtons">
+    <strong id="appCount"></strong>
+    <button id="defaultApps">Defaults</button>
+    <button id="clearApps">Clear</button>
+    <button id="cancelApps">Cancel</button>
+    <button id="applyApps" class="primary">Use selection</button>
+  </div>
+</dialog>
+<dialog id="deleteDialog" aria-labelledby="deleteTitle">
+  <h2 id="deleteTitle">Delete desktop?</h2>
+  <form id="deleteForm">
+    <p id="deleteNote"></p>
+    <label class="check" id="purgeChoice"><input id="purgeHome" type="checkbox">Also permanently delete the home</label>
+    <div id="confirmPurge" hidden>
+      <p>All files, settings and sign-ins in this home will be lost. This cannot be undone.</p>
+      <label><span id="confirmLabel"></span><input id="confirmName" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <small>Shared NAS, server project folders and folders on other PCs stay intact.</small>
+    <div id="deleteError" role="alert" hidden></div>
+    <div class="controls"><button type="button" id="cancelDelete">Cancel</button><button id="confirmDelete">Delete desktop</button></div>
   </form>
 </dialog>
 <div class="shell" hidden>

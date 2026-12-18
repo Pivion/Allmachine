@@ -63,7 +63,7 @@ function draw() {
   if(active)picker.value=active.id;
   picker.onchange=()=>{sessionStorage.desktopId=picker.value;draw();};
   $("#copyAgent").hidden=!desktop || (active && !active.workspace);
-  $("#manageDesktops").hidden=!(current.me?.role==="admin" && desktops.length);
+  $("#manageDesktops").hidden=!(current.has_manager || (current.me?.role==="admin" && desktops.length));
   $("#desktopHeading").textContent=desktops.length>1?"Desktops":active?.name||"Agent desktop";
   $("#desktopState").textContent=active?desktopStatus(active.status)+" · "+(active.workspace?"Shared workspace":"Separate home"):"Shared Ubuntu workspace";
   const stopped=active && ["missing","exited","dead","created"].includes(active.status);
@@ -105,7 +105,7 @@ function draw() {
   $("#mode").textContent=demo?"Local demo":"";
   $("#selkies").hidden=!desktop||!!stopped;
   $("#nodesk").hidden=!!desktop;
-  $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":"No desktop linked";
+  $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":current.has_manager?"Create or restore a desktop":"No desktop linked";
   const local=current.lan_desktop && active?new URL(active.url,current.lan_desktop).href:current.lan_desktop;
   const direct=local && (localStorage.preferLAN==="true" || location.hostname===new URL(local).hostname);
   $("#selkies").textContent=direct?"Open over LAN":"Open desktop";

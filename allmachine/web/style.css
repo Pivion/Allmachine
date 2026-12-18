@@ -207,3 +207,48 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
   #desktopDialog{padding:16px}
   .desk-card{padding:12px}
 }
+
+.manager-note{margin-top:20px;color:var(--quiet);font-size:14px}
+.manager-note summary{cursor:pointer;color:var(--accent)}
+#desktopProgress{padding:14px;background:#d9efe8;color:#175b49;border-radius:10px;margin-bottom:16px;overflow-wrap:anywhere}
+[data-theme=dark] #desktopProgress{background:#193a32;color:#9be6c7}
+.desk-card .card-apps{padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.apps-summary,.app-tile{padding:11px 13px;border:1px solid var(--line);border-radius:10px;display:flex;align-items:center;gap:12px;min-width:0}
+.apps-summary{flex-wrap:wrap}
+.apps-summary span{flex:1;min-width:142px}
+.apps-summary small,.app-tile small{display:block;overflow-wrap:anywhere}
+#appDialog{width:min(810px,94vw);max-width:94vw;padding:22px}
+#appDialog[open]{display:flex;flex-direction:column;gap:14px}
+#appDialog h2{margin-bottom:0;overflow-wrap:anywhere}
+#catalogAdd,.app-search,#appList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end}
+#catalogAdd{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;margin:0}
+.app-search{grid-template-columns:minmax(0,1fr) auto}
+#appList{overflow:auto;align-items:stretch;min-height:120px;max-height:51vh;scrollbar-width:thin;padding-right:4px}
+#appList h3{font-size:12px;letter-spacing:1.2px;text-transform:uppercase;color:var(--quiet);margin:10px 0 0}
+#appDialog input,#appDialog select{min-width:0}
+.app-tile input{margin:0;flex:none;width:18px;height:18px;accent-color:#147357}
+.app-tile strong{font-weight:620;font-size:14px;overflow-wrap:anywhere}
+.app-tile small{font-weight:400}
+label.app-tile{cursor:pointer}
+label.app-tile:hover,label.app-tile:focus-within{border-color:var(--accent)}
+label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
+[data-theme=dark] label.app-tile:has(:checked){background:#1b4237;border-color:#437e69}
+#appCount{margin-right:auto;font-size:14px}
+#appButtons button,#addApp{padding:8px 13px}
+#confirmPurge{padding:12px;background:#fff0eb;color:#863b2b;border-radius:10px}
+#confirmPurge p,#deleteNote{margin:0 0 8px}
+#confirmPurge p{color:inherit}
+#confirmDelete{color:white;background:#9c362e;border-color:#9c362e}
+#confirmDelete:disabled{opacity:.5}
+#catalogError,#deleteError{color:#9c362e}
+[data-theme=dark] :is(#confirmPurge,#catalogError,#deleteError){background:#522d2a;color:#ffc8b8}
+#deleteDialog h2,#confirmLabel{overflow-wrap:anywhere}
+#deleteDialog .controls{justify-content:flex-end}
+@media(max-width:600px){
+  #appDialog{padding:14px;gap:10px}
+  #catalogAdd,#appList{grid-template-columns:minmax(0,1fr)}
+  .app-search{grid-template-columns:minmax(0,1fr) minmax(0,42%)}
+  #appCount{width:100%}
+  #appButtons button,#addApp{padding:7px 9px;font-size:13px}
+  #appList{max-height:42vh}
+}

@@ -1,16 +1,22 @@
 # Deployment guide
 
-[Compose](../compose.yaml) starts the dashboard and a restricted manager. The manager creates the default desktop on first start. The dashboard serves HTTP on 8790 and optional direct LAN HTTPS on 8791. Selkies listens on loopback in each desktop. Private Unix sockets carry browser traffic to the selected desktop. The dashboard checks account and desktop permissions on HTTP and WebSocket requests.
+[Compose](../compose.yaml) starts the dashboard and a restricted manager. The dashboard requests the first desktop from the manager. Compose creates and upgrades both services. The manager controls only the desktop containers through its private API. The dashboard serves HTTP on 8790 and optional direct LAN HTTPS on 8791. Selkies listens on loopback in each desktop. Private Unix sockets carry browser traffic to the selected desktop. The dashboard checks account and desktop permissions on HTTP and WebSocket requests.
 
 ## Managed desktops
 
 Use a Linux Docker Engine supporting API 1.47 and volume subpaths. Only the manager mounts `/var/run/docker.sock`. Docker control is powerful enough to modify the host. Review the image and run this stack only on infrastructure you trust. The manager has no network interface outside loopback, a read-only root filesystem and a private control socket. Only the dashboard UID can request desktop operations. The manager creates containers from its own image with fixed startup commands. It only uses storage roots and GPU devices explicitly attached to the server. The dashboard and desktops have no Docker socket.
 
 1. In **Settings → Desktops**, select **New desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
-2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. Bundled installations can opt into setting up Hermes in each extra home. Its dependencies and caches can consume several GiB.
+2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. You can opt into setting up Hermes in each home. Its dependencies and caches can consume several GiB.
 3. Enable workspace access only for trusted desktops. This grants access to the entire mapped storage roots, opted-in machine folders, and the same agent broker and work-enabled machines. The worker preference is set separately per desktop. Leave it off for an independent home. On the default desktop, workspace access follows the existing global sharing model.
 4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The management panel can start, stop, restart and edit a desktop. Resource or workspace changes recreate it. Save open work before applying changes.
 5. The manager starts sibling containers with the Docker restart policy `unless-stopped`. They can keep running while the dashboard is recreated. They are outside the Compose service list. Stop each desktop before taking the whole installation offline. Check `docker ps -a --filter label=lt.allmachine.project=allmachine` for the default project name.
+
+### Delete and restore desktops
+
+**Delete** stops and removes the selected desktop container. It closes the applications and discards its disposable layer. The home is retained unless you explicitly select permanent deletion and type the current desktop name. Shared NAS, server project and PC folders remain intact. Workspace operations wait for the job queue to be idle. If you delete the default desktop, it stays deleted. The launcher can open the first remaining desktop your account can access.
+
+**Saved homes** lists retained volumes and allows **Restore** or **Delete home**. Saved homes contain credentials and still occupy disk space. Restoring uses the previous desktop settings, including who can open the session, and the current installation image. Check those sharing settings before restoring a desktop used by others. Permanent deletion removes only the verified home volume and cannot be undone. Back up any files you need first.
 
 ### Upgrade from 0.5.x
 
@@ -18,9 +24,17 @@ Keep the same Compose project name. The manager adopts the existing `<project>_a
 
 ## Desktop applications and Ubuntu packages
 
+Open **Settings → Desktops → App catalog** to browse the available apps. **Add application** takes a display name and one exact package name from the Ubuntu index bundled with the server, for example `micro`. Entries are available to all administrators and persist in the dashboard data volume. Package names are validated. The form does not accept commands, third-party repositories or URLs.
+
+Select **New desktop → Choose apps** or **Recreate** on an existing desktop. Search by name, package or category. **Defaults** restores the starting selection for this image. **Clear** keeps the core system, required dependencies and packages built into the image outside the managed application set. Each desktop supports up to 64 optional choices. Packages required by the image are marked as included. User-installed programs in the home can persist separately. **Installed applications** in the desktop launcher lists applications registered with Linux. Command-line tools run from a terminal.
+
+The manager applies the selection in the new desktop container. It removes deselected optional desktop packages and uses Ubuntu or the configured vendor source for missing packages. Internet access is required for downloads. A saved marker avoids reinstalling packages on an ordinary restart. If a replacement fails during system package setup, the manager attempts to recover the previous container. If a first install fails, the desktop stays listed so you can change the choices with **Recreate** or remove it. Hermes is prepared separately as the desktop user after startup. Deselecting it stops automatic preparation and removes managed shortcuts while retaining user files.
+
+When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
+
 The default `DESKTOP_PROFILE=clean` builds an Ubuntu workspace without installing agents or creating vendor-specific agent configurations. To keep the earlier ChatGPT, Claude Desktop and Hermes setup, use `DESKTOP_PROFILE=bundled`. The latter downloads the first two vendor packages during build and prepares Hermes in the persistent desktop home. Switching profiles leaves user-installed software, desktop shortcuts and preferences in that home untouched.
 
-APT can inspect Ubuntu packages inside the desktop. System installs require root. Add space-separated Ubuntu package names through **Settings → Docker** or in `.env` and rebuild on the Docker host. For example, these settings build a clean C++ development desktop.
+To install system dependencies across the entire image, add space-separated Ubuntu package names through **Settings → Docker** or in `.env` and rebuild on the Docker host. For example, these settings build a clean C++ development desktop.
 
 ```dotenv
 DESKTOP_PROFILE=clean

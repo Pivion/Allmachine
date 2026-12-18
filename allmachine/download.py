@@ -199,7 +199,8 @@ from Settings → This browser. The browser has a separate sign-in.
 
 Choose Folders → Connect folder once per location. Allmachine remembers
 your choices and reconnects after sign-in. Find connected folders under
-~/allmachine-mounts/ on this PC. Files stay on their source machine.
+~/allmachine-mounts/ by default. Change the location and folder name in
+Preferences → Folder shortcuts. Files stay on their source machine.
 To share a local folder, register this PC in Machines, then choose Folders
 → Add local folder → Share folder. People with folder access can edit or
 delete these files. Only check the desktop option if everyone on the server

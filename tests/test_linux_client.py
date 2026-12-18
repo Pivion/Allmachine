@@ -96,6 +96,33 @@ class MountLinkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.links.add("Projects", place)
 
+    def test_custom_folder_rejects_redirects_and_shared_directories(self):
+        parent = self.home / "redirect"
+        parent.symlink_to(self.home)
+        links = client.MountLinks(self.home / ".config", self.home, parent / "Work")
+        with self.assertRaises(ValueError):
+            links.prepare()
+        self.assertFalse((self.home / "Work").exists())
+        parent.unlink()
+        parent.mkdir()
+        links.folder.mkdir()
+        links.folder.chmod(0o777)
+        with self.assertRaises(ValueError):
+            links.prepare()
+
+    def test_custom_shortcut_folder_cannot_be_published(self):
+        folder = self.home / "Work"
+        folder.mkdir()
+        client.private_json(
+            self.home / ".config/allmachine/preferences.json",
+            dict(shortcut_folder=str(folder)),
+        )
+        with (
+            patch.object(Path, "home", return_value=self.home),
+            self.assertRaisesRegex(ValueError, "mount directories"),
+        ):
+            client.local_folder(folder)
+
     def test_unrecorded_link_rolled_back(self):
         place = self.place("work")
         with patch("allmachine.client.private_json", side_effect=OSError("disk full")):
@@ -605,6 +632,70 @@ class ServiceControlsTest(unittest.TestCase):
         w.screen_btn.click()
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
+
+    def test_shortcut_preferences_move_and_restore(self):
+        w = self.win
+        parent = self.root / "Documents"
+        folder = parent / "Work files"
+        folder.mkdir(parents=True)
+        (folder / "Projects").write_text("mine")
+        target = self.root / "allmachine-live"
+        place = dict(
+            mount=str(target),
+            source=target.name,
+            root=str(target),
+            name="Projects",
+            kind="share",
+        )
+        with patch.object(
+            client, "mount_info", return_value=("fuse.sshfs", target.name)
+        ):
+            w.connections["Projects"] = place
+            old = w.mount_links.add("Projects", place)
+            w.shortcuts["Projects"] = old
+            w.link_parent.setText(str(parent))
+            w.link_name.setText("../outside")
+            w.save_prefs()
+            self.assertTrue(old.is_symlink())
+            self.assertFalse((self.root / "outside").exists())
+            w.link_name.setText(folder.name)
+            w.save_prefs()
+            new = folder / "Projects (2)"
+            self.assertEqual(new.readlink(), target)
+            self.assertEqual(w.shortcuts["Projects"], new)
+            self.assertFalse(old.is_symlink())
+            saved = client.settings(w.path, w.site)
+            self.assertEqual(saved["shortcut_folder"], str(folder))
+            restarted = client.MountLinks(
+                self.root, self.root, saved["shortcut_folder"]
+            )
+            self.assertEqual(restarted.add("Projects", place), new)
+            w.link_parent.setText(str(self.root))
+            w.link_name.setText(client.DEFAULT_LINK_FOLDER)
+            w.save_prefs()
+            self.assertFalse(new.is_symlink())
+            self.assertEqual(old.readlink(), target)
+            self.assertEqual((folder / "Projects").read_text(), "mine")
+            w.drop_share("Projects")
+            self.assertFalse(old.is_symlink())
+
+    def test_failed_shortcut_move_preserves_originals(self):
+        w = self.win
+        target = self.root / "allmachine-one"
+        place = dict(mount=str(target), source=target.name)
+        with patch.object(
+            client, "mount_info", return_value=("fuse.sshfs", target.name)
+        ):
+            w.connections.update(One=place, Two=dict(place, source="wrong"))
+            old = w.mount_links.add("One", place)
+            w.link_name.setText("New")
+            w.save_prefs()
+            self.assertTrue(old.is_symlink())
+            self.assertFalse((self.root / "New/One").is_symlink())
+            self.assertEqual(w.mount_links.folder, old.parent)
+            self.assertNotIn("shortcut_folder", json.loads(w.path.read_text()))
+            w.connections.clear()
+            w.mount_links.remove(target)
 
     def test_tray_terminal_independent_consent_and_update_cancel(self):
         w = self.win

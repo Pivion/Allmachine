@@ -712,6 +712,9 @@ def helper_path(name):
     return helper.with_name("__init__.py")  # six-file desktop update
 
 
+DEFAULT_LINK_FOLDER = "allmachine-mounts"
+
+
 def local_folder(root):
     path = Path(root)
     if (
@@ -726,6 +729,12 @@ def local_folder(root):
         raise ValueError(
             "Select a specific local folder with a short name. The whole home folder cannot be shared."
         )
+    prefs = Path.home() / ".config/allmachine/preferences.json"
+    link_folders = [Path.home() / DEFAULT_LINK_FOLDER]
+    if prefs.exists():
+        custom = json.loads(prefs.read_text()).get("shortcut_folder")
+        if custom:
+            link_folders.append(Path(custom))
     if any(
         path.is_relative_to(base)
         for base in (
@@ -733,7 +742,7 @@ def local_folder(root):
             Path.home() / ".local/share/allmachine",
             Path.home() / ".ssh",
             Path.home() / ".gnupg",
-            Path.home() / "allmachine-mounts",
+            *link_folders,
             Path("/proc"),
             Path("/sys"),
             Path("/dev"),
@@ -1201,19 +1210,36 @@ def mount_info(path):
 class MountLinks:
     """Shortcuts for this launcher's verified mounts, managed on the UI thread."""
 
-    def __init__(self, config_dir, home):
-        self.folder = home / "allmachine-mounts"
-        self.state = config_dir / "mount-links.json"
+    def __init__(self, config_dir, home, folder=None):
+        default = home / DEFAULT_LINK_FOLDER
+        self.folder = Path(folder) if folder else default
+        # Keep legacy records at the default path. During a move both sets
+        # of shortcuts must be independently verifiable until preferences commit.
+        filename = "mount-links.json"
+        if self.folder != default:
+            key = hashlib.sha256(os.fsencode(self.folder)).hexdigest()
+            filename = f"mount-links-{key}.json"
+        self.state = config_dir / filename
+
+    def prepare(self):
+        with self._directory():
+            if not os.access(self.folder, os.W_OK | os.X_OK):
+                raise ValueError("Choose a writable shortcut folder.")
 
     @contextmanager
     def _directory(self):
+        parent = self.folder.parent
+        if not self.folder.is_absolute() or not label(self.folder.name):
+            raise ValueError("Choose an absolute location and a single folder name.")
+        if parent.resolve(strict=True) != parent:
+            raise ValueError("Choose the actual shortcut location without symlinks.")
         self.folder.mkdir(mode=0o700, exist_ok=True)
         fd = os.open(self.folder, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             info = os.fstat(fd)
             if info.st_uid != os.getuid() or info.st_mode & 0o022:
                 raise ValueError(
-                    "Use a personal, non-shared ~/allmachine-mounts directory."
+                    f"Use a personal, non-shared shortcut directory at {self.folder}."
                 )
             yield fd
         finally:
@@ -1290,7 +1316,7 @@ class MountLinks:
                         os.unlink(entry, dir_fd=fd)
                     raise
                 return self.folder / entry
-        raise ValueError("No free shortcut name in ~/allmachine-mounts.")
+        raise ValueError(f"No free shortcut name in {self.folder}.")
 
     def remove(self, target=None):
         """Remove one disconnected mount's links, or prune stale links at startup."""

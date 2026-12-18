@@ -289,7 +289,9 @@ class Window(W.QWidget if W else object):
         self.managed_publications = {}
         self.folder_status = {}
         self.folder_generation = 0
-        self.mount_links = client.MountLinks(config_dir, Path.home())
+        self.mount_links = client.MountLinks(
+            config_dir, Path.home(), self.cfg.get("shortcut_folder")
+        )
         self.shortcuts = {}
         self.setting_up = False
         self.registering = False
@@ -3523,6 +3525,7 @@ class Window(W.QWidget if W else object):
         for title, setup in (
             ("Connection", self.connection_settings),
             ("Launcher", self.launcher_settings),
+            ("Folder shortcuts", self.shortcut_settings),
             ("Machine", self.management_page),
         ):
             panel = W.QWidget()
@@ -3593,6 +3596,48 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.startup_check)
         p.addStretch()
 
+    def shortcut_settings(self, p):
+        p.addWidget(text("Mount shortcuts", "section"))
+        p.addWidget(
+            text(
+                "Save preferences to move shortcuts for connected folders. Files and mount points stay in place.",
+                "subtle",
+            )
+        )
+        self.link_parent = line("Choose an existing location")
+        self.link_name = line("Folder name")
+        preview = text("", "subtle")
+        preview.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
+
+        def show_path():
+            preview.setText(
+                str(Path(self.link_parent.text()) / self.link_name.text() / "Projects")
+            )
+
+        def browse():
+            path = W.QFileDialog.getExistingDirectory(
+                self, "Choose shortcut location", self.link_parent.text()
+            )
+            if path:
+                self.link_parent.setText(path)
+
+        def reset():
+            self.link_parent.setText(str(Path.home()))
+            self.link_name.setText(client.DEFAULT_LINK_FOLDER)
+
+        self.link_parent.textChanged.connect(show_path)
+        self.link_name.textChanged.connect(show_path)
+        self.link_parent.setText(str(self.mount_links.folder.parent))
+        self.link_name.setText(self.mount_links.folder.name)
+        p.addWidget(text("Parent location"))
+        p.addLayout(row((self.link_parent, 1), button("Browse", browse)))
+        p.addWidget(text("Folder name"))
+        p.addWidget(self.link_name)
+        p.addWidget(text("Example shortcut"))
+        p.addWidget(preview)
+        p.addLayout(row(button("Restore default", reset), None))
+        p.addStretch()
+
     def save_prefs(self):
         try:
             server = client.address(self.server.text())
@@ -3607,7 +3652,20 @@ class Window(W.QWidget if W else object):
         ):
             self.report("Choose an executable on this PC.", True)
             return
-        self.cfg.update(
+        try:
+            parent = Path(self.link_parent.text()).expanduser()
+            name = self.link_name.text()
+            if not parent.is_absolute() or not client.label(name):
+                raise ValueError(
+                    "Choose an absolute parent location and a single folder name."
+                )
+            folder = parent / name
+        except (RuntimeError, ValueError) as exc:
+            self.report(str(exc), True)
+            return
+        prefs = dict(
+            self.cfg,
+            shortcut_folder=str(folder),
             server=server,
             mode=self.mode.currentData(),
             cert_path=self.cert_path.text().strip()
@@ -3618,12 +3676,42 @@ class Window(W.QWidget if W else object):
             check_updates=self.startup_check.isChecked(),
             tray=self.to_tray.isChecked(),
         )
-        self.save()
+        old = self.mount_links
+        moving = folder != old.folder
+        staged = {}
+        try:
+            if moving:
+                links = client.MountLinks(self.path.parent, Path.home(), folder)
+                links.prepare()
+                links.remove()
+                for key, place in self.connections.items():
+                    staged[key] = links.add(key, place)
+            client.private_json(self.path, prefs)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.report(f"Could not save preferences. {exc}", True)
+            for key in staged:
+                try:
+                    links.remove(self.connections[key]["mount"])
+                except (OSError, ValueError) as cleanup:
+                    self.report(f"{exc} Could not remove new shortcut. {cleanup}", True)
+            return
+        self.cfg.update(prefs)
         self.refresh_route()
-        self.scan()
         self.server.setText(server)
         self.refresh_controls()
         self.report("Preferences saved.")
+        if moving:
+            self.mount_links = links
+            self.shortcuts = staged
+            self.link_parent.setText(str(parent))
+            for place in self.connections.values():
+                try:
+                    old.remove(place["mount"])
+                except (OSError, ValueError) as exc:
+                    self.report(
+                        f"Preferences saved. Could not remove old shortcut. {exc}", True
+                    )
+        self.scan()
 
     def update_origin(self):
         return self.site.get("updates_url", self.site["url"])

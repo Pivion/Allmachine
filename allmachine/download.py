@@ -173,11 +173,19 @@ Enable remote desktop allows dashboard access now and on future sign-ins
 with this account. Disable it in the launcher or tray to keep it off.
 Use Run checks and the activity log to diagnose problems.
 
-Enable work allows anyone on the server desktop to run any command as
-your user, including outside project folders. Only enable it on a trusted
-server. Start the worker while signed in to mount agent projects on demand.
-Leave work mode off for monitoring only.
-Check for updates at any time. Stop work and screen sharing before installation.
+In Worker, check Enable worker to start monitoring, or uncheck it to stop.
+When enabled while signed in, the worker resumes on this account’s next
+sign-in. Allow agent commands lets anyone on the server desktop run any
+command as your Linux user, including outside project folders. Only grant
+this on a trusted server. Sign in for automatic project mounts.
+Set Command time limit to 0 for no limit. In the HTTPS dashboard,
+use Active jobs → Cancel job to stop a command. Right-click the tray
+icon to control the worker and remote desktop independently.
+
+The launcher waits for active work and pauses affected services before
+asking you to confirm actions such as installing an update. A remote
+viewer will disconnect before the prompt appears on this PC. Canceling
+resumes previously active services.
 
 The launcher renews its session while connected if the server allows it.
 If your session expires, open Login and sign in again. The worker can keep

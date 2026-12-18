@@ -62,8 +62,14 @@ The dashboard lists the storage location under each project. To make a machine f
 
 In the Linux app, open **Machines** and register the computer. The sidebar shows whether **Worker** and **Remote desktop** are running. These features are independent and off by default.
 
-- **Enable work** and click **Start worker** to allow arbitrary commands from the shared desktop as your Linux user. This includes files outside project folders. Trust everyone and every app with access to that desktop before enabling it. Leave work disabled for monitoring only.
+- In **Worker**, check **Enable worker** to start monitoring. Uncheck it to stop. If you enable it while signed in, it resumes on your next sign-in with that account. **Allow agent commands** is a separate permission. It allows arbitrary commands as your Linux user, including access to files outside project folders. Grant it only if you trust everyone and every app with access to the shared desktop.
 - In **Remote desktop**, choose **Run checks** and **Install VNC tools** as needed. On Pop!_OS COSMIC, reinstall the helper when upgrading from 0.5.5 or earlier. Select **Enable remote desktop** to allow authorized dashboard users to control this session. The choice applies to future sign-ins with this account on this PC. Choose **Always allow** in COSMIC to remember one display. Disable access from the launcher or tray.
+
+Right-click the Allmachine tray icon to enable or disable the worker and remote desktop independently. While the worker is running, the menu also controls agent command access.
+
+To run a long preview, set **Worker → Command time limit** to **0** for **No limit**. In the HTTPS dashboard, **Active jobs → Cancel job** cancels a queued job or asks the worker to stop a running command. You need desktop and agent command access.
+
+The launcher pauses affected services before asking you to confirm an update, sign-out or other action that requires them to stop. Active commands can finish first. Canceling resumes the services that were running. **If you’re controlling this PC remotely, the viewer disconnects before the confirmation appears on the PC.**
 
 Select the machine in the dashboard and choose **Use with agent desktop**. The server agent can create a project, launch it on that computer, inspect the output and switch to a different work machine. The client mounts the required shared location on demand when signed in with folder access.
 

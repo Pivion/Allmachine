@@ -132,8 +132,11 @@ class Queue:
                 dict(row)
                 for row in db.execute(
                     """SELECT jobs.id,machine,project,task AS title,status,created,updated,log,
-                        agent_jobs.id IS NOT NULL AS agent, agent_jobs.exit_code
-                        FROM jobs LEFT JOIN agent_jobs USING(id) ORDER BY jobs.id DESC LIMIT ?""",
+                        agent_jobs.id IS NOT NULL AS agent, agent_jobs.exit_code, job_stops.state AS cancellation
+                        FROM jobs LEFT JOIN agent_jobs USING(id) LEFT JOIN job_stops USING(id)
+                        WHERE jobs.id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?)
+                            OR jobs.id IN (SELECT id FROM jobs WHERE status IN ('queued','running'))
+                        ORDER BY jobs.id DESC""",
                     (self.sites.general["history_limit"],),
                 )
             ]
@@ -220,17 +223,16 @@ class Queue:
                         "UPDATE agent_jobs SET exit_code=? WHERE id=?",
                         (report["exit_code"], report["id"]),
                     )
-                if updated.rowcount and report["id"] in self.agents.stopping:
-                    if report["status"] == "running":
-                        return {"stop_job": report["id"]}
-                    self.agents.stopping.discard(report["id"])
-                    db.execute(
-                        "UPDATE jobs SET status='interrupted' WHERE id=?",
-                        (report["id"],),
-                    )
-                return {}
+                return self.agents.handle_stop(db, report) if updated.rowcount else {}
             if body.get("stopped") is True:
                 return {}
+            # No matching report means the worker lost the job. Do not claim a
+            # cancellation was confirmed in that case.
+            db.execute(
+                """DELETE FROM job_stops WHERE id IN
+                     (SELECT id FROM jobs WHERE machine=? AND status='running')""",
+                (machine,),
+            )
             # Never rerun an uncertain job after an interrupted request or power failure.
             db.execute(
                 """UPDATE jobs SET status='interrupted', updated=?
@@ -368,6 +370,13 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         admin = user and user["role"] == "admin"
         operator = user and user["role"] in ("admin", "operator")
         current_desktop = managed.default_url(user) if managed and user else desktop
+        can_cancel = bool(
+            not demo
+            and site.secure
+            and operator
+            and sites.permits("command_access", user)
+            and sites.permits("desktop_access", user)
+        )
         if request.method == "GET":
             if not user:
                 raise HTTPException(401)
@@ -488,6 +497,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else [],
                         can_download=sites.permits("client_access", user),
                         can_choose_worker=sites.permits("command_access", user),
+                        can_cancel_jobs=can_cancel,
                         preferred_machine=queue.agents.preferred(queue),
                         desktop_targets={
                             key: queue.agents.preferred(queue, key)
@@ -637,6 +647,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if action in ("share-ticket", "publish-folder") and not demo:
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
+            )
+        if action == "cancel-job":
+            if not can_cancel:
+                raise HTTPException(
+                    403, "Use an authorized HTTPS desktop session to cancel jobs."
+                )
+            if set(body) != {"id"}:
+                raise HTTPException(400, "Supply only a job ID.")
+            return JSONResponse(
+                await run_in_threadpool(queue.agents.cancel, queue, body["id"])
             )
         if action == "work-target" and not demo:
             if (

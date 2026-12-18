@@ -25,6 +25,8 @@ function authView(locked) {
     current=null;
     for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
     $("#history").replaceChildren();
+    $("#activeJobs").replaceChildren();
+    $("#activeSection").hidden=true;
     $("#list").replaceChildren();
   }
 }
@@ -48,6 +50,24 @@ function choose(next,host) {
 function resourceSummary(machine){
   if(!machine.online||!machine.metrics)return "";
   return [["cpu","CPU"],["memory","RAM"],["disk","Disk"]].filter(([key])=>Number.isInteger(machine.metrics[key])).map(([key,title])=>title+" "+machine.metrics[key]+"%").join(" · ");
+}
+const cancelingJobs=new Set();
+function activeJob(job){return job.status==="queued"||job.status==="running";}
+async function cancelJob(job,host,button){
+  if(cancelingJobs.has(job.id))return;
+  const name=job.title+" · "+host+" · "+(job.project||"Home");
+  if(!confirm("Cancel job #"+job.id+"?\n"+name+"\n\nThe worker will stop the command when it receives the request. This can leave unfinished files and will not undo changes."))return;
+  cancelingJobs.add(job.id);
+  button.disabled=true;
+  showError("");
+  try{
+    await request("cancel-job",{id:job.id});
+    previous=null;
+    await refresh();
+  }catch(error){
+    showError(error.message);
+    button.disabled=false;
+  }finally{cancelingJobs.delete(job.id);}
 }
 function draw() {
   const {machines,jobs,demo}=current;
@@ -78,7 +98,7 @@ function draw() {
     const hosts=machines.filter(m=>Object.hasOwn(m.projects,name)).map(m=>m.name);
     return hosts.length?hosts.join(", "):"Storage offline";
   };
-  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources),jobs.filter(j=>j.project && ["queued","running"].includes(j.status)).map(j=>j.project)))].sort();
+  const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources),jobs.filter(j=>j.project && activeJob(j)).map(j=>j.project)))].sort();
   if (!names.includes(project)) project=names.includes("Ridgeline")?"Ridgeline":names[0];
   const storage=sourceFor(project);
   const ready=m=>m.online && ((m.id==="vm" && storage?.kind==="machine" && storage.mounted) || (m.mounted && Object.hasOwn(m.projects,project)));
@@ -145,7 +165,8 @@ function draw() {
     button.onclick=()=>choose(project,m.id);
     return button;
   }));
-  const history=jobs.filter(j=>j.project===project || (!j.project && j.machine===target));
+  const activeJobs=jobs.filter(activeJob);
+  const history=jobs.filter(j=>!activeJob(j) && (j.project===project || (!j.project && j.machine===target)));
   const actions=$("#actions");
   actions.replaceChildren();
   if(!current.storage && !demo && current.me.role==="admin" && selected.id==="vm"){
@@ -179,24 +200,39 @@ function draw() {
     actions.append(link);
   }
   const open=new Set([...document.querySelectorAll("details[open]")].map(node=>node.id));
-  const results=history.map(j=>{
+  function jobRow(j){
     const row=el("details",undefined,"job");
     row.id="job"+j.id;
     row.open=open.has(row.id);
     const summary=el("summary");
     const host=machines.find(m=>m.id===j.machine);
-    const unknown=!host?.online && ["running","queued"].includes(j.status);
+    const unknown=!host?.online && activeJob(j);
+    const stopping=activeJob(j) && (j.cancellation==="requested"||j.cancellation==="sent");
     const date=new Date(j.created*1000);
     const when=el("time",date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
     when.dateTime=date.toISOString();
-    const info=el("span",j.title+" · "+(host?.name||j.machine)+(j.agent && !j.project?" · Home":"")+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
-    const status=el("span",unknown?"Connection lost":j.status,"status "+j.status);
+    const machine=host?.name||j.machine;
+    const info=el("span",j.title+" · "+machine+(Number.isInteger(j.exit_code)?" · Exit "+j.exit_code:""));
+    if(activeJob(j)||!j.project)info.append(el("small","#"+j.id+" · "+(j.project||"Home"),"job-place"));
+    const label=stopping?(unknown?"Cancel pending":"Canceling…"):unknown?"Connection lost":j.cancellation==="canceled"?"Canceled":j.status;
+    const status=el("span",label,"status "+(stopping?"stopping":j.status));
+    if(stopping)status.title="Waiting for the worker to stop this command.";
     summary.append(info,el("small",undefined),status);
     summary.children[1].append(when);
     row.append(summary,el("pre",j.log || "No output yet."));
-    return row;
-  });
-  $("#history").replaceChildren(...(results.length?results:[el("div","No jobs yet. Agent commands will appear here.","empty")]));
+    if(!activeJob(j)||!j.agent||!current.can_cancel_jobs||stopping)return row;
+    const wrap=el("div",undefined,"active-job");
+    const cancel=el("button","Cancel job","remove cancel-job");
+    cancel.disabled=cancelingJobs.has(j.id);
+    cancel.setAttribute("aria-label","Cancel job #"+j.id+" on "+machine);
+    cancel.onclick=()=>cancelJob(j,machine,cancel);
+    wrap.append(row,cancel);
+    return wrap;
+  }
+  $("#activeSection").hidden=!activeJobs.length;
+  $("#activeJobs").replaceChildren(...activeJobs.map(jobRow));
+  const results=history.map(jobRow);
+  $("#history").replaceChildren(...(results.length?results:[el("div","No finished jobs for this selection yet.","empty")]));
 }
 let loading=false;
 async function refresh(){

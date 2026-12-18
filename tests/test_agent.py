@@ -172,6 +172,118 @@ class AgentTests(unittest.TestCase):
         self.offer("x" * 40)
         self.assertIsNone(self.request(action="context")["preferred_machine"])
 
+    def cancel(self, job_id, client=None, code=200):
+        result = (client or self.c).post(
+            "/api/cancel-job", json=dict(id=job_id), headers=ORIGIN
+        )
+        self.assertEqual(result.status_code, code, result.text)
+        if code == 200:
+            return result.json()
+
+    def test_dashboard_cancel_queued_and_access(self):
+        session = "x" * 40
+        self.offer(session)
+        job = self.request(**self.body)["id"]
+        guest = self.enterContext(TestClient(self.app, base_url=URL))
+        self.cancel(job, guest, 401)
+        for role in ["viewer", "operator"]:
+            creds = dict(name="qa-" + role, password="example-password")
+            self.c.post(
+                "/api/manage",
+                headers=ORIGIN,
+                json=dict(op="create", role=role, **creds),
+            ).raise_for_status()
+            guest.post("/api/login", headers=ORIGIN, json=creds).raise_for_status()
+            if role == "viewer":
+                self.assertFalse(guest.get("/api/state").json()["can_cancel_jobs"])
+                self.cancel(job, guest, 403)
+                guest.post("/api/logout", headers=ORIGIN, json={}).raise_for_status()
+        for policy in ["command_access", "desktop_access"]:
+            with patch.dict(self.q.sites.general, {policy: "admin"}):
+                self.cancel(job, guest, 403)
+        self.assertTrue(guest.get("/api/state").json()["can_cancel_jobs"])
+        self.assertEqual(
+            self.c.post("/api/cancel-job", json={"id": job}).status_code, 403
+        )
+        self.assertEqual(
+            self.c.post(
+                "/api/cancel-job", headers=ORIGIN, json=dict(id=job, argv=["true"])
+            ).status_code,
+            400,
+        )
+        for bad in [True, -3, 0, "1", None, 2**63]:
+            self.cancel(bad, code=400)
+        self.cancel(job + 100, code=404)
+        self.assertIn(job, self.q.agents.pending)
+        self.assertEqual(self.cancel(job, guest)["status"], "interrupted")
+        self.assertNotIn(job, self.q.agents.pending)
+        self.assertEqual(self.offer(session), {})
+        self.assertEqual(self.cancel(job)["status"], "interrupted")
+        self.assertEqual(self.q.snapshot()["jobs"][0]["cancellation"], "canceled")
+        self.request(**self.body)
+
+    def test_dashboard_cancel_survives_restart_and_waits_for_worker(self):
+        from allmachine.agent import AgentJobs
+
+        session = "m" * 40
+        self.offer(session)
+        job = self.request(**self.body)["id"]
+        self.offer(session)
+        self.assertEqual(self.cancel(job)["status"], "stopping")
+        self.q.agents = AgentJobs(self.q.path)
+        self.assertEqual(self.q.snapshot()["jobs"][0]["cancellation"], "requested")
+
+        def report(status):
+            return self.q.tick(
+                dict(
+                    machine="client",
+                    mounted=True,
+                    projects={},
+                    report=dict(id=job, status=status, log="tail"),
+                ),
+                "Bearer " + KEY,
+            )
+
+        self.assertEqual(report("running"), {"stop_job": job})
+        self.assertEqual(self.cancel(job)["status"], "stopping")
+        self.assertEqual(self.q.snapshot()["jobs"][0]["status"], "running")
+        self.assertEqual(report("failed"), {})
+        final = self.q.snapshot()["jobs"][0]
+        self.assertEqual(
+            (final["status"], final["cancellation"], final["log"]),
+            ("interrupted", "canceled", "tail"),
+        )
+        self.assertEqual(report("running"), {})
+
+    def test_dashboard_cancel_race_and_history_limit(self):
+        from allmachine.accounts import transaction
+
+        session = "r" * 40
+        self.offer(session)
+        job = self.request(**self.body)["id"]
+        self.offer(session)
+        with transaction(self.q.path) as db:
+            for _ in range(6):
+                db.execute(
+                    "INSERT INTO jobs(machine,project,task,status) VALUES ('client','Other','Build','success')"
+                )
+        self.q.sites.general["history_limit"] = 5
+        self.assertIn(job, [j["id"] for j in self.q.snapshot()["jobs"]])
+        self.cancel(job + 1, code=404)
+        self.cancel(job)
+        self.q.tick(
+            dict(
+                machine="client",
+                mounted=True,
+                projects={},
+                report=dict(id=job, status="success", log="secret job output"),
+            ),
+            "Bearer " + KEY,
+        )
+        self.assertEqual(self.cancel(job), {"id": job, "status": "success"})
+        self.assertEqual(self.request(action="status", id=job)["status"], "success")
+        self.assertEqual(len(self.q.snapshot()["jobs"]), 5)
+
     def test_stop_running_agent_job(self):
         self.offer("x" * 40)
         job = self.request(**self.body)

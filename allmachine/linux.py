@@ -171,7 +171,16 @@ class Window(W.QWidget if W else object):
         self.closing = False
         self.polling = False
         self.generation = 0
+        self.pausing = False
         self.auto_pending = False
+        # Migrate only explicit auto-start opt-ins for this registration.
+        if self.cfg.pop("auto_worker", False):
+            if self.machine.get("server") == self.cfg["server"] and self.cfg.get(
+                "username"
+            ):
+                self.machine.setdefault("worker_user", self.cfg["username"])
+                client.private_json(self.key_path, self.machine)
+            self.save()
         self.list_id = 0
         self.paths = {}
         self.connections = {}
@@ -263,7 +272,9 @@ class Window(W.QWidget if W else object):
         )
         self.notice.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
         self.notice.setMaximumHeight(95)
-        notice_row = row(self.notice)
+        self.cancel_pause = button("Cancel", self.cancel_wait)
+        self.cancel_pause.hide()
+        notice_row = row((self.notice, 1), self.cancel_pause)
         notice_row.setContentsMargins(28, 0, 28, 18)
         right.addLayout(notice_row)
         box.addLayout(right, 1)
@@ -598,9 +609,7 @@ class Window(W.QWidget if W else object):
                 else "Folders"
             )
             self.auto_pending = (
-                not self.running()
-                and mode != "browser"
-                and self.auto_worker.isChecked()
+                not self.running() and mode != "browser" and self.worker_permitted()
             )
             self.report(
                 warning or "Signed in. Choose a folder or open the agent desktop.",
@@ -621,21 +630,107 @@ class Window(W.QWidget if W else object):
 
         self.background(connect, connected, fail)
 
-    def sign_out(self, expired=False):
-        if self.running() and not expired:
-            self.report("Stop the worker before signing out.", True)
+    def cancel_wait(self):
+        self.pause_canceled = True
+        self.cancel_pause.hide()
+        self.report(
+            "Canceled. Previously active services will resume when they finish stopping."
+        )
+
+    def pause_for(self, action, *, worker=False, desktop=False, prompt=None):
+        """Stop the affected services before asking. Keep the Qt event loop and
+        mounts alive until the worker has finished and the viewer is closed.
+        The continuation can resume a temporary pause, including on failure.
+        """
+        if self.pausing or self.installing or self.closing:
             return
-        if (
-            (self.tunnels or self.publishers)
-            and not expired
-            and not choose(
-                "Sign out",
-                "Close any open project files first. Sign out and disconnect shared folders?",
+        generation = self.generation
+        key = self.machine.get("token")
+        stop_worker = worker and self.running()
+        stop_screen = desktop and self.sharing()
+        restart_worker = stop_worker and not self.stop_event.is_set()
+        restart_screen = stop_screen and not self.screen.stop_event.is_set()
+        self.pausing = True
+        self.pause_canceled = False
+        self.stack.setEnabled(False)
+        self.refresh_tray()
+        if stop_worker:
+            self.stop_worker()
+        if stop_screen:
+            self.pause_desktop()
+        if stop_worker or stop_screen:
+            self.report(
+                "Waiting for the worker to finish its current command…"
+                if stop_worker
+                else "Disconnecting remote desktop…"
             )
-        ):
+
+        def current():
+            return (
+                not self.closing
+                and generation == self.generation
+                and self.machine.get("token") == key
+            )
+
+        def resume():
+            if not current():
+                return
+            if restart_worker:
+                self.start_worker()
+            if restart_screen:
+                self.resume_desktop()
+
+        def ready():
+            if (stop_worker and self.running()) or (stop_screen and self.sharing()):
+                self.cancel_pause.setVisible(bool(prompt) and not self.pause_canceled)
+                C.QTimer.singleShot(100, self, ready)
+                return
+            self.cancel_pause.hide()
+            self.refresh_controls()
+            try:
+                accepted = (
+                    current()
+                    and not self.pause_canceled
+                    and (not prompt or choose(*prompt))
+                )
+            finally:
+                self.pausing = False
+                self.stack.setEnabled(True)
+                self.refresh_controls()
+            if not current():
+                return
+            if not accepted:
+                self.report("Canceled.")
+                resume()
+                return
+            if stop_worker or stop_screen:
+                self.report("Ready.")
+            try:
+                action(resume)
+            except (OSError, ValueError) as exc:
+                resume()
+                self.failed(exc)
+
+        ready()
+
+    def sign_out(self, expired=False):
+        if expired:
+            # Expired browser credentials do not revoke the machine key.
+            self.pause_desktop()
+            self.finish_sign_out()
             return
-        if self.screen:
-            self.screen.stop()
+        prompt = None
+        if self.tunnels or self.publishers or self.running() or self.sharing():
+            prompt = (
+                "Sign out",
+                "Sign out and disconnect shared folders? Close open project files first.",
+            )
+        self.pause_for(
+            lambda _: self.finish_sign_out(), worker=True, desktop=True, prompt=prompt
+        )
+
+    def finish_sign_out(self):
+        self.auto_pending = False
         self.close_shares()
         self.generation += 1
         portal = self.portal
@@ -709,7 +804,11 @@ class Window(W.QWidget if W else object):
 
         portal = self.portal
         work_here = (
-            desktop and portal and self.running() and self.agent_work.isChecked()
+            desktop
+            and portal
+            and self.running()
+            and not self.stop_event.is_set()
+            and self.agent_work.isChecked()
         )
         machine = self.machine.get("machine")
 
@@ -1176,7 +1275,6 @@ class Window(W.QWidget if W else object):
         )
         self.remove.setEnabled(
             bool(item and (not item.get("remote") or approved in self.cfg["shares"]))
-            and not self.running()
         )
         self.locations.setEnabled(not browser and bool(item))
         self.local_btn.setEnabled(not browser)
@@ -1291,15 +1389,27 @@ class Window(W.QWidget if W else object):
 
     def forget(self):
         item = self.locations.currentData()
-        if not item or self.running():
+        if not item:
             return
-        if not choose(
-            "Forget location",
-            "Close files first. Disconnect and forget this folder on this computer? Files stay on the source machine."
-            if item.get("remote")
-            else "Stop any sharing and forget this local folder? No files will be deleted.",
-        ):
-            return
+
+        def forget_item(resume):
+            try:
+                self.forget_location(item)
+            finally:
+                resume()
+
+        self.pause_for(
+            forget_item,
+            worker=True,
+            prompt=(
+                "Forget location",
+                "Close files first. Disconnect and forget this folder on this computer? Files stay on the source machine."
+                if item.get("remote")
+                else "Stop any sharing and forget this local folder? No files will be deleted.",
+            ),
+        )
+
+    def forget_location(self, item):
         if item.get("remote"):
             approved = self.approval(item)
             if approved in self.cfg["shares"]:
@@ -1595,48 +1705,60 @@ class Window(W.QWidget if W else object):
 
     def worker_page(self, p):
         self.worker_link = button("Register in Machines", lambda: self.go("Machines"))
-        p.addLayout(row(self.worker_link, None))
-        p.addWidget(text("Agent work", "section"))
+        self.worker_btn = checkbox("Enable worker")
+        self.worker_btn.clicked.connect(self.toggle_worker)
+        p.addLayout(row(self.worker_btn, None, self.worker_link))
+        self.worker_state = text("Disabled", "notice")
+        p.addWidget(self.worker_state)
+        p.addWidget(
+            text(
+                "Report this PC’s status to the dashboard. If you enable the worker while signed in, it resumes when you sign back in to this account. Remote desktop works independently.",
+                "subtle",
+            )
+        )
+        p.addWidget(text("Agent access", "section"))
         self.agent_work = checkbox(
-            "Enable work on this PC",
-            self.cfg.get("agent_work", False),
+            "Allow agent commands", self.cfg.get("agent_work", False)
         )
         p.addWidget(self.agent_work)
         p.addWidget(
             text(
-                "Anyone on the server desktop can run any command as your Linux user while work is enabled and the worker is running. Shared folders mount on demand.",
+                "With this permission, anyone on the server desktop can run any command as your Linux user while the worker is on. Shared folders mount on demand.",
                 "subtle",
             )
         )
-        self.agent_work.toggled.connect(self.change_work)
+        self.agent_work.clicked.connect(self.change_work)
         self.timeout = W.QSpinBox()
-        self.timeout.setRange(1, 86400)
+        self.timeout.setRange(0, 86400)
+        self.timeout.setSpecialValueText("No limit")
+        self.timeout.setToolTip(
+            "Set to 0 for no time limit. You can still cancel a job from the dashboard."
+        )
         self.timeout.setValue(self.cfg.get("timeout", 1800))
         self.timeout.setSuffix(" sec")
-        p.addLayout(row(text("Command time limit"), self.timeout, None))
-        p.addWidget(text("Worker settings", "section"))
+        self.timeout.setKeyboardTracking(False)
+        p.addLayout(
+            row(
+                text("Command time limit"),
+                self.timeout,
+                text("0 = no limit", "subtle"),
+                None,
+            )
+        )
+        p.addWidget(text("Monitoring", "section"))
         self.metrics = checkbox(
             "Report system details, CPU, memory and disk usage",
             self.cfg["worker_metrics"],
         )
-        self.auto_worker = checkbox(
-            "Start worker after signing in", self.cfg.get("auto_worker", False)
-        )
         p.addWidget(self.metrics)
-        p.addWidget(self.auto_worker)
-        self.start_btn = button("Start worker", self.toggle_worker, True)
-        p.addLayout(row(self.start_btn, None))
-        self.worker_state = text("Stopped", "notice")
-        p.addWidget(self.worker_state)
         p.addWidget(
             text(
-                "With work disabled, the worker only reports status. Stop the worker to change permissions. Remote desktop works independently.",
+                "Changing these settings restarts the worker after the current command finishes. Uncheck Enable worker to stop it and keep it off.",
                 "subtle",
             )
         )
-        self.auto_worker.toggled.connect(self.save_worker_choices)
-        self.metrics.toggled.connect(self.save_worker_choices)
-        self.timeout.valueChanged.connect(self.save_worker_choices)
+        self.metrics.clicked.connect(self.change_worker_options)
+        self.timeout.editingFinished.connect(self.change_worker_options)
         p.addStretch()
 
     def remote_page(self, p):
@@ -1661,7 +1783,7 @@ class Window(W.QWidget if W else object):
         self.vnc_btn = button("Install VNC tools", self.setup_vnc)
         self.forget_display_btn = button("Forget display", self.forget_display)
         self.forget_display_btn.setToolTip(
-            "Disable remote desktop first to clear the saved COSMIC display."
+            "Sharing pauses while you clear the saved COSMIC display."
         )
         p.addLayout(row(self.check_btn, self.vnc_btn, self.forget_display_btn, None))
         self.screen_log = W.QPlainTextEdit()
@@ -1719,7 +1841,7 @@ class Window(W.QWidget if W else object):
         return self.screen is not None
 
     def setup_vnc(self):
-        if self.setting_up or self.installing or self.sharing():
+        if self.setting_up or self.installing or self.pausing:
             return
         missing = client.screen_requirements()
         session = "Wayland" if client.wayland() else "X11"
@@ -1746,11 +1868,16 @@ class Window(W.QWidget if W else object):
             details = "Allmachine will download the official Ubuntu package from SourceForge, verify its checksum and install only the Wayland server for your user."
         else:
             details = "Linux may request administrator approval."
-        if not choose(
-            "Install VNC tools?",
-            f"Install {', '.join(components)} for {session} on this computer? {details} Desktop sharing stays off.",
-        ):
-            return
+        self.pause_for(
+            lambda resume: self.install_vnc(resume, origin, cosmic, session),
+            desktop=True,
+            prompt=(
+                "Install VNC tools?",
+                f"Install {', '.join(components)} for {session} on this computer? {details}",
+            ),
+        )
+
+    def install_vnc(self, resume, origin, cosmic, session):
         self.setting_up = True
         self.log_desktop("Installing VNC tools…")
         self.report("Installing VNC tools…")
@@ -1761,6 +1888,7 @@ class Window(W.QWidget if W else object):
             self.setting_up = False
             self.refresh_controls()
             self.scan()
+            resume()
             if error:
                 self.log_desktop(
                     "VNC installation failed. Check the launcher message for details."
@@ -1777,21 +1905,23 @@ class Window(W.QWidget if W else object):
         )
 
     def forget_display(self):
-        if self.sharing() or not self.machine:
+        if not self.machine:
             return
-        if not choose(
-            "Forget display?",
-            "Ask which display to share the next time a dashboard viewer connects to this PC?",
-        ):
-            return
-        try:
+
+        def forget_choice(resume):
             client.display_choice(self.machine).unlink(missing_ok=True)
-        except (OSError, ValueError) as exc:
-            self.failed(exc)
-            return
-        self.refresh_controls()
-        self.log_desktop("Display choice cleared.")
-        self.report("Display choice cleared. COSMIC will ask again.")
+            self.log_desktop("Display choice cleared.")
+            self.report("Display choice cleared. COSMIC will ask again.")
+            resume()
+
+        self.pause_for(
+            forget_choice,
+            desktop=True,
+            prompt=(
+                "Forget display?",
+                "Ask which display to share the next time a dashboard viewer connects to this PC?",
+            ),
+        )
 
     def desktop_allowed(self):
         return bool(
@@ -1800,13 +1930,13 @@ class Window(W.QWidget if W else object):
             and self.profile.get("can_share")
         )
 
-    def desktop_preference(self, enabled):
+    def service_preference(self, field, enabled):
         # Keep consent with the private registration. A new key starts disabled.
         machine = dict(self.machine)
         if enabled:
-            machine["desktop_user"] = self.profile["me"]["name"]
+            machine[field] = self.profile["me"]["name"]
         else:
-            machine.pop("desktop_user", None)
+            machine.pop(field, None)
         try:
             client.private_json(self.key_path, machine)
         except OSError as exc:
@@ -1816,12 +1946,16 @@ class Window(W.QWidget if W else object):
         self.machine = machine
         return True
 
-    def disable_desktop(self):
+    def pause_desktop(self):
         if self.screen:
+            self.screen_stopping = True
             self.screen.stop()
             self.screen_state.setText("Disconnecting…")
+
+    def disable_desktop(self):
+        self.pause_desktop()
         if self.machine.get("desktop_user"):
-            self.desktop_preference(False)
+            self.service_preference("desktop_user", False)
         self.refresh_controls()
 
     def toggle_screen(self, enabled):
@@ -1829,6 +1963,8 @@ class Window(W.QWidget if W else object):
             self.disable_desktop()
             return
         if not self.desktop_allowed() or not self.check_desktop():
+            self.restore()
+            self.go("Remote desktop")
             self.report(
                 "Complete the remote desktop checks and install any missing VNC tools first.",
                 True,
@@ -1854,12 +1990,14 @@ class Window(W.QWidget if W else object):
         ):
             self.refresh_controls()
             return
-        if self.desktop_preference(True):
+        if self.service_preference("desktop_user", True):
             self.resume_desktop()
 
     def resume_desktop(self):
         if (
             self.sharing()
+            or self.pausing
+            or self.installing
             or not self.desktop_allowed()
             or self.machine.get("desktop_user") != self.profile["me"]["name"]
         ):
@@ -1868,7 +2006,7 @@ class Window(W.QWidget if W else object):
             self.log_desktop(
                 "Missing tools. Install VNC tools, then enable remote desktop again."
             )
-            self.desktop_preference(False)
+            self.service_preference("desktop_user", False)
             self.refresh_controls()
             self.report(
                 "Remote desktop needs setup. Open Remote desktop to check tools.", True
@@ -1876,6 +2014,7 @@ class Window(W.QWidget if W else object):
             return
         screen = client.ScreenShare()
         self.screen = screen
+        self.screen_stopping = False
         machine = dict(self.machine)
         cert = self.portal.certificate
         self.screen_state.setText("Starting remote desktop…")
@@ -1900,9 +2039,9 @@ class Window(W.QWidget if W else object):
             if self.screen is screen:
                 self.screen = None
                 self.tray.setToolTip("Allmachine")
-                if error:
+                if error and not self.screen_stopping:
                     self.log_desktop("Remote desktop stopped. " + str(error))
-                    self.desktop_preference(False)
+                    self.service_preference("desktop_user", False)
                     self.failed(error)
                 else:
                     self.log_desktop("Remote desktop stopped.")
@@ -1911,14 +2050,36 @@ class Window(W.QWidget if W else object):
         self.background(share, done, done)
 
     def change_work(self, enabled):
-        if enabled and not choose(
-            "Enable work on this PC?",
-            "All users and agents on the shared server desktop will be able to run any command as your Linux account while this worker is running. They can read, change or delete files outside the project. Only enable this for a server and users you trust.",
+        # Apply the change only after confirmation, including when a worker
+        # must stop accepting jobs before the prompt is displayed.
+        self.agent_work.setChecked(self.cfg.get("agent_work", False))
+        prompt = None
+        if enabled:
+            prompt = (
+                "Allow agent commands?",
+                "Anyone on the shared server desktop can run any command as your Linux account while the worker is on. This includes reading, changing or deleting files outside projects. Allow this on this PC?",
+            )
+
+        def change(resume):
+            self.cfg["agent_work"] = enabled
+            self.agent_work.setChecked(enabled)
+            self.save()
+            resume()
+
+        self.pause_for(change, worker=True, prompt=prompt)
+
+    def change_worker_options(self):
+        if self.pausing or (
+            self.cfg.get("timeout", 1800) == self.timeout.value()
+            and self.cfg["worker_metrics"] == self.metrics.isChecked()
         ):
-            self.agent_work.setChecked(False)
             return
-        self.cfg["agent_work"] = enabled
-        self.save()
+
+        def apply(resume):
+            self.save_worker_choices()
+            resume()
+
+        self.pause_for(apply, worker=True)
 
     def running(self):
         return bool(self.worker and self.worker.is_alive())
@@ -1946,7 +2107,7 @@ class Window(W.QWidget if W else object):
         available = not self.setting_up and not self.installing
         self.folder_tools.setEnabled(available)
         self.check_btn.setEnabled(available)
-        self.vnc_btn.setEnabled(available and not self.sharing())
+        self.vnc_btn.setEnabled(available)
         enabled = bool(self.machine.get("desktop_user"))
         self.screen_btn.setChecked(enabled)
         self.screen_btn.setEnabled(
@@ -1964,21 +2125,21 @@ class Window(W.QWidget if W else object):
         self.access_check.setText(access)
         if not self.sharing():
             self.screen_state.setText(
-                "Paused · Sign in with the account that enabled remote desktop."
+                "Paused temporarily"
+                if enabled and (self.pausing or self.installing or self.setting_up)
+                else "Paused · Sign in with the account that enabled remote desktop."
                 if enabled
                 else "Disabled"
             )
         self.forget_display_btn.setVisible(registered and client.cosmic_session())
-        self.forget_display_btn.setEnabled(not self.sharing() and not self.installing)
+        self.forget_display_btn.setEnabled(available)
         self.registration_title.setText(
             "Machine registration" if registered else "Register this computer"
         )
         self.clear_key.setVisible(registered)
-        self.clear_key.setEnabled(registered and not active and not self.sharing())
+        self.clear_key.setEnabled(registered and available)
         self.clear_key.setToolTip(
-            "Stop the worker and disable remote desktop first."
-            if active or self.sharing()
-            else ""
+            "Pauses the worker and remote desktop before confirmation."
         )
         self.register_btn.setVisible(not registered)
         self.import_btn.setVisible(not registered)
@@ -1996,24 +2157,30 @@ class Window(W.QWidget if W else object):
             if registered
             else "Sign in as an admin or import a private worker file from Settings → Machines."
         )
-        self.start_btn.setText("Stop worker" if active else "Start worker")
-        self.start_btn.setEnabled(active or (valid and available))
+        saved = bool(self.machine.get("worker_user"))
+        stopping = active and self.stop_event.is_set()
+        self.worker_btn.setChecked(saved or (active and not stopping))
+        self.worker_btn.setEnabled(
+            not stopping and (active or saved or (valid and available))
+        )
         self.worker_link.setVisible(not valid)
-        self.agent_work.setEnabled(not active)
-        self.timeout.setEnabled(not active)
-        self.metrics.setEnabled(not active)
-        self.install_btn.setEnabled(
-            not active
-            and not self.sharing()
-            and not self.installing
-            and not self.setting_up
-            and not self.checking
-        )
+        if not active and saved:
+            if self.pausing or self.installing:
+                paused = "Paused temporarily"
+            elif self.worker_permitted():
+                paused = "Paused · To retry, uncheck and enable the worker again."
+            else:
+                paused = "Paused · Sign in with the account that enabled the worker."
+            self.worker_state.setText(paused)
+        elif not active and self.worker_state.text().startswith("Paused"):
+            self.worker_state.setText("Disabled")
+        for field in (self.agent_work, self.timeout, self.metrics):
+            field.setEnabled(available and not stopping)
+        self.install_btn.setEnabled(available and not self.checking)
         self.install_btn.setToolTip(
-            "Stop the worker and disable remote desktop to install."
-            if active or self.sharing()
-            else ""
+            "Pauses the worker and remote desktop before confirmation."
         )
+        self.refresh_tray()
 
     def register(self):
         if not self.portal or self.machine:
@@ -2079,50 +2246,60 @@ class Window(W.QWidget if W else object):
         )
 
     def forget_machine(self):
-        if (
-            self.machine
-            and not self.running()
-            and not self.sharing()
-            and choose(
-                "Forget registration",
-                "Remove this PC’s local key and saved display? To revoke it on the server use Settings → Machines.",
-            )
-        ):
-            try:
-                client.display_choice(self.machine).unlink(missing_ok=True)
-                self.key_path.unlink(missing_ok=True)
-            except (OSError, ValueError) as exc:
-                self.failed(exc)
-                return
+        if not self.machine:
+            return
+
+        def forget_key(_):
+            client.display_choice(self.machine).unlink(missing_ok=True)
+            self.key_path.unlink(missing_ok=True)
             for place in self.cfg["places"]:
                 self.stop_publication(place)
                 place.pop("publication", None)
             self.machine = {}
+            self.auto_pending = False
             self.refresh_places()
             self.agent_work.setChecked(False)
+            self.cfg["agent_work"] = False
             self.cfg.pop("tasks", None)
             self.cfg.pop("worker_root", None)
-            self.auto_worker.setChecked(False)
             self.save()
             self.refresh_controls()
+            self.report("Registration forgotten on this PC.")
+
+        self.pause_for(
+            forget_key,
+            worker=True,
+            desktop=True,
+            prompt=(
+                "Forget registration",
+                "Remove this PC’s local key, saved display and sharing permissions? To revoke it on the server use Settings → Machines.",
+            ),
+        )
 
     def save_worker_choices(self, *_):
         self.cfg.update(
             worker_metrics=self.metrics.isChecked(),
             timeout=self.timeout.value(),
-            auto_worker=self.auto_worker.isChecked(),
         )
         self.save()
+
+    def worker_permitted(self):
+        return bool(
+            self.portal
+            and self.machine.get("server") == self.portal.url
+            and self.machine.get("worker_user")
+            and self.machine["worker_user"].casefold()
+            == self.profile["me"]["name"].casefold()
+        )
 
     def maybe_start(self):
         if (
             self.auto_pending
-            and self.auto_worker.isChecked()
-            and self.portal
-            and self.machine.get("server") == self.portal.url
+            and self.worker_permitted()
             and not self.running()
+            and not self.pausing
         ):
-            self.toggle_worker()
+            self.start_worker()
 
     def work_shares(self):
         return [
@@ -2188,12 +2365,32 @@ class Window(W.QWidget if W else object):
             )
         return result[0]
 
-    def toggle_worker(self):
+    def stop_worker(self):
         self.auto_pending = False
         if self.running():
             self.stop_event.set()
             self.worker_state.setText("Stopping after the active command finishes…")
+            self.refresh_controls()
+
+    def toggle_worker(self, enabled):
+        if enabled:
+            self.start_worker(remember=True)
+        else:
+            self.stop_worker()
+            if self.machine.get("worker_user"):
+                self.service_preference("worker_user", False)
+        self.refresh_controls()
+
+    def start_worker(self, *, remember=False):
+        if (
+            self.running()
+            or self.pausing
+            or self.installing
+            or self.setting_up
+            or self.closing
+        ):
             return
+        self.auto_pending = False
         if not self.machine or self.machine.get("server") != self.cfg["server"]:
             return
         try:
@@ -2207,8 +2404,24 @@ class Window(W.QWidget if W else object):
             self.failed(exc)
             return
         if self.agent_work.isChecked() and self.work_shares() and client.requirements():
-            self.setup_connection(self.toggle_worker)
+            generation, key = self.generation, self.machine["token"]
+            self.worker_state.setText(
+                "Paused · Set up folder access before running agent commands."
+            )
+
+            def retry():
+                if (
+                    self.generation == generation
+                    and self.machine.get("token") == key
+                    and (remember or self.worker_permitted())
+                ):
+                    self.start_worker(remember=remember)
+
+            self.setup_connection(retry)
             return
+        if remember and self.portal and self.portal.url == self.machine["server"]:
+            if not self.service_preference("worker_user", True):
+                return
         self.save_worker_choices()
         cfg = dict(
             url=self.machine["server"],
@@ -2225,14 +2438,27 @@ class Window(W.QWidget if W else object):
         stop = self.stop_event
         self.worker_state.setText("Starting…")
 
+        def status(message):
+            if self.stop_event is stop and not stop.is_set():
+                self.worker_state.setText(message)
+
         def notify(message):
-            self.pending.put((self.worker_state.setText, message))
+            self.pending.put((status, message))
+
+        def finished(_):
+            if self.stop_event is not stop:
+                return
+            if stop.is_set():
+                self.worker_state.setText("Disabled")
+            elif self.machine.get("worker_user"):
+                self.service_preference("worker_user", False)
+            self.refresh_controls()
 
         def work():
-            client.start_worker(cfg, stop, notify)
-            if stop.is_set():
-                notify("Stopped")
-            self.pending.put((lambda _: self.refresh_controls(), None))
+            try:
+                client.start_worker(cfg, stop, notify)
+            finally:
+                self.pending.put((finished, None))
 
         self.worker = threading.Thread(target=work, daemon=False)
         self.worker.start()
@@ -2363,14 +2589,7 @@ class Window(W.QWidget if W else object):
             if info:
                 self.install_btn.setText("Install " + info["version"])
                 self.update_text.setText(
-                    "Version "
-                    + info["version"]
-                    + " available. "
-                    + (
-                        "Stop the worker and disable remote desktop to install."
-                        if self.running() or self.sharing()
-                        else self.update_origin()
-                    )
+                    "Version " + info["version"] + " available. " + self.update_origin()
                 )
                 self.report(
                     "Launcher " + info["version"] + " available in Preferences."
@@ -2394,18 +2613,20 @@ class Window(W.QWidget if W else object):
         if not self.info:
             self.check_update()
             return
-        if self.sharing():
-            self.report("Disable remote desktop before updating.", True)
+        if self.setting_up or self.checking:
             return
-        if self.running() or not choose(
-            "Install update",
-            "Install launcher "
-            + self.info["version"]
-            + " from "
-            + self.update_origin()
-            + " and restart? Close open files first. Shared folders will disconnect.",
-        ):
-            return
+        info, origin = self.info, self.update_origin()
+        self.pause_for(
+            lambda resume: self.install_update(info, origin, resume),
+            worker=True,
+            desktop=True,
+            prompt=(
+                "Install update",
+                f"Install launcher {info['version']} from {origin} and restart? Close open files first. Shared folders will disconnect.",
+            ),
+        )
+
+    def install_update(self, info, origin, resume):
         self.installing = True
         self.install_btn.setEnabled(False)
         self.refresh_controls()
@@ -2420,10 +2641,11 @@ class Window(W.QWidget if W else object):
             self.info = None
             self.install_btn.hide()
             self.refresh_controls()
+            resume()
             self.failed(exc)
 
         self.background(
-            lambda: updates.install(self.update_origin(), self.info, self.base),
+            lambda: updates.install(origin, info, self.base),
             restart,
             failed,
         )
@@ -2435,10 +2657,18 @@ class Window(W.QWidget if W else object):
             ("Show Allmachine", self.restore),
             ("Dashboard", self.open_dashboard),
             ("Agent desktop", self.open_desktop),
-            ("Disable remote desktop", self.disable_desktop),
-            ("Quit", self.quit),
         ]:
             self.menu.addAction(name).triggered.connect(fn)
+        self.menu.addSeparator()
+        self.tray_worker = self.menu.addAction("Enable worker")
+        self.tray_commands = self.menu.addAction("Allow agent commands")
+        self.tray_screen = self.menu.addAction("Enable remote desktop")
+        self.tray_worker.triggered.connect(self.worker_btn.click)
+        self.tray_commands.triggered.connect(self.agent_work.click)
+        self.tray_screen.triggered.connect(self.screen_btn.click)
+        self.menu.addSeparator()
+        self.menu.addAction("Quit").triggered.connect(self.quit)
+        self.menu.aboutToShow.connect(self.refresh_tray)
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip("Allmachine")
         self.tray.activated.connect(
@@ -2456,6 +2686,28 @@ class Window(W.QWidget if W else object):
             self.to_tray.setText(
                 "No system tray detected · minimize to keep Allmachine running"
             )
+
+    def refresh_tray(self):
+        for action, toggle, on, off in [
+            (self.tray_worker, self.worker_btn, "Enable worker", "Disable worker"),
+            (
+                self.tray_commands,
+                self.agent_work,
+                "Allow agent commands",
+                "Disable agent commands",
+            ),
+            (
+                self.tray_screen,
+                self.screen_btn,
+                "Enable remote desktop",
+                "Disable remote desktop",
+            ),
+        ]:
+            action.setText(off if toggle.isChecked() else on)
+            action.setEnabled(
+                toggle.isEnabled() and not self.pausing and not self.installing
+            )
+        self.tray_commands.setVisible(self.worker_btn.isChecked() and self.running())
 
     def restore(self):
         self.showNormal()
@@ -2479,26 +2731,18 @@ class Window(W.QWidget if W else object):
             self.quit()
 
     def quit(self):
-        if self.installing:
+        if self.installing or self.pausing:
             return
-        if self.running():
-            if not self.stop_event.is_set() and not choose(
-                "Stop worker",
-                "Stop the worker and quit after any running command finishes?",
-            ):
-                return
-            self.stop_event.set()
+        prompt = None
+        if self.running() or self.sharing() or self.tunnels or self.publishers:
             self.restore()
-            self.report("Waiting for the worker to stop…")
-            C.QTimer.singleShot(500, self.quit)
-            return
-        if (self.tunnels or self.publishers) and not choose(
-            "Disconnect folders",
-            "Close any open project files first. Disconnect shared folders and quit?",
-        ):
-            return
-        if self.screen:
-            self.screen.stop()
+            prompt = (
+                "Quit Allmachine",
+                "Quit and disconnect shared folders? Close open project files first.",
+            )
+        self.pause_for(self.finish_quit, worker=True, desktop=True, prompt=prompt)
+
+    def finish_quit(self, _):
         self.close_shares()
         self.closing = True
         self.tray.hide()

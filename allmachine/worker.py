@@ -199,8 +199,10 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
                         return
 
             threading.Thread(target=watch, daemon=True).start()
-        timer = threading.Timer(config.get("timeout", 1800), kill)
-        timer.start()
+        limit = config.get("timeout", 1800)
+        timer = threading.Timer(limit, kill) if limit != 0 else None
+        if timer is not None:
+            timer.start()
         try:
             with proc.stdout:
                 while data := proc.stdout.read1(2048):
@@ -208,11 +210,12 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
             code = proc.wait()
         finally:
             finished.set()
-            timer.cancel()
+            if timer is not None:
+                timer.cancel()
         if exit_codes is not None:
             exit_codes.append(code)
         if cancel and cancel.is_set():
-            output.append(b"\nStopped by agent request.")
+            output.append(b"\nCanceled by request.")
             return False
         if timed_out.is_set():
             output.append(b"\nTime limit reached")
@@ -284,9 +287,12 @@ def serve(config, *, demo=False, stop=None, notify=None):
         except (OSError, ValueError) as exc:
             publish("Cannot connect · " + str(exc))
             print("Coordinator unavailable:", exc, flush=True)
-            if stop.is_set() and (not thread or not thread.is_alive()):
-                break
-            stop.wait(0.5 if demo else 5)
+            if stop.is_set():
+                if not thread or not thread.is_alive():
+                    break
+                thread.join(1)
+            else:
+                stop.wait(0.5 if demo else 5)
             continue
         publish(
             "Work enabled · agent commands allowed"
@@ -344,7 +350,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
         else:
             stop.wait(0.5 if demo else 3)
 
-    if config.get("work_session"):
+    if config.get("work_session") or (not demo and not config.get("root")):
         try:
             tick(
                 url,

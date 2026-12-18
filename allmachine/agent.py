@@ -37,11 +37,17 @@ class AgentJobs:
         self.sessions = {}
         self.pending = {}
         self.shares = {}
-        self.stopping = set()
         self.targets = {}
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
+            )
+            # A worker may still be running while the dashboard restarts.
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS job_stops(id INTEGER PRIMARY KEY,state TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS active_jobs ON jobs(id) WHERE status IN ('queued','running')"
             )
             db.execute(
                 """UPDATE jobs SET status='interrupted' WHERE status='queued'
@@ -56,6 +62,53 @@ class AgentJobs:
                     "UPDATE jobs SET status='unavailable',updated=? WHERE id=? AND status='queued'",
                     (int(time.time()), job),
                 )
+
+    def cancel(self, queue, job_id):
+        """Cancel by immutable job ID only, serialized with worker claims."""
+        if type(job_id) is not int or not 1 <= job_id < 2**63:
+            raise HTTPException(400, "Choose a valid job.")
+        with transaction(queue.path) as db:
+            self.expire(db)
+            row = db.execute(
+                "SELECT status FROM jobs JOIN agent_jobs USING(id) WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Unknown agent job.")
+            status = row["status"]
+            if status == "queued":
+                self.pending.pop(job_id, None)
+                db.execute(
+                    "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
+                    (int(time.time()), job_id),
+                )
+                db.execute("INSERT INTO job_stops VALUES (?, 'canceled')", (job_id,))
+                return dict(id=job_id, status="interrupted")
+            if status == "running":
+                db.execute(
+                    "INSERT OR IGNORE INTO job_stops VALUES (?, 'requested')", (job_id,)
+                )
+                return dict(id=job_id, status="stopping")
+            return dict(id=job_id, status=status)
+
+    @staticmethod
+    def handle_stop(db, report):
+        job_id = report["id"]
+        stop = db.execute(
+            "SELECT state FROM job_stops WHERE id=?", (job_id,)
+        ).fetchone()
+        if not stop:
+            return {}
+        if report["status"] == "running":
+            db.execute("UPDATE job_stops SET state='sent' WHERE id=?", (job_id,))
+            return {"stop_job": job_id}
+        # A normal result that won the race with a stop stays a normal result.
+        if stop["state"] == "sent" and report["status"] == "failed":
+            db.execute("UPDATE jobs SET status='interrupted' WHERE id=?", (job_id,))
+            db.execute("UPDATE job_stops SET state='canceled' WHERE id=?", (job_id,))
+        else:
+            db.execute("DELETE FROM job_stops WHERE id=?", (job_id,))
+        return {}
 
     def choose(self, queue, machine, desktop="main"):
         with transaction(queue.path):
@@ -214,6 +267,8 @@ class AgentJobs:
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected an action.")
         action = body.get("action")
+        if action == "stop":
+            return self.cancel(queue, body.get("id"))
         if action in ("run", "list"):
             project = body.get("project")
             queue.storage.refresh(
@@ -241,23 +296,12 @@ class AgentJobs:
                     machines=list(online.values()),
                     preferred_machine=self.preferred(queue, desktop),
                 )
-            if action in ("stop", "status") and type(body.get("id")) is int:
+            if action == "status" and type(body.get("id")) is int:
                 item = db.execute(
                     "SELECT jobs.id,machine,project,task AS title,status,log,exit_code FROM jobs JOIN agent_jobs USING(id) WHERE jobs.id=?",
                     (body["id"],),
                 ).fetchone()
                 if item:
-                    if action == "stop":
-                        if item["status"] == "queued":
-                            self.pending.pop(item["id"], None)
-                            db.execute(
-                                "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
-                                (now, item["id"]),
-                            )
-                            return dict(id=item["id"], status="interrupted")
-                        if item["status"] == "running":
-                            self.stopping.add(item["id"])
-                            return dict(id=item["id"], status="stopping")
                     return dict(item)
                 raise HTTPException(404, "Unknown agent job.")
             machine = body.get("machine")

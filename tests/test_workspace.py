@@ -200,6 +200,19 @@ class LinuxTest(unittest.TestCase):
         )
         self.assertIn(b"did not enable", out[-1])
 
+    def test_zero_disables_command_timer(self):
+        self.cfg.update(timeout=0, work_session=SESSION)
+        job = dict(
+            project="Example",
+            argv=[sys.executable, "-c", "print('finished')"],
+            work_session=SESSION,
+        )
+        out = []
+        with patch("allmachine.worker.threading.Timer") as timer:
+            self.assertTrue(run_job(self.cfg, job, out, demo=True))
+            timer.assert_not_called()
+        self.assertIn(b"finished", b"".join(out))
+
     def test_timeout(self):
         self.cfg.update(timeout=0.2, work_session=SESSION)
         out = []

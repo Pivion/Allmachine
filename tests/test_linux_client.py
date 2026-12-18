@@ -652,9 +652,88 @@ class LifecycleCommandTests(unittest.TestCase):
             self.cli.lifecycle("quit", True)
         self.assertIn("Not running", out.getvalue())
 
-    def test_busy_launcher_points_to_force(self):
+    def test_start_over_ssh_borrows_the_desktop_session(self):
+        socket_path = self.root / "wayland-7"
+        socket_path.touch()
+        shell = dict(PATH="/usr/bin", SSH_CONNECTION="10.0.0.2 1 10.0.0.3 22")
+        desktop = dict(
+            WAYLAND_DISPLAY="wayland-7",
+            XDG_RUNTIME_DIR=str(self.root),
+            XDG_CURRENT_DESKTOP="COSMIC",
+            PATH="/opt/session/bin",
+        )
+        stale = dict(WAYLAND_DISPLAY="wayland-gone", XDG_RUNTIME_DIR=str(self.root))
         with (
-            patch.object(self.cli, "read_status", return_value=dict(running=True)),
+            patch.dict(os.environ, shell, clear=True),
+            patch.object(
+                self.cli, "account_environments", return_value=[shell, stale, desktop]
+            ),
+        ):
+            env = self.cli.session_environment()
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-7")
+            self.assertEqual(env["XDG_CURRENT_DESKTOP"], "COSMIC")
+            self.assertEqual(env["PATH"], "/usr/bin")
+            self.assertNotIn("SSH_CONNECTION", env)
+            with patch.object(self.cli, "account_environments", return_value=[shell]):
+                with self.assertRaisesRegex(ValueError, "Log in on this PC"):
+                    self.cli.session_environment()
+        with patch.dict(os.environ, dict(DISPLAY=":0"), clear=True):
+            self.assertIsNone(self.cli.session_environment())
+        self.assertTrue(any("PATH" in env for env in self.cli.account_environments()))
+
+    def test_start_reports_a_launcher_that_cannot_open(self):
+        (self.root / "run.py").write_text("raise SystemExit(1)\n")
+        with (
+            patch.object(self.cli, "HOME", self.root),
+            patch.object(self.cli, "session_environment", return_value=None),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            with self.assertRaisesRegex(ValueError, "could not start"):
+                self.cli.lifecycle("start")
+
+    def test_start_and_quit_report_the_result(self):
+        with (
+            patch.object(self.cli, "launch") as launch,
+            patch("sys.stdout", io.StringIO()) as out,
+        ):
+            self.cli.lifecycle("start")
+            launch.assert_called_once_with()
+            child = self.start()
+            self.cli.lifecycle("start")
+            launch.assert_called_once_with()
+
+            def stop(op):
+                self.assertEqual(op, "stop")
+                child.terminate()
+
+            with patch.object(self.cli, "request", side_effect=stop):
+                self.cli.lifecycle("quit", yes=True)
+        self.assertEqual(
+            out.getvalue().split("\n")[:3], ["Started.", "Already running.", "Stopped."]
+        )
+
+    def test_leftover_lock_is_not_a_running_launcher(self):
+        from allmachine import headless
+
+        (self.root / "launcher.lock").write_text("999999999\nAllmachine\nhost\n")
+        self.assertEqual(self.cli.read_status(), dict(running=False))
+        self.assertFalse(client.launcher_running(self.root, self.root))
+        child = self.start()
+        self.assertTrue(client.launcher_running(self.root, self.root))
+        with self.assertRaisesRegex(ValueError, "starting or busy"):
+            self.cli.read_status()
+        child.kill()
+        self.assertEqual(headless.setting_change("worker", "On"), dict(worker=True))
+        self.assertEqual(headless.setting_change("timeout", "0"), dict(timeout=0))
+        with self.assertRaises(ValueError):
+            headless.setting_change("worker", "maybe")
+        args = headless.parser(graphical=True).parse_args(["set", "desktop", "on"])
+        self.assertEqual((args.setting, args.value), ("desktop", "on"))
+        self.assertEqual(headless.parser(graphical=True).parse_args(["cancel"]).action, "cancel")
+
+    def test_busy_launcher_points_to_force(self):
+        self.start()
+        with (
             patch.object(
                 self.cli, "request", side_effect=ValueError("The launcher is busy.")
             ),
@@ -753,6 +832,49 @@ class ServiceControlsTest(unittest.TestCase):
         self.assertEqual(self.questions, [])
         self.proceed.set()
         self.wait(lambda: not w.running())
+
+    def test_connected_viewer_is_asked_before_being_disconnected(self):
+        w = self.win
+        self.both()
+        w.screen_state.setText("Viewer connected · Disable remote desktop to disconnect")
+        done = []
+        self.accept = False
+        w.pause_for(done.append, worker=True, desktop=True, prompt=("Update", "Go?"))
+        self.assertEqual(self.questions, [("Update", True, True)])
+        self.assertTrue(w.running() and w.sharing() and not w.pausing)
+        self.assertEqual(done, [])
+        self.questions.clear()
+        self.accept = True
+        w.pause_for(done.append, worker=True, desktop=True, prompt=("Update", "Go?"))
+        self.proceed.set()
+        self.wait(lambda: done)
+        self.assertEqual(self.questions, [("Update", True, True)])
+        self.assertFalse(w.running() or w.sharing())
+
+    def test_cli_cancel_dismisses_a_waiting_question(self):
+        w = self.win
+        self.both()
+        replies = []
+        with patch.object(linux, "choose", REAL_CHOOSE):
+            linux.C.QTimer.singleShot(
+                150,
+                lambda: (
+                    replies.append(self.busy_error()),
+                    replies.append(w.local_command(dict(op="cancel"))),
+                ),
+            )
+            w.pause_for(replies.append, worker=True, prompt=("Sign out", "Go?"))
+            self.proceed.set()
+            self.wait(lambda: len(replies) == 2 and not w.pausing and w.running())
+        self.assertIn("allmachine cancel", replies[0])
+        self.assertIn("dismissed", replies[1]["canceled"])
+        self.assertIsNone(w.local_command(dict(op="cancel"))["canceled"])
+
+    def busy_error(self):
+        try:
+            self.win.local_command(dict(op="logout"))
+        except ValueError as exc:
+            return str(exc)
 
     def test_unanswered_prompt_resumes_paused_services(self):
         w = self.win

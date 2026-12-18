@@ -38,8 +38,77 @@ def command_path():
     return str(local) if local.is_file() else sys.executable
 
 
-def launch(env=None):
-    subprocess.Popen(
+SESSION_KEYS = (
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DESKTOP_SESSION",
+)
+
+
+def process_environment(pid):
+    data = (Path("/proc") / str(pid) / "environ").read_bytes()
+    return {
+        os.fsdecode(key): os.fsdecode(value)
+        for key, value in (
+            item.split(b"=", 1) for item in data.split(b"\0") if b"=" in item
+        )
+    }
+
+
+def account_environments():
+    """Environments of this account's processes, oldest process first."""
+    uid = os.getuid()
+    for entry in sorted(
+        (item for item in Path("/proc").iterdir() if item.name.isdigit()),
+        key=lambda item: int(item.name),
+    ):
+        try:
+            if entry.stat().st_uid == uid:
+                yield process_environment(entry.name)
+        except (OSError, ValueError):
+            continue
+
+
+def session_environment():
+    """Environment for a window on this account's logged-in desktop.
+
+    A shell over SSH has no display. Borrow the display settings from the
+    earliest process of this account that has them, such as the session
+    manager, so the launcher can open on the PC's own screen.
+    """
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+        return None
+    uid, found = os.getuid(), None
+    for env in account_environments():
+        runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+        if env.get("WAYLAND_DISPLAY"):
+            name = env["WAYLAND_DISPLAY"]
+            if (Path(name) if name.startswith("/") else Path(runtime, name)).exists():
+                found = env
+                break
+        elif env.get("DISPLAY") and not found:
+            found = env
+    if not found:
+        raise ValueError(
+            "No desktop session was found for this account. Log in on this PC’s screen, then try again."
+        )
+    session = {k: v for k, v in os.environ.items() if not k.startswith("SSH_")}
+    session.update({k: found[k] for k in SESSION_KEYS if k in found})
+    session.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    return session
+
+
+def launch(env=None, wait=20):
+    """Start the launcher and wait until it answers the local CLI."""
+    if env is None:
+        env = session_environment()
+    child = subprocess.Popen(
         [command_path(), str(BASE / "run.py")],
         cwd=HOME,
         env=env,
@@ -48,6 +117,19 @@ def launch(env=None):
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            if request("status").get("running"):
+                return
+        except (OSError, ValueError):
+            pass
+        if child.poll() not in (None, 0):
+            raise ValueError(
+                "The launcher could not start. Check that this account is logged in on the PC’s screen."
+            )
+        time.sleep(0.2)
+    raise ValueError("The launcher did not answer after starting. Check allmachine status.")
 
 
 def launcher_process():
@@ -64,12 +146,7 @@ def launcher_process():
         command = (folder / "cmdline").read_bytes().split(b"\0")
         if os.fsencode(str(BASE / "run.py")) not in command:
             return None
-        env = dict(
-            item.split(b"=", 1)
-            for item in (folder / "environ").read_bytes().split(b"\0")
-            if b"=" in item
-        )
-        return pid, {os.fsdecode(k): os.fsdecode(v) for k, v in env.items()}
+        return pid, process_environment(pid)
     except (OSError, ValueError, IndexError):
         return None
 
@@ -103,8 +180,8 @@ def end_launcher(pid, wait=10):
     raise ValueError("The launcher did not stop.")
 
 
-def confirmed():
-    return (
+def confirmed(yes=False):
+    return yes or (
         input("This disconnects folders, viewers and terminals. Type yes to continue: ")
         .strip()
         .lower()
@@ -112,22 +189,33 @@ def confirmed():
     )
 
 
-def lifecycle(action, force):
-    """Restart or quit the graphical launcher from a shell."""
+def await_launcher(running, wait=30):
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if bool(launcher_process()) == running:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def lifecycle(action, force=False, yes=False):
+    """Start, restart or quit the graphical launcher from a shell."""
     restart = action == "restart"
-    if force:
-        found = launcher_process()
-        if not found:
-            if not restart:
-                print("Not running.")
-                return
+    found = launcher_process()
+    if action == "start" or not found:
+        if found:
+            print("Already running.")
+        elif action == "quit":
+            print("Not running.")
+        else:
             launch()
             print("Started.")
-            return
-        if not confirmed():
-            print("Canceled.")
-            return
-        pid, env = found
+        return
+    if not confirmed(yes):
+        print("Canceled.")
+        return
+    pid, env = found
+    if force:
         end_launcher(pid)
         if restart:
             # Reuse the old process's session so the window opens on its
@@ -135,41 +223,43 @@ def lifecycle(action, force):
             launch(env)
         print("Restarted." if restart else "Stopped.")
         return
-    if not read_status()["running"]:
-        if restart:
-            launch()
-            print("Started.")
-        else:
-            print("Not running.")
-        return
-    if not confirmed():
-        print("Canceled.")
-        return
     try:
         request("restart" if restart else "stop")
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         raise ValueError(
             f"{exc} To end it now, run allmachine {action} --force."
         ) from None
-    print("Restart requested." if restart else "Quit requested.")
+    if restart:
+        # The launcher replaces itself in place once its services have stopped.
+        print("Restart requested.")
+    elif await_launcher(False):
+        print("Stopped.")
+    else:
+        print(
+            "Quit requested. The launcher is still finishing its work. Use allmachine quit --force to end it now."
+        )
 
 
 def read_status():
     try:
         return request("status")
     except (FileNotFoundError, ConnectionRefusedError):
-        if (CONFIG / "launcher.lock").exists():
+        # A lock file left by a launcher that crashed or was killed is not busy.
+        if launcher_process():
             raise ValueError(
                 "The graphical launcher is starting or busy. Retry in a moment."
             ) from None
         return dict(running=False)
 
 
-def configure(machine, status):
-    from .console_menu import edit
-
+def configure(machine, status, changes=None):
     before = client.desktop_options(machine)
-    values = edit(machine, before)
+    if changes is None:
+        from .console_menu import edit
+
+        values = edit(machine, before)
+    else:
+        values = dict(before, **changes)
     if values is None or values == before:
         print("No changes.")
         return
@@ -275,8 +365,16 @@ def dispatch(args):
         return headless.install_tools(
             terminal=args.terminal, mount=args.mount, publish=args.publish
         )
-    if action in ("restart", "quit"):
-        return lifecycle(action, args.force)
+    if action == "cancel":
+        if not launcher_process():
+            print("Not running.")
+            return
+        print(request("cancel")["canceled"] or "Nothing is waiting.")
+        return
+    if action in ("start", "restart", "quit"):
+        return lifecycle(
+            action, getattr(args, "force", False), getattr(args, "yes", False)
+        )
     status = read_status()
     active = status["running"]
     if action == "status" or (action == "service" and args.operation == "status"):
@@ -301,19 +399,11 @@ def dispatch(args):
         action == "run" and not (args.mount or args.publish or args.publish_desktop)
     ):
         op = args.operation if action == "service" else "start"
-        if op in ("restart", "stop") and active:
-            if (
-                input(
-                    "This disconnects folders, viewers and terminals. Type yes to continue: "
-                )
-                .strip()
-                .lower()
-                == "yes"
-            ):
-                request(op)
-        elif op != "stop":
-            launch()
-        return
+        if action == "run" and active:
+            # The running launcher watches for this marker and shows its window.
+            (CONFIG / "show-window").touch()
+            return
+        return lifecycle("quit" if op == "stop" else op)
     if action == "update":
         origin = site.get("updates_url", site["url"])
         info = updates.check(origin)
@@ -442,6 +532,10 @@ def dispatch(args):
         raise ValueError("Register this desktop in Machines first.")
     if action == "config-menu":
         return configure(machine, status)
+    if action == "set":
+        return configure(
+            machine, status, headless.setting_change(args.setting, args.value)
+        )
     if action in ("roots", "approve-root", "remove-root"):
         return headless.folder_command(machine, args)
     if action in ("run", "unpublish"):

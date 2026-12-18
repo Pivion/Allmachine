@@ -331,9 +331,15 @@ install_allmachine() {{
         echo 'Run this installer as the Linux user that will use Allmachine.' >&2
         exit 1
     fi
-    if [ "{kind}" = client ] && [ -f "$HOME/.config/allmachine/launcher.lock" ]; then
-        echo 'Quit Allmachine first, then copy a fresh install command.' >&2
-        exit 1
+    lock="$HOME/.config/allmachine/launcher.lock"
+    if [ "{kind}" = client ] && [ -f "$lock" ]; then
+        # The lock file outlives a launcher that crashed or was killed.
+        pid=$(head -n 1 "$lock" 2>/dev/null || true)
+        case "$pid" in ''|*[!0-9]*) pid= ;; esac
+        if [ -n "$pid" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'allmachine/run.py'; then
+            echo 'Quit Allmachine first with "allmachine quit", then copy a fresh install command.' >&2
+            exit 1
+        fi
     fi
     if ! command -v python3 >/dev/null || ! python3 -I -c 'import tomllib' 2>/dev/null; then
         echo 'Install Python 3.11 or newer, then copy a fresh install command.' >&2

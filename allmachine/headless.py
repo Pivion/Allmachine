@@ -281,11 +281,26 @@ def set_terminal_sudo(machine, enabled):
     )
 
 
-def configure(machine):
-    from .console_menu import edit
+def setting_change(name, text):
+    """One setting from the command line, as the menu would return it."""
+    if name == "timeout":
+        if not text.isdigit():
+            raise ValueError("Give the command time limit in seconds, or 0 for no limit.")
+        return {name: int(text)}
+    choice = text.lower()
+    if choice not in ("on", "off", "yes", "no", "true", "false"):
+        raise ValueError("Use on or off.")
+    return {name: choice in ("on", "yes", "true")}
 
+
+def configure(machine, changes=None):
     before = dict(options(machine), terminal_sudo=machine.get("terminal_sudo") is True)
-    values = edit(machine, before)
+    if changes is None:
+        from .console_menu import edit
+
+        values = edit(machine, before)
+    else:
+        values = dict(before, **changes)
     if values is None or values == before:
         print("No changes.")
         return
@@ -955,6 +970,28 @@ def parser(*, graphical=False):
     p.add_argument("file", type=Path)
     p.add_argument("--certificate", type=Path)
     sub.add_parser("config-menu", help="Edit local settings with the arrow keys")
+    p = sub.add_parser(
+        "set", help="Change one local setting without the menu, for example: set worker on"
+    )
+    p.add_argument(
+        "setting",
+        choices=[
+            "worker",
+            "commands",
+            "metrics",
+            "timeout",
+            "terminal",
+            "desktop" if graphical else "terminal_sudo",
+            "autostart",
+            "remote_config",
+            "remote_updates",
+        ],
+    )
+    p.add_argument("value", help="on or off, or seconds for timeout")
+    if graphical:
+        sub.add_parser(
+            "cancel", help="Dismiss a question or pending action in the launcher"
+        )
     if not graphical:
         sub.add_parser(
             "terminal-sudo",
@@ -981,6 +1018,12 @@ def parser(*, graphical=False):
         choices=["start", "stop", "restart", "status"]
         + ([] if graphical else ["install", "remove"]),
     )
+    sub.add_parser(
+        "start",
+        help="Start the launcher on this PC’s desktop, also over SSH"
+        if graphical
+        else "Start the launcher service",
+    )
     for name, text in (
         ("restart", "Restart the launcher"),
         ("quit", "Stop the launcher"),
@@ -991,6 +1034,9 @@ def parser(*, graphical=False):
                 "--force",
                 action="store_true",
                 help="End a launcher that is busy or not answering",
+            )
+            p.add_argument(
+                "-y", "--yes", action="store_true", help="Do not ask to confirm"
             )
     p = sub.add_parser(
         "update", help="Update the installed launcher from the configured server"
@@ -1125,6 +1171,8 @@ def dispatch(args):
         return set_terminal_sudo(machine, args.operation == "enable")
     if action == "config-menu":
         return configure(machine)
+    if action == "set":
+        return configure(machine, setting_change(args.setting, args.value))
     if action == "status":
         report = dict(
             version=updates.VERSION,
@@ -1158,13 +1206,13 @@ def dispatch(args):
             print("Restart the launcher to use the update.")
     if action == "run":
         return run(machine, args)
-    if action in ("restart", "quit"):
+    if action in ("start", "restart", "quit"):
         if not UNIT.is_file():
             raise ValueError(
-                "No user service is installed. Stop a foreground launcher with Ctrl+C or run allmachine service install."
+                "No user service is installed. Run allmachine service install, or stop a foreground launcher with Ctrl+C."
             )
-        systemctl("restart" if action == "restart" else "stop", UNIT.name)
-        print("Restarted." if action == "restart" else "Stopped.")
+        systemctl("stop" if action == "quit" else action, UNIT.name)
+        print(dict(start="Started.", restart="Restarted.", quit="Stopped.")[action])
         return
     if action == "service":
         op = args.operation

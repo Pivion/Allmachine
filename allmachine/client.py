@@ -1698,12 +1698,29 @@ def prepare_graphical_tools(server, required):
     setup_screen(server)
 
 
+def launcher_running(config, base):
+    """Whether the graphical launcher's lock still names its live process.
+
+    The lock file stays behind when the launcher crashes or is killed.
+    """
+    try:
+        pid = int((config / "launcher.lock").read_text().split()[0])
+        folder = Path("/proc") / str(pid)
+        return folder.stat().st_uid == os.getuid() and os.fsencode(
+            str(base / "run.py")
+        ) in (folder / "cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def setup_gui(path):
     home = Path.home()
     base = home / ".local/share/allmachine"
     config = home / ".config/allmachine"
-    if (config / "launcher.lock").exists():
-        raise ValueError("Quit the current launcher before enrolling this computer.")
+    if launcher_running(config, base):
+        raise ValueError(
+            "Quit the current launcher with allmachine quit before enrolling this computer."
+        )
     machine = provision(
         path, "client", config / "machine.json", prepare=prepare_graphical_tools
     )

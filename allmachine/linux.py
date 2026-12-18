@@ -815,6 +815,36 @@ class Window(W.QWidget if W else object):
             "Canceled. Previously active services will resume when they finish stopping."
         )
 
+    def confirm_within(self, prompt, consequence):
+        """Ask a question that gives up after PROMPT_SECONDS.
+
+        Nobody may be at the screen, and a launcher left waiting stays busy
+        for the local CLI. Returns whether it was accepted and whether it
+        expired unanswered.
+        """
+        minutes = max(1, round(PROMPT_SECONDS / 60))
+        wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
+        expired, expire = [], C.QTimer(self)
+        expire.setSingleShot(True)
+
+        def give_up():
+            box = W.QApplication.activeModalWidget()
+            if isinstance(box, W.QMessageBox):
+                expired.append(True)
+                box.reject()
+
+        expire.timeout.connect(give_up)
+        expire.start(int(PROMPT_SECONDS * 1000))
+        try:
+            accepted = choose(
+                prompt[0],
+                f"{prompt[1]} Without an answer in {wait}, {consequence}",
+            )
+        finally:
+            expire.stop()
+            expire.deleteLater()
+        return accepted and not expired, bool(expired)
+
     def pause_for(
         self, action, *, worker=False, desktop=False, terminal=False, prompt=None
     ):
@@ -826,6 +856,37 @@ class Window(W.QWidget if W else object):
             return
         generation = self.generation
         key = self.machine.get("token")
+        cancelable = bool(prompt)
+        if (
+            prompt
+            and desktop
+            and self.sharing()
+            and self.screen_state.text().startswith("Viewer connected")
+        ):
+            # Pausing remote desktop disconnects the viewer. Ask while the
+            # person who may have started this through it can still answer.
+            self.pausing = True
+            self.stack.setEnabled(False)
+            try:
+                accepted, expired = self.confirm_within(
+                    prompt, "this is canceled and nothing changes."
+                )
+            finally:
+                self.pausing = False
+                self.stack.setEnabled(True)
+                self.refresh_controls()
+            if (
+                self.closing
+                or generation != self.generation
+                or self.machine.get("token") != key
+            ):
+                return
+            if not accepted:
+                self.report(
+                    "No answer, so nothing was changed." if expired else "Canceled."
+                )
+                return
+            prompt = None
         stop_worker = worker and self.running()
         stop_screen = desktop and self.sharing()
         stop_terminal = terminal and bool(self.terminal)
@@ -872,40 +933,24 @@ class Window(W.QWidget if W else object):
                 or (stop_screen and self.sharing())
                 or (stop_terminal and self.terminal)
             ):
-                self.cancel_pause.setVisible(bool(prompt) and not self.pause_canceled)
+                self.cancel_pause.setVisible(cancelable and not self.pause_canceled)
                 C.QTimer.singleShot(100, self, ready)
                 return
             self.cancel_pause.hide()
             self.refresh_controls()
-            question, expired, expire = prompt, [], C.QTimer(self)
-            expire.setSingleShot(True)
-            if prompt and (stop_worker or stop_screen or stop_terminal):
-                # An unanswered prompt would keep this PC offline and the
-                # launcher busy until someone reaches the screen.
-                minutes = max(1, round(PROMPT_SECONDS / 60))
-                wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
-                question = (
-                    prompt[0],
-                    f"{prompt[1]} Without an answer in {wait}, this is canceled and paused services resume.",
-                )
-
-                def give_up():
-                    box = W.QApplication.activeModalWidget()
-                    if isinstance(box, W.QMessageBox):
-                        expired.append(True)
-                        box.reject()
-
-                expire.timeout.connect(give_up)
-                expire.start(int(PROMPT_SECONDS * 1000))
+            expired = False
             try:
-                accepted = (
-                    current()
-                    and not self.pause_canceled
-                    and (not prompt or choose(*question))
-                )
+                accepted = current() and not self.pause_canceled
+                if accepted and prompt:
+                    if stop_worker or stop_screen or stop_terminal:
+                        # An unanswered prompt would keep this PC offline.
+                        accepted, expired = self.confirm_within(
+                            prompt,
+                            "this is canceled and paused services resume.",
+                        )
+                    else:
+                        accepted = choose(*prompt)
             finally:
-                expire.stop()
-                expire.deleteLater()
                 self.pausing = False
                 self.stack.setEnabled(True)
                 self.refresh_controls()
@@ -2000,14 +2045,26 @@ class Window(W.QWidget if W else object):
                     if x.get("share")
                 ],
             )
-        if (
-            self.installing
-            or self.closing
-            or self.pausing
-            or self.setting_up
-            or self.registering
-        ):
-            raise ValueError("The launcher is busy. Try again shortly.")
+        box = W.QApplication.activeModalWidget()
+        waiting = isinstance(box, W.QMessageBox)
+        if op == "cancel":
+            if waiting:
+                box.reject()
+                return dict(canceled="A question on the screen was dismissed.")
+            if self.pausing and not self.pause_canceled:
+                self.cancel_wait()
+                return dict(canceled="The pending action was canceled.")
+            return dict(canceled=None)
+        if waiting:
+            raise ValueError(
+                "The launcher is waiting for an answer on its screen. Run allmachine cancel to dismiss the question."
+            )
+        if self.installing:
+            raise ValueError("The launcher is installing an update. Try again shortly.")
+        if self.closing or self.pausing or self.setting_up or self.registering:
+            raise ValueError(
+                "The launcher is finishing another action. Try again shortly, or run allmachine cancel."
+            )
         if op == "configure":
             if (
                 not self.machine

@@ -8,9 +8,12 @@ import aiohttp
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
+from .desktop_spec import BUS, valid_id
+
 
 class Desktop:
-    def __init__(self, accounts, sites, password):
+    def __init__(self, accounts, sites, password, managed=None):
+        self.managed = managed
         self.accounts = accounts
         self.sites = sites
         # The internal Selkies listener always expects the primary origin.
@@ -22,23 +25,46 @@ class Desktop:
         }
         self.base = "http://127.0.0.1:8080"
 
+    def target(self, conn):
+        return conn.path_params.get("desk", "main")
+
+    def connection(self, conn):
+        if not self.managed:
+            return dict(self.headers), None
+        key = self.target(conn)
+        if not valid_id(key):
+            raise OSError("Unknown desktop")
+        root = BUS / key
+        secret = (root / "password").read_text()
+        if not secret:
+            raise OSError("Desktop starting")
+        auth = base64.b64encode(("ubuntu:" + secret).encode()).decode()
+        headers = dict(self.headers, Authorization="Basic " + auth)
+        return headers, aiohttp.UnixConnector(path=str(root / "selkies.sock"))
+
     def allowed(self, conn):
         user = self.accounts.user(conn.cookies.get(conn.state.site.cookie, ""))
+        if self.managed and not self.managed.allowed(self.target(conn), user):
+            return False
         return self.sites.resolve(conn) == conn.state.site and self.sites.permits(
             "desktop_access", user
         )
 
     async def http(self, request):
+        key = self.target(request)
+        if not valid_id(key) or ("desk" in request.path_params and key == "main"):
+            return Response(status_code=404)
+        root = "/desktop/" if key == "main" else "/desktop-" + key + "/"
         if (
             request.state.site == self.sites.lan
             and self.sites.direct
-            and request.url.path in ("/desktop", "/desktop/")
+            and request.url.path in ("/desktop", root)
         ):
-            return RedirectResponse(self.sites.direct.origin + "/desktop/")
+            return RedirectResponse(self.sites.direct.origin + root)
         if not await run_in_threadpool(self.allowed, request):
             return (
-                RedirectResponse("/?desktop=1")
-                if request.url.path == "/desktop/"
+                RedirectResponse("/?desktop=" + ("1" if key == "main" else key))
+                if request.url.path == root
                 else Response(status_code=403)
             )
         if (
@@ -48,13 +74,18 @@ class Desktop:
             return Response(status_code=403)
         if request.url.path == "/desktop":
             return RedirectResponse("/desktop/")
-        headers = dict(self.headers)
+        try:
+            headers, connector = self.connection(request)
+        except OSError:
+            return PlainTextResponse(
+                "Desktop offline. Start it in Settings → Desktops.", 503
+            )
         for key in ("content-type", "accept", "range"):
             if key in request.headers:
                 headers[key] = request.headers[key]
         try:
             async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=60)
+                timeout=aiohttp.ClientTimeout(total=60), connector=connector
             ) as client:
                 async with client.request(
                     request.method,
@@ -83,7 +114,7 @@ class Desktop:
                         status_code=response.status,
                         headers=passed,
                     )
-        except (aiohttp.ClientError, TimeoutError):
+        except (aiohttp.ClientError, TimeoutError, OSError):
             return PlainTextResponse("Desktop is starting. Refresh shortly.", 503)
 
     async def websocket(self, ws):
@@ -96,11 +127,12 @@ class Desktop:
             await ws.close(code=1008)
             return
         try:
-            async with aiohttp.ClientSession() as client:
+            headers, connector = self.connection(ws)
+            async with aiohttp.ClientSession(connector=connector) as client:
                 async with client.ws_connect(
                     self.base + ws.url.path,
                     params=ws.query_params,
-                    headers=self.headers,
+                    headers=headers,
                     protocols=ws.scope["subprotocols"],
                     max_msg_size=32 * 1024 * 1024,
                 ) as upstream:

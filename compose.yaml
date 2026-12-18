@@ -9,10 +9,8 @@ services:
     image: allmachine:local
     restart: unless-stopped
     init: true
-    shm_size: 2gb
     security_opt:
       - no-new-privileges:true
-      - seccomp=./deploy/chromium-seccomp.json
     environment:
       PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
       LAN_IP: ${LAN_IP:-}
@@ -23,10 +21,38 @@ services:
       - "${LAN_IP:-${BIND_ADDRESS:-127.0.0.1}}:8790:8790"
       - "${LAN_IP:-127.0.0.1}:${LAN_HTTPS_PORT:-8791}:8791"
     volumes:
-      - agent-home:/home/ubuntu
       - dashboard-data:/var/lib/allmachine
       - projects:/storage/local
+      - workspace:/opt/allmachine/workspace
+      - control:/run/allmachine-control:ro
+      - desktop-bus:/run/allmachine-desktops:ro
+
+  manager:
+    image: allmachine:local
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    entrypoint: ["/usr/bin/python3", "-m", "container.manager"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - control:/run/allmachine-control
+      - desktop-bus:/run/allmachine-desktops
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/allmachine-control/manager.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
 volumes:
-  agent-home:
   dashboard-data:
   projects:
+  workspace:
+  control:
+  desktop-bus:

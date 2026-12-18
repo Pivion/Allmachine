@@ -1,11 +1,9 @@
-"""Keep server credentials outside of the desktop user and supervise both services."""
+"""Run the unprivileged dashboard and optional FUSE helper."""
 
 import json
 import os
-import secrets
 import signal
 import subprocess
-import threading
 import time
 from pathlib import Path
 
@@ -21,52 +19,8 @@ gid = int(os.environ.get("PROJECT_GID", "1000"))
 if not 1 <= gid < 2**31:
     raise SystemExit("Set PROJECT_GID to the project's non-root group")
 url = os.environ["PUBLIC_URL"].rstrip("/")
-internal = secrets.token_urlsafe(36)
-home = Path("/home/ubuntu")
-desktop_env = dict(
-    os.environ,
-    HOME=str(home),
-    USER="ubuntu",
-    LOGNAME="ubuntu",
-    SELKIES_ENABLE_BASIC_AUTH="true",
-    SELKIES_BASIC_AUTH_USER="ubuntu",
-    SELKIES_BASIC_AUTH_PASSWORD=internal,
-    PASSWD=secrets.token_urlsafe(32),
-    SELKIES_SUBFOLDER="desktop",
-    SELKIES_MODE="websockets",
-    SELKIES_PUBLIC="false",
-    SELKIES_ADDR="127.0.0.1",
-    SELKIES_PORT="8080",
-    SELKIES_ENABLE_HTTPS="false",
-    SELKIES_ENABLE_DUAL_MODE="false",
-    SELKIES_ALLOWED_ORIGINS=url,
-    SELKIES_ENABLE_INTERNAL_TURN="false",
-)
 nodes = graphics.devices()
 active = graphics.read_settings(state / "graphics.json", nodes)
-graphics.REPORT.unlink(missing_ok=True)
-groups = {5, 29, 44, 992, 996, 1000, gid}
-if active["node"] and (active["render"] or active["encode"]):
-    render_gid = nodes[active["node"]]
-    if render_gid:
-        groups.add(render_gid)
-for key in (
-    "SELKIES_RENDER_DRI",
-    "SELKIES_ENCODE_DRI",
-    "SELKIES_GPU_ID",
-    "DRI_NODE",
-    "DRINODE",
-):
-    desktop_env.pop(key, None)
-desktop_env.update(graphics.environment(active))
-print("Allmachine graphics", active)
-desk = dict(
-    user=1000,
-    group=1000,
-    extra_groups=sorted(groups),
-    cwd=home,
-    env=desktop_env,
-)
 children = []
 stopping = False
 
@@ -110,7 +64,7 @@ try:
                 "LAN_HTTPS_PORT": os.environ.get("LAN_HTTPS_PORT", "8791"),
                 "BIND_ADDRESS": os.environ.get("BIND_ADDRESS", "127.0.0.1"),
                 "PROJECT_GID": str(gid),
-                "DESKTOP_KEY": internal,
+                "MANAGED_DESKTOPS": "1",
                 "GRAPHICS": json.dumps({"active": active, "nodes": list(nodes)}),
                 "PATH": "/usr/bin:/bin",
                 "PYTHONUNBUFFERED": "1",
@@ -118,12 +72,7 @@ try:
             },
         )
     )
-    children.append(subprocess.Popen(["/etc/container-entrypoint.sh"], **desk))
-    extras = subprocess.Popen(["bash", "/opt/allmachine/container/prepare.sh"], **desk)
-    probe = dict(desk, env=dict(desktop_env, DISPLAY=":20", LC_ALL="C"))
-    threading.Thread(target=graphics.measure, args=(active, probe), daemon=True).start()
     while not stopping and all(c.poll() is None for c in children):
-        extras.poll()
         time.sleep(1)
     if not stopping and any(c.poll() not in (0, None) for c in children):
         raise SystemExit("Allmachine service exited unexpectedly")

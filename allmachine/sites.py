@@ -65,6 +65,7 @@ def https_address(value, *, origin=True):
 DEFAULTS = dict(
     server_name="Allmachine server",
     session_hours=SESSION_SECONDS // 3600,
+    renew_launchers=True,
     desktop_access="operator",
     command_access="operator",
     client_access="viewer",
@@ -108,6 +109,8 @@ def validate_general(data):
         or type(data["agent_context"]) is not bool
     ):
         raise HTTPException(400, "Choose whether to enable agent commands.")
+    if type(data["renew_launchers"]) is not bool:
+        raise HTTPException(400, "Choose whether to renew Linux launcher sessions.")
     if type(data["updates"]) is not bool:
         raise HTTPException(400, "Choose whether to offer launcher updates.")
     if data["client_address"] not in ("current", "primary"):

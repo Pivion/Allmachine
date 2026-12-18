@@ -13,6 +13,9 @@ from contextlib import closing, contextmanager
 from starlette.exceptions import HTTPException
 
 SESSION_SECONDS = 12 * 3600
+# A dot is outside token_urlsafe's alphabet. The full value (including the
+# marker) is hashed so a browser cookie cannot be converted into a launcher one.
+LAUNCHER_PREFIX = "launcher."
 ROLES = ("viewer", "operator", "admin")
 
 
@@ -103,8 +106,29 @@ class Accounts:
         with transaction(self.path) as db:
             db.execute("DELETE FROM sessions WHERE token=?", (digest(token),))
 
+    def renew_launcher(self, token, lifetime):
+        if not token.startswith(LAUNCHER_PREFIX):
+            raise HTTPException(403, "Only a Linux launcher session can renew.")
+        with transaction(self.path) as db:
+            now = time.time()
+            # Preserve the ID used by live folder tunnels. Never re-create a
+            # session removed by logout, role changes or a password reset.
+            changed = db.execute(
+                "UPDATE sessions SET expires=? WHERE token=? AND expires>?",
+                (now + lifetime, digest(token), now),
+            )
+            if not changed.rowcount:
+                raise HTTPException(401, "Session expired. Sign in again.")
+
     def change(
-        self, action, body, actor=None, initialize=None, lifetime=SESSION_SECONDS
+        self,
+        action,
+        body,
+        actor=None,
+        initialize=None,
+        lifetime=SESSION_SECONDS,
+        *,
+        launcher=False,
     ):
         with self.lock:
             now = time.monotonic()
@@ -174,6 +198,8 @@ class Accounts:
                 else:
                     raise HTTPException(404)
                 sid = secrets.token_urlsafe(32)
+                if action == "login" and launcher:
+                    sid = LAUNCHER_PREFIX + sid
                 db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
                 db.execute(
                     "INSERT INTO sessions VALUES (?,?,?)",

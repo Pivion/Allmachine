@@ -7,3 +7,6 @@
 deploy/*
 !deploy/container/
 !deploy/container/**
+
+!deploy/chromium-seccomp.json
+!AGENTS.md

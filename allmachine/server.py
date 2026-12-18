@@ -16,8 +16,9 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
-from .accounts import Accounts, transaction
+from .accounts import LAUNCHER_PREFIX, Accounts, transaction
 from .common import label, web_url
+from .desktops import Desktops as ManagedDesktops
 from .download import client_zip, launcher_update, wayland_helper
 from .remote import Desktops
 from .shares import Shares
@@ -302,13 +303,34 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         profile=config.get("desktop_profile", "clean"),
         packages=config.get("apt_packages", "").split(),
     )
+    managed = (
+        ManagedDesktops(
+            db_path, graphics, bundled=config.get("desktop_profile") == "bundled"
+        )
+        if config.get("managed_desktops")
+        else None
+    )
+    if managed:
+        managed.start()
     stream = (
-        Desktop(accounts, sites, config["desktop_key"])
-        if config.get("desktop_key")
+        Desktop(accounts, sites, config.get("desktop_key", ""), managed)
+        if managed or config.get("desktop_key")
         else None
     )
     external = web_url(config["desktop"]) if config.get("desktop") else None
     desktop = "/desktop/" if stream else external
+
+    def session_response(site, token, lifetime):
+        response = JSONResponse({})
+        response.set_cookie(
+            site.cookie,
+            token,
+            max_age=lifetime,
+            httponly=True,
+            secure=site.secure,
+            samesite="strict",
+        )
+        return response
 
     async def api(request):
         action = request.path_params["action"]
@@ -388,6 +410,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(
                         me=user,
                         locations=locations,
+                        renew_launcher=sid.startswith(LAUNCHER_PREFIX)
+                        and sites.general["renew_launchers"],
                         can_publish=shares.permitted(user),
                         desktop_mounts=queue.publications.desktop_enabled(),
                         desktop=desktop
@@ -455,9 +479,19 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         and sites.network["lan_enabled"]
                         and sites.permits("desktop_access", user)
                         else None,
+                        desktops=managed.visible(user)
+                        if managed and sites.permits("desktop_access", user)
+                        else [],
                         can_download=sites.permits("client_access", user),
                         can_choose_worker=sites.permits("command_access", user),
                         preferred_machine=queue.agents.preferred(queue),
+                        desktop_targets={
+                            key: queue.agents.preferred(queue, key)
+                            for key in managed.items
+                            if managed.allowed(key, user)
+                        }
+                        if managed and sites.permits("desktop_access", user)
+                        else {},
                         demo=demo,
                         storage=(
                             "multiple"
@@ -477,7 +511,12 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin
                         else [],
                         configuration=sites.describe() if admin else None,
-                        graphics=graphics.describe() if admin and graphics else None,
+                        desktops=managed.describe(user) if admin and managed else None,
+                        graphics=(
+                            managed.graphics() if managed else graphics.describe()
+                        )
+                        if admin and graphics
+                        else None,
                         container=dict(
                             desktop_profile=config.get("desktop_profile", "clean"),
                             apt_packages=config.get("apt_packages", ""),
@@ -561,20 +600,29 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
 
             lifetime = sites.general["session_hours"] * 3600
             token = await run_in_threadpool(
-                accounts.change, action, body, user, initialize, lifetime
+                accounts.change,
+                action,
+                body,
+                user,
+                initialize,
+                lifetime,
+                launcher=site.secure and body.get("launcher") is True,
             )
-            response = JSONResponse({})
-            response.set_cookie(
-                site.cookie,
-                token,
-                max_age=lifetime,
-                httponly=True,
-                secure=site.secure,
-                samesite="strict",
-            )
-            return response
+            return session_response(site, token, lifetime)
         if not user:
             raise HTTPException(401)
+        if action == "renew-launcher" and not demo:
+            if (
+                not site.secure
+                or not sites.permits("client_access", user)
+                or not sid.startswith(LAUNCHER_PREFIX)
+            ):
+                raise HTTPException(403, "Only an authorized HTTPS launcher can renew.")
+            if not sites.general["renew_launchers"]:
+                return JSONResponse({"disabled": True})
+            lifetime = sites.general["session_hours"] * 3600
+            await run_in_threadpool(accounts.renew_launcher, sid, lifetime)
+            return session_response(site, sid, lifetime)
         if action == "logout":
             await run_in_threadpool(accounts.logout, sid)
             response = JSONResponse({})
@@ -593,8 +641,25 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 or not sites.permits("desktop_access", user)
             ):
                 raise HTTPException(403, "Use an authorized HTTPS desktop session.")
+            key = body.get("desktop_id", "main")
+            if (
+                not isinstance(key, str)
+                or (not managed and key != "main")
+                or (
+                    managed
+                    and (
+                        not managed.allowed(key, user)
+                        or not managed.items[key]["options"]["workspace"]
+                    )
+                )
+            ):
+                raise HTTPException(
+                    403, "Choose a desktop connected to the shared workspace."
+                )
             return JSONResponse(
-                await run_in_threadpool(queue.agents.choose, queue, body.get("machine"))
+                await run_in_threadpool(
+                    queue.agents.choose, queue, body.get("machine"), key
+                )
             )
         if not admin or demo:
             raise HTTPException(403, "Administrator access required.")
@@ -602,6 +667,21 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             return JSONResponse(
                 await run_in_threadpool(storage.browse, body.get("storage"))
             )
+        if action in ("desktops", "graphics") and managed:
+            if not site.secure and site.origin not in (
+                "http://127.0.0.1:8790",
+                "http://localhost:8790",
+            ):
+                raise HTTPException(403, "Use the HTTPS dashboard to manage desktops.")
+            if action == "graphics":
+                return JSONResponse(
+                    dict(
+                        restarting=await run_in_threadpool(
+                            managed.update_graphics, body
+                        )
+                    )
+                )
+            return JSONResponse(await run_in_threadpool(managed.change, body))
         if action == "graphics" and graphics:
             changed = await run_in_threadpool(graphics.save, body, db_path)
             if changed:
@@ -637,6 +717,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if name not in (
             "index.html",
             "app.js",
+            "desktops.js",
             "theme.js",
             "remote.html",
             "remote.js",
@@ -665,6 +746,15 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 WebSocketRoute("/desktop/{rest:path}", stream.websocket),
             ]
         )
+    if managed:
+        routes.extend(
+            [
+                Route(
+                    "/desktop-{desk}/{rest:path}", stream.http, methods=["GET", "POST"]
+                ),
+                WebSocketRoute("/desktop-{desk}/{rest:path}", stream.websocket),
+            ]
+        )
     app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
 
     app.state.queue = queue
@@ -687,7 +777,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 "X-Frame-Options": "DENY",
             }
         )
-        if not request.url.path.startswith("/desktop/"):
+        if not request.url.path.startswith(("/desktop/", "/desktop-")):
             policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
             if request.url.path == "/remote.html":
                 # noVNC decodes compressed framebuffer rectangles via Image.src.

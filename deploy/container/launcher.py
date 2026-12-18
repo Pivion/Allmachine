@@ -70,6 +70,10 @@ for name, cmd in [
     ("Projects", ["pcmanfm-qt", "/mnt/projects"]),
     ("All storage folders", ["pcmanfm-qt", "/opt/allmachine/workspace/locations"]),
 ]:
+    if name == "Hermes Desktop" and os.environ.get("ENABLE_HERMES") != "1":
+        continue
+    if cmd[0] == "pcmanfm-qt" and os.environ.get("SHARED_WORKSPACE") != "1":
+        continue
     if os.environ.get("DESKTOP_PROFILE") != "bundled" and cmd[0] != "pcmanfm-qt":
         continue
     btn = Gtk.Button(label=name)

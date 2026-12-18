@@ -38,7 +38,7 @@ class AgentJobs:
         self.pending = {}
         self.shares = {}
         self.stopping = set()
-        self.target = None
+        self.targets = {}
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
@@ -57,7 +57,7 @@ class AgentJobs:
                     (int(time.time()), job),
                 )
 
-    def choose(self, queue, machine):
+    def choose(self, queue, machine, desktop="main"):
         with transaction(queue.path):
             if (
                 not permitted(queue.sites)
@@ -67,12 +67,13 @@ class AgentJobs:
                 >= queue.sites.general["offline_seconds"]
             ):
                 raise HTTPException(409, "Choose an online machine with work enabled.")
-            self.target = (machine, self.sessions[machine])
+            self.targets[desktop] = (machine, self.sessions[machine])
         return {"machine": machine}
 
-    def preferred(self, queue):
-        if self.target and permitted(queue.sites):
-            machine, session = self.target
+    def preferred(self, queue, desktop="main"):
+        target = self.targets.get(desktop) if isinstance(desktop, str) else None
+        if target and permitted(queue.sites):
+            machine, session = target
             if (
                 self.sessions.get(machine) == session
                 and time.time() - queue.live.get(machine, (0,))[0]
@@ -128,7 +129,7 @@ class AgentJobs:
             work_session=session,
         )
 
-    def context(self, queue):
+    def context(self, queue, desktop="main"):
         if (
             not queue.sites.general["agent_context"]
             or queue.sites.general["desktop_access"] == "off"
@@ -165,7 +166,7 @@ class AgentJobs:
         ]
         return dict(
             **state,
-            preferred_machine=self.preferred(queue),
+            preferred_machine=self.preferred(queue, desktop),
             server=dict(
                 **queue.details,
                 name=settings["server_name"],
@@ -202,8 +203,9 @@ class AgentJobs:
         )
 
     def request(self, queue, body):
+        desktop = body.get("desktop_id", "main") if isinstance(body, dict) else "main"
         if isinstance(body, dict) and body.get("action") == "context":
-            return self.context(queue)
+            return self.context(queue, desktop)
         if not permitted(queue.sites):
             raise HTTPException(
                 403,
@@ -237,7 +239,7 @@ class AgentJobs:
             if action == "list":
                 return dict(
                     machines=list(online.values()),
-                    preferred_machine=self.preferred(queue),
+                    preferred_machine=self.preferred(queue, desktop),
                 )
             if action in ("stop", "status") and type(body.get("id")) is int:
                 item = db.execute(

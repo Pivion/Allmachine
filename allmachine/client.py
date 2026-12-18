@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from collections import deque
 from contextlib import contextmanager
@@ -248,6 +249,7 @@ class Portal:
         self.url = address(url)
         self.certificate = certificate
         self.cookies = http.cookiejar.CookieJar()
+        self.renew_after = None
         handlers = [DirectOnly(), HTTPCookieProcessor(self.cookies)]
         if certificate:
             if not private_ipv4(urlsplit(self.url).hostname):
@@ -260,6 +262,15 @@ class Portal:
         self.opener = build_opener(*handlers)
 
     def call(self, endpoint, data=None):
+        # The launcher's normal status poll drives renewal. Do not retry
+        # rejected credentials or sign in again with a stored password.
+        if (
+            endpoint == "client-info"
+            and self.renew_after is not None
+            and time.time() >= self.renew_after
+        ):
+            self.call("renew-launcher", {})
+            self.renew_after = time.time() + 900
         body = None if data is None else json.dumps(data).encode()
         req = Request(
             self.url + "/api/" + endpoint,
@@ -273,7 +284,13 @@ class Portal:
         )
         try:
             with self.opener.open(req, timeout=10) as response:
-                return json.load(response)
+                result = json.load(response)
+            if endpoint == "client-info":
+                if not result.get("renew_launcher"):
+                    self.renew_after = None
+                elif self.renew_after is None:
+                    self.renew_after = time.time() + 900
+            return result
         except HTTPError as exc:
             with exc:
                 detail = exc.read(300).decode(errors="replace").strip()
@@ -284,7 +301,7 @@ class Portal:
             raise ValueError(detail) from None
 
     def sign_in(self, name, password):
-        self.call("login", dict(name=name, password=password))
+        self.call("login", dict(name=name, password=password, launcher=True))
         return self.call("client-info")
 
     def logout(self):
@@ -292,6 +309,7 @@ class Portal:
             self.call("logout", {})
         finally:
             self.cookies.clear()
+            self.renew_after = None
 
 
 def reachable(profile):
@@ -725,8 +743,6 @@ class FolderPublisher:
             os.close(fd)
 
     def listen(self, ws, origin, pem, fd, python, notify):
-        import time
-
         deadline = 0
         previous = None
         ended = threading.Event()

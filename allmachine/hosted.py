@@ -1,4 +1,4 @@
-"""Single-container production entry point."""
+"""Dashboard, agent broker and client connection services."""
 
 import asyncio
 import json
@@ -74,7 +74,7 @@ def main():
         project_gid=int(os.environ.get("PROJECT_GID", "1000")),
         bind_address=os.environ.get("BIND_ADDRESS", "127.0.0.1"),
         machines=machines,
-        desktop_key=os.environ.pop("DESKTOP_KEY"),
+        managed_desktops=True,
         link="/opt/allmachine/workspace/projects",
         extra_storage="/storage/extra",
         storage={"nas": "/storage/nas", "local": "/storage/local"},

@@ -16,3 +16,5 @@ compose.override.y*ml
 compose.nas.y*ml
 data/
 *.env
+
+.allmachine-mounts/

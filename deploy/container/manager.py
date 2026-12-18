@@ -1,0 +1,352 @@
+"""Local-only desktop controller. No HTTP listener or user-specified Docker options."""
+
+import fcntl
+import http.client
+import json
+import os
+import re
+import socket
+import struct
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+from allmachine.desktop_spec import (
+    BRIDGE,
+    BUS,
+    CONTROL,
+    LIMIT,
+    MOUNTS,
+    WORKSPACE,
+    check_limits,
+    valid_id,
+)
+
+PROJECT = "com.docker.compose.project"
+SERVICE = "com.docker.compose.service"
+OWNER = "lt.allmachine.project"
+DESK = "lt.allmachine.desktop"
+API = "/v1.47"
+PROFILE = Path("/opt/allmachine/chromium-seccomp.json")
+
+
+class LocalEngine(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(35)
+        self.sock.connect("/var/run/docker.sock")
+
+
+def engine(method, path, body=None, *, missing=False):
+    conn = LocalEngine("localhost")
+    try:
+        conn.request(
+            method,
+            API + path,
+            None if body is None else json.dumps(body).encode(),
+            {"Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        raw = response.read()
+        if response.status == 404 and missing:
+            return None
+        if response.status not in (200, 201, 204, 304):
+            # Keep raw engine errors and config out of the web response.
+            print(
+                "Docker",
+                method,
+                path.split("?")[0],
+                response.status,
+                raw[:320],
+                flush=True,
+            )
+            raise RuntimeError(
+                f"Docker returned {response.status}. Check the manager logs."
+            )
+        return json.loads(raw) if raw else {}
+    finally:
+        conn.close()
+
+
+def series(labels):
+    filters = json.dumps({"label": [k + "=" + v for k, v in labels.items()]})
+    return engine(
+        "GET", "/containers/json?" + urlencode({"all": 1, "filters": filters})
+    )
+
+
+def volume(source, target, **options):
+    return dict(Type="volume", Source=source, Target=target, VolumeOptions=options)
+
+
+def safe_mounts(server, workspace):
+    out = []
+    if not workspace:
+        return out
+    for m in server["Mounts"]:
+        dest = m["Destination"]
+        if dest == MOUNTS:
+            if m["Type"] != "bind" or m["Propagation"] != "rshared":
+                raise ValueError("Check desktop folder propagation.")
+            out.append(
+                dict(
+                    Type="bind",
+                    Source=m["Source"],
+                    Target=dest,
+                    BindOptions=dict(Propagation="rslave"),
+                )
+            )
+        elif dest == WORKSPACE or re.fullmatch(
+            r"/storage/(?:local|nas|extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?)", dest
+        ):
+            if m["Type"] == "volume":
+                item = volume(m["Name"], dest, NoCopy=True)
+            elif m["Type"] == "bind" and dest != WORKSPACE:
+                item = dict(Type="bind", Source=m["Source"], Target=dest)
+            else:
+                raise ValueError("Unsupported workspace mapping.")
+            item["ReadOnly"] = dest == WORKSPACE or not m["RW"]
+            out.append(item)
+    if not any(m["Target"] == WORKSPACE for m in out):
+        raise ValueError("Shared workspace volume missing.")
+    return out
+
+
+def specification(project, image, server, key, params, home, bus, profile):
+    """Only operator-configured mounts, devices and the manager's own image."""
+    if not valid_id(key):
+        raise ValueError("Invalid desktop ID.")
+    check_limits(params)
+    config = dict(v.split("=", 1) for v in server["Config"]["Env"] if "=" in v)
+    gpu = params["node"]
+    devices = []
+    if gpu:
+        if not any(
+            d["PathOnHost"] == d["PathInContainer"] == gpu
+            for d in server["HostConfig"]["Devices"] or []
+        ):
+            raise ValueError("GPU is not attached to the server.")
+        devices = [dict(PathOnHost=gpu, PathInContainer=gpu, CgroupPermissions="rw")]
+    mounts = safe_mounts(server, params["workspace"])
+    mounts.extend(
+        [
+            volume(home, "/home/ubuntu"),
+            volume(bus, str(BRIDGE), Subpath=key, NoCopy=True),
+        ]
+    )
+    environment = dict(
+        ALLMACHINE_ROLE="desktop",
+        DESKTOP_ID=key,
+        PROJECT_GID=config["PROJECT_GID"],
+        PUBLIC_URL=config["PUBLIC_URL"],
+        MACHINE_FOLDERS="1" if any(m["Target"] == MOUNTS for m in mounts) else "0",
+        SHARED_WORKSPACE="1" if params["workspace"] else "0",
+        ENABLE_HERMES="1" if params["hermes"] else "0",
+        GRAPHICS=json.dumps({k: params[k] for k in ("node", "render", "encode")}),
+    )
+    host = dict(
+        Init=True,
+        NetworkMode="bridge",
+        RestartPolicy=dict(Name="unless-stopped"),
+        ShmSize=2 * 1024**3,
+        Mounts=mounts,
+        Devices=devices,
+        PidsLimit=4096,
+        SecurityOpt=["no-new-privileges:true", "seccomp=" + profile],
+        LogConfig=dict(Type="local", Config={"max-size": "10m", "max-file": "3"}),
+    )
+    if params["cores"]:
+        host["NanoCpus"] = params["cores"] * 10**9
+    if params["memory"]:
+        host["Memory"] = params["memory"] * 1024**3
+    return dict(
+        Image=image,
+        Entrypoint=["/usr/bin/python3", "-m", "container.desktop"],
+        Env=[f"{k}={v}" for k, v in environment.items()],
+        HostConfig=host,
+        Labels={OWNER: project, DESK: key},
+    )
+
+
+class Controller:
+    def __init__(self):
+        me = engine("GET", f"/containers/{socket.gethostname()}/json")
+        self.image = me["Image"]
+        self.project = me["Config"]["Labels"][PROJECT]
+        if not re.fullmatch("[a-z0-9][a-z0-9_-]*", self.project):
+            raise ValueError("Invalid Compose project name.")
+        self.bus = next(m["Name"] for m in me["Mounts"] if m["Destination"] == str(BUS))
+        self.profile = json.dumps(
+            json.loads(PROFILE.read_text()), separators=(",", ":")
+        )
+
+    def owned(self):
+        result = {}
+        for obj in series({OWNER: self.project}):
+            key = obj["Labels"].get(DESK)
+            if valid_id(key) and "/" + self.name(key) in obj["Names"]:
+                result[key] = obj
+        return result
+
+    def name(self, key):
+        return f"{self.project}-desktop-{key}"
+
+    def home(self, key):
+        name = self.project + ("_agent-home" if key == "main" else "_home-" + key)
+        current = engine("GET", "/volumes/" + name, missing=True)
+        if current is None:
+            current = engine(
+                "POST",
+                "/volumes/create",
+                dict(
+                    Name=name, Driver="local", Labels={OWNER: self.project, DESK: key}
+                ),
+            )
+        tags = current.get("Labels") or {}
+        migrated = (
+            key == "main"
+            and tags.get(PROJECT) == self.project
+            and tags.get("com.docker.compose.volume") == "agent-home"
+        )
+        if (
+            current["Driver"] != "local"
+            or current.get("Options")
+            or not (
+                migrated or (tags.get(OWNER) == self.project and tags.get(DESK) == key)
+            )
+        ):
+            raise ValueError("Desktop home volume belongs to another installation.")
+        return name
+
+    def spec(self, key, params):
+        servers = series({PROJECT: self.project, SERVICE: "allmachine"})
+        servers = [s for s in servers if s["State"] == "running"]
+        if len(servers) != 1:
+            raise RuntimeError("Expected one running Allmachine dashboard.")
+        server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")
+        folder = BUS / key
+        folder.mkdir(exist_ok=True, mode=0o711)
+        if folder.is_symlink() or folder.stat().st_uid != 0:
+            raise ValueError("Unsafe desktop socket directory.")
+        folder.chmod(0o711)
+        return specification(
+            self.project,
+            self.image,
+            server,
+            key,
+            params,
+            self.home(key),
+            self.bus,
+            self.profile,
+        )
+
+    def perform(self, request):
+        if not isinstance(request, dict):
+            raise ValueError("Invalid desktop request.")
+        if request == {"op": "list"}:
+            return {
+                k: dict(
+                    state=item["State"],
+                    health=(
+                        "healthy"
+                        if "(healthy)" in item["Status"]
+                        else "unhealthy"
+                        if "(unhealthy)" in item["Status"]
+                        else "starting"
+                    ),
+                    outdated=item["ImageID"] != self.image,
+                )
+                for k, item in self.owned().items()
+            }
+        key = request.get("id")
+        op = request.get("op")
+        if (
+            not valid_id(key)
+            or op not in ("start", "stop", "restart", "apply")
+            or set(request) != {"op", "id", "options"}
+        ):
+            raise ValueError("Unsupported desktop operation.")
+        params = check_limits(request["options"])
+        existing = self.owned()
+        old = existing.get(key)
+        if not old and len(existing) >= LIMIT:
+            raise ValueError("Desktop limit reached.")
+        name = self.name(key)
+        if old:
+            path = "/containers/" + old["Id"]
+            if op != "apply":
+                engine("POST", path + "/" + op)
+                return {}
+        elif op == "stop":
+            return {}
+        payload = self.spec(key, params)
+        if old:
+            engine("POST", path + "/stop?t=10")
+            engine("POST", path + "/rename?name=" + name + "-previous")
+        new = None
+        try:
+            new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
+            engine("POST", "/containers/" + new + "/start")
+            if old:
+                for _ in range(40):
+                    state = engine("GET", "/containers/" + new + "/json")["State"]
+                    if state.get("Health", {}).get("Status") == "healthy":
+                        break
+                    if not state["Running"]:
+                        raise RuntimeError("Desktop startup failed.")
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Desktop readiness timed out.")
+        except Exception:
+            if new:
+                engine("DELETE", "/containers/" + new + "?force=1")
+            if old:
+                engine("POST", path + "/rename?name=" + name)
+                if old["State"] == "running":
+                    engine("POST", path + "/start")
+            raise
+        if old:
+            engine("DELETE", path)
+        return {}
+
+
+def serve():
+    controller = Controller()
+    with socket.socket(socket.AF_UNIX) as server:
+        CONTROL.unlink(missing_ok=True)
+        server.bind(str(CONTROL))
+        CONTROL.chmod(0o600)
+        os.chown(CONTROL, 19001, 19001)
+        server.listen(20)
+        print("Desktop manager ready", flush=True)
+        while True:
+            peer, _ = server.accept()
+            with peer:
+                _, uid, _ = struct.unpack(
+                    "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                )
+                if uid != 19001:
+                    continue
+                try:
+                    peer.settimeout(5)
+                    raw = peer.makefile("rb").readline(4097)
+                    if len(raw) > 4096:
+                        continue
+                    result = {"result": controller.perform(json.loads(raw))}
+                except (ValueError, RuntimeError) as exc:
+                    result = {"error": str(exc)[:155]}
+                except Exception as exc:
+                    print("Controller error", type(exc).__name__, flush=True)
+                    result = {
+                        "error": "Desktop controller unavailable. Check manager logs."
+                    }
+                try:
+                    peer.sendall(json.dumps(result).encode() + b"\n")
+                except OSError:
+                    pass
+
+
+if __name__ == "__main__":
+    with open(CONTROL.parent / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        serve()

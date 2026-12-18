@@ -2,11 +2,11 @@
 
 Open a shared development desktop from a browser. Keep your project folders on a NAS or on the Docker host. Switch between your laptop and desktop without syncing files.
 
-One container runs the dashboard and [Selkies](https://docs.selkies.io/latest/start/). Fresh installs start with a clean Ubuntu desktop. Choose your own applications. The built-in Allmachine tool and [agent guide](deploy/container/allmachine/SKILL.md) work with any agent that can run local commands. The optional bundled profile includes Codex in ChatGPT, Claude Code in Claude Desktop and Hermes Desktop.
+One Compose project runs the dashboard, an isolated Docker manager and independent [Selkies](https://docs.selkies.io/latest/start/) desktops from the same image. Fresh installs start with a clean Ubuntu desktop. Choose your own applications. The built-in Allmachine tool and [agent guide](deploy/container/allmachine/SKILL.md) work with any agent that can run local commands. The optional bundled profile includes Codex in ChatGPT, Claude Code in Claude Desktop and Hermes Desktop.
 
 ## Quick start
 
-Use a Linux x86-64 Docker host with the Compose plugin. In a checkout on the server, run the installer once with the server’s private IPv4 address. This builds one image locally. The first build downloads the desktop and application packages.
+Use a Linux x86-64 Docker host with Engine API 1.47 or newer and the Compose plugin. The manager requires a trusted local Docker socket. Review the [desktop security model](deploy/README.md#managed-desktops) before installation. In a checkout on the server, run the installer once with the server’s private IPv4 address. This builds one image locally. The first build downloads the desktop and application packages.
 
 ```sh
 ./install 192.168.1.20
@@ -20,6 +20,12 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. **Guide for any agent** shows the instructions for using the workspace.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
 5. Click **Download Linux client**, extract the ZIP on a Linux computer and run `sh install.sh` from the extracted Allmachine directory. Open Allmachine from your application menu and sign in using the HTTPS dashboard address. Existing installations can use the built-in updater.
+
+## Managed desktops
+
+Choose **Settings → Desktops → New desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
+
+Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allmachine brief` command prints the guide and live environment. For development on Allmachine itself see [AGENTS.md](AGENTS.md).
 
 ## GPU acceleration
 
@@ -61,7 +67,7 @@ Agents can run `allmachine guide` for instructions, `allmachine context` for a l
 
 ## Access and persistence
 
-**Everyone with desktop access shares one desktop.** They can use the same signed-in agents, read files available to the desktop and control each other's windows. Grant access only to trusted people. Run separate instances with separate storage for independent workspaces.
+**People with access to the same desktop share its session.** They can use the same signed-in agents, read files available to the desktop and control each other's windows. Grant access only to trusted people. Run separate instances with separate storage for independent workspaces.
 
 | Role | Access |
 | --- | --- |
@@ -69,9 +75,9 @@ Agents can run `allmachine guide` for instructions, `allmachine context` for a l
 | Operator | Viewer access, shared desktop, agent commands and job output |
 | Admin | Operator access, folder mounts, storage selection and user management |
 
-An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
+An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. The Linux launcher renews its session every 15 minutes while connected. Turn this off in **Settings → General → Keep Linux launchers signed in while connected**. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
 
-Closing a browser tab keeps the desktop running. A container restart ends running desktop programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
+Closing a browser tab keeps the desktop running. Replacing the dashboard disconnects viewers and PC mounts briefly. Running desktops stay up. Restarting a desktop closes its programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 
 See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. Register other computers in **Machines** on the client or **Settings → Machines** on the dashboard.
 

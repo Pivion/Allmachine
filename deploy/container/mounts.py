@@ -10,6 +10,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
+from allmachine.client import mount_info
 from allmachine.common import label
 
 SOCKET = Path("/run/allmachine-folders.sock")
@@ -92,9 +93,15 @@ def handle(peer):
 
 def serve():
     ROOT.mkdir(mode=0o755, exist_ok=True)
-    ROOT.chmod(0o755)
+    info = ROOT.stat()
+    if info.st_uid != 0 or info.st_mode & 0o022:
+        raise SystemExit("Use a dedicated root-owned directory for machine mounts.")
     # Clean up only empty mount points left on an abrupt container shutdown.
     for path in ROOT.iterdir():
+        if not label(path.name) or " · " not in path.name:
+            continue
+        if mount_info(path) == ("fuse.sshfs", "allmachine"):
+            libc.umount2(bytes(path), 2)
         if path.stat(follow_symlinks=False).st_mode & 0o777 == 0:
             with suppress(OSError):
                 path.rmdir()

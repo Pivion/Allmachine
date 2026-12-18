@@ -3,6 +3,12 @@ services:
   allmachine:
     environment:
       MACHINE_FOLDERS: "1"
+    volumes:
+      - type: bind
+        source: ./.allmachine-mounts
+        target: /opt/allmachine/machine-folders
+        bind:
+          propagation: rshared
     devices:
       - /dev/fuse:/dev/fuse:rw
     cap_add:

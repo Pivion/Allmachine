@@ -362,6 +362,9 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.username)
         p.addWidget(text("Password"))
         p.addWidget(self.password)
+        self.session_note = text("", "subtle")
+        self.session_note.hide()
+        p.addWidget(self.session_note)
         self.remember = checkbox("Remember password in the Linux keyring")
         self.remember.clicked.connect(self.prepare_keyring)
         self.forget_password_btn = button("Forget password", self.forget_password)
@@ -594,7 +597,11 @@ class Window(W.QWidget if W else object):
                 if mode == "worker"
                 else "Folders"
             )
-            self.auto_pending = mode != "browser" and self.auto_worker.isChecked()
+            self.auto_pending = (
+                not self.running()
+                and mode != "browser"
+                and self.auto_worker.isChecked()
+            )
             self.report(
                 warning or "Signed in. Choose a folder or open the agent desktop.",
                 bool(warning),
@@ -615,7 +622,7 @@ class Window(W.QWidget if W else object):
         self.background(connect, connected, fail)
 
     def sign_out(self, expired=False):
-        if self.running():
+        if self.running() and not expired:
             self.report("Stop the worker before signing out.", True)
             return
         if (
@@ -1575,15 +1582,13 @@ class Window(W.QWidget if W else object):
                 self.server_list.clear()
                 self.route_label.setText("  Reconnecting…")
                 if isinstance(exc, PermissionError):
-                    for place in self.cfg["places"]:
-                        self.stop_publication(place)
-                    if self.screen:
-                        self.screen.stop()
-                    if not self.running():
-                        self.sign_out(expired=True)
-                    else:
-                        self.profile["can_share"] = False
-                        self.refresh_controls()
+                    self.sign_out(expired=True)
+                    if self.running():
+                        self.report(
+                            "Sign in again to reconnect folders and desktop sharing. The worker is still running.",
+                            True,
+                        )
+                        return
                 self.failed(exc)
 
         self.background(fetch, display, failed)
@@ -1920,6 +1925,13 @@ class Window(W.QWidget if W else object):
 
     def refresh_controls(self):
         active = self.running()
+        self.session_note.setVisible(bool(self.portal))
+        if self.portal:
+            self.session_note.setText(
+                "Your sign-in renews while this launcher stays connected."
+                if self.profile.get("renew_launcher")
+                else "This server uses a fixed sign-in timeout. Sign in again when it expires."
+            )
         valid = self.machine.get("server") == self.cfg["server"]
         registered = bool(self.machine)
         allowed = bool(self.portal and self.profile.get("can_register"))

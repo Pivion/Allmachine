@@ -413,6 +413,11 @@ class ShareTests(unittest.TestCase):
             self.addCleanup(sock.close)
             streams.append((sock, paramiko.SFTPClient(Wire(sock))))
         first, second = [pair[1] for pair in streams]
+        # Refresh the reader in place while two existing tunnels still use its
+        # original session ID. Both must keep working until access is revoked.
+        self.second.renew_after = 0
+        self.assertTrue(self.second.call("client-info")["renew_launcher"])
+        self.assertGreater(self.second.renew_after, time.time())
         self.assertEqual(first.listdir("/"), ["Game"])
         for path in ("/../secret", "/Outside/test", "/hardlink"):
             with self.assertRaises(OSError):

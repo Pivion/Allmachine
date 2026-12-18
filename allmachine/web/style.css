@@ -184,3 +184,26 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 [data-theme=dark] .remove{color:#ffb6a7}
 [data-theme=dark] .viewer header{background:var(--panel)}
 [data-theme=dark] :focus-visible{outline:2px solid #8cebc4;outline-offset:2px}
+
+.desktop-links{min-width:0}
+.desktop-links>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#desktopChoice{text-overflow:ellipsis;width:100%;padding:10px}
+#manageDesktops{font-size:13px;font-weight:550;padding:7px;background:transparent;color:var(--accent);border:0}
+#manageDesktops:hover{text-decoration:underline}
+#desktopPane h2{margin:0}
+#desktopList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:16px}
+.desk-card{display:flex;flex-direction:column;gap:12px;padding:18px;border:1px solid var(--line);border-radius:12px;min-width:0}
+.desk-card strong{overflow-wrap:anywhere;min-width:0}
+.desk-card .controls{margin-top:auto}
+.desk-card button,.desk-card a{font-size:13px;padding:8px 12px}
+#desktopForm{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+#desktopDialog{width:min(510px,94vw);padding:24px}
+#desktopForm input,#desktopForm select{min-width:0}
+#desktopForm .controls{justify-content:flex-end}
+#desktopFormError,#desktopWarning{border-radius:8px;padding:10px;color:#8d311c;background:#ffe5de}
+[data-theme=dark] :is(#desktopFormError,#desktopWarning){color:#ffc8b8;background:#522d2a}
+@media(max-width:500px){
+  #desktopForm{grid-template-columns:minmax(0,1fr);gap:10px}
+  #desktopDialog{padding:16px}
+  .desk-card{padding:12px}
+}

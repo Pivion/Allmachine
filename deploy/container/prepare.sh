@@ -3,9 +3,11 @@ set -eu
 cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p .local/share/applications .cache/allmachine Desktop .local/share/allmachine
-if [ ! -e Projects ] && [ ! -L Projects ]; then ln -s /mnt/projects Projects; fi
-if [ "${MACHINE_FOLDERS:-}" = 1 ] && [ ! -e "Machine folders" ] && [ ! -L "Machine folders" ]; then ln -s /opt/allmachine/machine-folders "Machine folders"; fi
-if [ ! -e Storage ] && [ ! -L Storage ]; then ln -s /opt/allmachine/workspace/locations Storage; fi
+if [ "$SHARED_WORKSPACE" = 1 ]; then
+    if [ ! -e Projects ] && [ ! -L Projects ]; then ln -s /mnt/projects Projects; fi
+    if [ "${MACHINE_FOLDERS:-}" = 1 ] && [ ! -e "Machine folders" ] && [ ! -L "Machine folders" ]; then ln -s /opt/allmachine/machine-folders "Machine folders"; fi
+    if [ ! -e Storage ] && [ ! -L Storage ]; then ln -s /opt/allmachine/workspace/locations Storage; fi
+fi
 # All three apps discover user skills in their own persistent home directories.
 roots=(.agents)
 if [ "$DESKTOP_PROFILE" = bundled ]; then roots+=(.claude .hermes); fi
@@ -19,6 +21,7 @@ for root in "${roots[@]}"; do
 done
 if [ "$DESKTOP_PROFILE" = bundled ]; then
 for app in codex claude hermes; do
+    if [ "$app" = hermes ] && [ "${ENABLE_HERMES:-0}" != 1 ]; then continue; fi
     case "$app" in
       codex) label="Codex · ChatGPT"; cmd="/usr/bin/chatgpt"; icon=chatgpt ;;
       claude) label="Claude Code"; cmd='/usr/bin/claude-desktop "claude://code/new?source=desktop_action"'; icon=claude-desktop ;;
@@ -41,7 +44,7 @@ update-desktop-database .local/share/applications || true
         sleep 1
     done
 ) &
-if [ "$DESKTOP_PROFILE" != bundled ]; then wait; exit 0; fi
+if [ "$DESKTOP_PROFILE" != bundled ] || [ "${ENABLE_HERMES:-0}" != 1 ]; then wait; exit 0; fi
 if [ ! -x "$HOME/.local/bin/hermes" ]; then
     echo "Preparing Hermes Desktop in the persistent agent home."
     curl -fsSL --retry 3 https://hermesagent.com/install.sh -o .cache/allmachine/install-hermes.sh

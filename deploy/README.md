@@ -1,6 +1,20 @@
 # Deployment guide
 
-Allmachine runs as one service in [compose.yaml](../compose.yaml). The dashboard serves both the app and the authenticated desktop. Its HTTP listener uses port 8790 and the optional direct LAN HTTPS listener uses port 8791. Selkies listens on loopback inside the container. The dashboard authenticates desktop HTTP and WebSocket requests under `/desktop/`.
+[Compose](../compose.yaml) starts the dashboard and a restricted manager. The manager creates the default desktop on first start. The dashboard serves HTTP on 8790 and optional direct LAN HTTPS on 8791. Selkies listens on loopback in each desktop. Private Unix sockets carry browser traffic to the selected desktop. The dashboard checks account and desktop permissions on HTTP and WebSocket requests.
+
+## Managed desktops
+
+Use a Linux Docker Engine supporting API 1.47 and volume subpaths. Only the manager mounts `/var/run/docker.sock`. Docker control is powerful enough to modify the host. Review the image and run this stack only on infrastructure you trust. The manager has no network interface outside loopback, a read-only root filesystem and a private control socket. Only the dashboard UID can request desktop operations. The manager creates containers from its own image with fixed startup commands. It only uses storage roots and GPU devices explicitly attached to the server. The dashboard and desktops have no Docker socket.
+
+1. In **Settings → Desktops**, select **New desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
+2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. Bundled installations can opt into setting up Hermes in each extra home. Its dependencies and caches can consume several GiB.
+3. Enable workspace access only for trusted desktops. This grants access to the entire mapped storage roots, opted-in machine folders, and the same agent broker and work-enabled machines. The worker preference is set separately per desktop. Leave it off for an independent home. On the default desktop, workspace access follows the existing global sharing model.
+4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The management panel can start, stop, restart and edit a desktop. Resource or workspace changes recreate it. Save open work before applying changes.
+5. The manager starts sibling containers with the Docker restart policy `unless-stopped`. They can keep running while the dashboard is recreated. They are outside the Compose service list. Stop each desktop before taking the whole installation offline. Check `docker ps -a --filter label=lt.allmachine.project=allmachine` for the default project name.
+
+### Upgrade from 0.5.x
+
+Keep the same Compose project name. The manager adopts the existing `<project>_agent-home` volume for the default desktop. The dashboard keeps its accounts, queue, storage and saved graphics settings. Remove any extra home mount on the dashboard. Review overrides for the new folder propagation settings below. Make a recovery copy before upgrading. Keep `dashboard-data`, `projects`, the default home and additional `<project>_home-<id>` volumes. Do not remove volumes during updates. After an image upgrade, use **Apply update** for each desktop when ready. Changes inside the old container outside its persistent home or mapped storage are discarded on recreation.
 
 ## Desktop applications and Ubuntu packages
 
@@ -13,7 +27,7 @@ DESKTOP_PROFILE=clean
 APT_PACKAGES=build-essential cmake ninja-build
 ```
 
-Apply with `docker compose up -d --build` after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
+Run `docker compose up -d --build` and use **Settings → Desktops → Apply update** after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
 
 ## Set up the web address
 
@@ -100,7 +114,7 @@ The server checks for a real NFS or SMB filesystem and remembers the source. It 
 
 Select **Storage → NAS share → Attach a new NFS share**. Enter a unique location ID, host and export path, then download the configuration. The generated Compose override defines an NFSv4 Docker volume. It requires a reachable export that permits the Docker host. Save it as `compose.override.yaml` beside `compose.yaml`, merging any existing override. The JSON syntax is valid YAML. Run `docker compose up -d` on the host. Reopen Settings and choose the new location ID. Additional mount points use `/storage/extra/nas/<id>` or `/storage/extra/local/<id>`. Generate a bind mapping under **Settings → Docker** for an existing host directory.
 
-Docker mounts new exports. The application has no host mount privileges or Docker socket. For authenticated SMB or custom NFS options use a host mount.
+Docker mounts new exports. The dashboard process delegates creation to the isolated manager. Only that manager can access Docker. For authenticated SMB or custom NFS options use a host mount.
 
 ## GPU acceleration
 
@@ -117,9 +131,9 @@ services:
 ```
 
 3. Save your work and run `docker compose up -d`. Docker grants access to the selected render node. Allmachine detects the render node’s group ID and adds it to the desktop session. Both options default to enabled with a mapped GPU. For a CPU-only deployment, omit the device mapping.
-4. Use **Apply and restart** to change the settings. This closes the shared desktop and briefly disconnects mounts. Wait for jobs to finish first. The settings persist in the dashboard data volume. Keep the Compose restart policy so the container starts again automatically.
+4. Use **Apply and restart** to change the settings. This recreates only the default desktop and closes its applications. Wait for jobs to finish first. The settings persist in the dashboard data volume. Keep the Compose restart policy so the container starts again automatically.
 
-Hardware support varies by driver and codec. With a browser stream open, use `docker compose logs allmachine | grep -F '[X11] Encoder:' | tail -1` to check the encoder in use. A software fallback can still appear when the GPU cannot encode the requested format. To detach a GPU, remove its device mapping on the Docker host and recreate the container.
+Hardware support varies by driver and codec. With a browser stream open, use `docker logs allmachine-desktop-main 2>&1 | grep -F '[X11] Encoder:' | tail -1` to check the encoder in use. A software fallback can still appear when the GPU cannot encode the requested format. To detach a GPU, remove its device mapping on the Docker host and recreate the container.
 
 ## Linux client and additional machines
 
@@ -130,6 +144,10 @@ Download the client from the dashboard and run `sh install.sh` in the extracted 
 In **Preferences → Connection**, use your HTTPS domain for access at home and away. The launcher obtains the LAN certificate automatically when direct LAN access is available. If signing in directly by private IP with a self-signed certificate, get the verified file from **Settings → This browser → Download LAN certificate** on your trusted dashboard. The LAN certificate picker appears only for private IPv4 addresses. Browser-only mode skips folder mounts.
 
 Under **Login**, sign in with your dashboard account. Optionally choose **Remember password in the Linux keyring**. This requires `secret-tool` and a working Secret Service keyring. The launcher can offer to install the command-line tool. A successful login saves the password for that server address and username in the keyring. After an update, leave the password field empty and click **Sign in** to use it. Enter a replacement to update it, or use **Forget password** to remove it. Without a keyring, sign in manually. Browser sign-in is separate.
+
+Launchers from version 0.6.0 renew their HTTPS session every 15 minutes while connected, including in the tray. Under **Settings → General**, admins can disable **Keep Linux launchers signed in while connected**. A session then expires at its current deadline. Browser sessions keep their fixed duration. The default is 12 hours.
+
+Renewal uses the current session and requires no saved password. If the machine sleeps or loses connectivity past the session deadline, or an admin changes the account, sign in again under **Login**. The worker uses its own registration and can stay running. The launcher pauses folder and desktop sharing until sign-in. Close files before signing out.
 
 ### Connect storage
 
@@ -150,13 +168,13 @@ Use **Machines** to register the source PC, then choose **Folders → Add local 
 
 ### Mount on the shared agent desktop
 
-Linux clients can share through the standard container. For optional mounts **on the server desktop**, enable the extra Compose settings on a Linux host with `/dev/fuse`. This still runs one container. Run the following in the repository, including `-f compose.override.yaml` before the folders file if you already use an override. Keep the same files on subsequent Compose commands.
+Linux clients can share through the standard container. For optional mounts **on the server desktop**, enable the extra Compose settings on a Linux host with `/dev/fuse`. Use a local directory on a shared Linux mount. Check with `findmnt -T . -o PROPAGATION`. Docker Desktop and hosts with private mount propagation cannot provide live desktop mounts using this setup. Run the following in the repository, including `-f compose.override.yaml` before the folders file if you already use an override. Keep the same files on subsequent Compose commands.
 
 ```sh
 docker compose -f compose.yaml -f deploy/compose.folders.yaml up -d --build
 ```
 
-You can instead merge the entries in [compose.folders.yaml](compose.folders.yaml) into your own `compose.override.yaml`. Keep your existing devices, security options and environment entries. The extra settings expose `/dev/fuse`, grant `SYS_ADMIN` and disable the container's AppArmor profile. This broadens the container's privileges. Enable this only on a trusted host. A dedicated helper handles mounting. The dashboard, SSHFS and desktop run as non-root users. No host service is required.
+You can instead merge the entries in [compose.folders.yaml](compose.folders.yaml) into your own `compose.override.yaml`. Keep your existing devices, security options and environment entries. On the server service only, the extra settings expose `/dev/fuse`, grant `SYS_ADMIN` and disable its AppArmor profile. The desktop containers retain Docker's default AppArmor profile and Chromium seccomp policy. The dedicated `.allmachine-mounts` directory under the Compose project carries mounts from the server with `rshared` propagation to workspace desktops with `rslave` propagation. Keep it root-owned and dedicated to Allmachine. Live mounts may be visible on the host. Exclude it from backups and source control. This broadens the container's privileges. Enable this only on a trusted host. A dedicated helper handles mounting. The dashboard, SSHFS and desktop run as non-root users. No host service is required.
 
 The source account needs folder and desktop access. When choosing **Share folder**, separately check **Also mount on the shared agent desktop**. Everyone on the desktop can then read, change and delete files, even without client folder permission. Locate the share under `~/Machine folders/<folder> · <machine>`. The server desktop can use these projects for agent work while the source launcher is connected. Keep this option off for client-only sharing.
 
@@ -223,6 +241,6 @@ By default the dashboard shows the latest 25 jobs with up to 8 KiB of output per
 
 ## Updates and recovery
 
-Back up `agent-home`, `dashboard-data` and `projects` while the service is stopped, plus any host folders or NAS datasets. Protect the desktop profile like an account credential. Keep private copies of `.env`, the Compose override and worker settings. Use `docker compose up -d --build` after updating the checkout. Avoid deleting volumes during upgrades. Run one dashboard instance per database.
+Back up `agent-home`, `dashboard-data` and `projects` while the service is stopped, plus any host folders or NAS datasets. Protect the desktop profile like an account credential. Keep private copies of `.env`, the Compose override and worker settings. Use `docker compose up -d --build` after updating the checkout. The dashboard can be upgraded independently. Apply image updates to each desktop after saving work. Avoid deleting volumes during upgrades. Run one dashboard instance per database.
 
 When upgrading from the earlier split-container prototype, keep the same Compose project name to reuse the agent home. Retire the old services without removing volumes. Copy the stopped queue database to `/var/lib/allmachine/jobs.sqlite` with owner `19001:19001` before first startup. Replace old per-service configuration with the new environment settings and volumes. The new administrator is created with the setup token. The old dashboard key and Selkies password are retired.

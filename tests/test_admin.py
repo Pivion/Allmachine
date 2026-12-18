@@ -70,6 +70,75 @@ class AdminTest(unittest.TestCase):
     def settings(self):
         return self.c.get("/api/settings").json()
 
+    def test_active_launcher_renewal_and_revocation(self):
+        import time
+
+        from starlette.exceptions import HTTPException
+
+        from allmachine.accounts import Accounts, digest, transaction
+
+        self.post("renew-launcher", {}, 403)
+        general = self.settings()["configuration"]["general"]
+        self.assertTrue(general["renew_launchers"])
+        launcher = self.client(URL)
+        self.post("login", dict(**ADMIN, launcher=True), client=launcher)
+        self.assertTrue(launcher.get("/api/client-info").json()["renew_launcher"])
+        sid = launcher.cookies.get("__Host-allmachine")
+        path = self.base / "jobs.sqlite"
+
+        def expire(remaining):
+            with transaction(path) as db:
+                db.execute(
+                    "UPDATE sessions SET expires=? WHERE token=?",
+                    (time.time() + remaining, digest(sid)),
+                )
+
+        def expiry():
+            with transaction(path) as db:
+                return db.execute(
+                    "SELECT expires FROM sessions WHERE token=?", (digest(sid),)
+                ).fetchone()[0]
+
+        expire(90)
+        response = self.post("renew-launcher", {}, client=launcher)
+        self.assertIn("Max-Age=43200", response.headers["set-cookie"])
+        self.assertEqual(launcher.cookies.get("__Host-allmachine"), sid)
+        self.assertGreater(expiry(), time.time() + 43100)
+        self.assertEqual(
+            launcher.post(
+                "/api/renew-launcher",
+                json={},
+                headers={"origin": "https://other.example.com"},
+            ).status_code,
+            403,
+        )
+        self.post(
+            "configure",
+            dict(section="general", values=dict(general, renew_launchers="false")),
+            400,
+        )
+        self.post(
+            "configure",
+            dict(section="general", values=dict(general, renew_launchers=False)),
+        )
+        expire(110)
+        before = expiry()
+        self.assertFalse(launcher.get("/api/client-info").json()["renew_launcher"])
+        self.assertNotIn(
+            "set-cookie", self.post("renew-launcher", {}, client=launcher).headers
+        )
+        self.assertEqual(before, expiry())
+        self.post("configure", dict(section="general", values=general))
+        expire(-1)
+        self.post("renew-launcher", {}, 401, launcher)
+        with self.assertRaises(HTTPException):
+            Accounts(path).renew_launcher(sid, 3600)
+        self.post("login", dict(**ADMIN, launcher=True), client=launcher)
+        sid = launcher.cookies.get("__Host-allmachine")
+        self.post("logout", {}, client=launcher)
+        with self.assertRaises(HTTPException):
+            Accounts(path).renew_launcher(sid, 3600)
+
     def test_graphics_persistence_validation_and_job_guard(self):
         gpu = self.cfg["graphics"]
         initial = self.settings()["graphics"]

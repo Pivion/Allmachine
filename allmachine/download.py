@@ -179,6 +179,10 @@ server. Start the worker while signed in to mount agent projects on demand.
 Leave work mode off for monitoring only.
 Check for updates at any time. Stop work and screen sharing before installation.
 
+The launcher renews its session while connected if the server allows it.
+If your session expires, open Login and sign in again. The worker can keep
+running while you reconnect. Renewal does not require saving a password.
+
 The launcher checks the original HTTPS server for newer versions. Use
 Preferences to update or disable checks. Your settings are preserved.
 Set System, Light or Dark under Preferences → Launcher → Appearance.

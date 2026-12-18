@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 <script defer src="/admin.js"></script>
+<script defer src="/desktops.js"></script>
 <script defer src="/settings.js"></script>
 </head>
 <body>
@@ -44,6 +45,7 @@
   <nav id="sections" aria-label="Settings sections">
     <button data-panel="webPane">Web access</button>
     <button data-panel="generalPane">General</button>
+    <button data-panel="desktopPane">Desktops</button>
     <button data-panel="storagePane">Storage</button>
     <button data-panel="machinePane">Machines</button>
     <button data-panel="users">Users</button>
@@ -85,8 +87,10 @@
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
       <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
       <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
+      <label class="wide check"><input name="renew_launchers" type="checkbox">Keep Linux launchers signed in while connected</label>
+      <small class="wide">Connected launchers renew every 15 minutes. Turning this off lets their current sessions expire. Browser sessions always use the fixed sign-in period.</small>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
-      <small class="wide">The update feed contains only public launcher code. Existing sessions keep their original expiration. Desktop users share the same windows and signed-in agents.</small>
+      <small class="wide">The update feed contains only public launcher code. Desktop users share the same windows and signed-in agents.</small>
       <button class="primary">Save general settings</button>
     </form>
   </section>
@@ -113,16 +117,25 @@
       <button class="primary" id="saveWorker">Add machine</button><button type="button" id="cancelWorker" hidden>Cancel</button>
     </form>
   </section>
+  <section class="pane" id="desktopPane" hidden>
+    <div class="settingHead">
+      <h2>Desktops</h2>
+      <div class="controls"><button id="refreshDesktops">Refresh</button><button id="newDesktop" class="primary">+ New desktop</button></div>
+    </div>
+    <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts.</p>
+    <p id="desktopWarning" hidden></p>
+    <div id="desktopList"></div>
+  </section>
   <section class="pane" id="graphicsPane" hidden>
     <h2>Server graphics</h2>
-    <p>These settings control the shared Selkies desktop. Connected Linux machines use their own graphics hardware.</p>
+    <p>These settings apply to the default desktop. For other desktops, open Settings → Desktops → Edit.</p>
     <form id="graphicsForm" class="fields">
       <label class="wide">GPU device<select name="node" required></select></label>
       <label class="check wide"><input name="render" type="checkbox">Accelerate desktop rendering</label>
       <small id="rendererStatus" class="wide"></small>
       <label class="check wide"><input name="encode" type="checkbox">Use hardware video encoding</label>
       <small id="encoderStatus" class="wide"></small>
-      <small class="wide">Applying changes restarts Allmachine, closes the shared desktop and briefly disconnects mounted folders. Save your work first.</small>
+      <small class="wide">Applying changes recreates the default desktop and closes its windows. The home folder is preserved. Save your work first.</small>
       <button class="primary">Apply and restart</button>
       <button type="button" id="refreshGraphics">Refresh status</button>
     </form>
@@ -217,16 +230,38 @@
     <div><button type="button" id="cancelReset">Cancel</button> <button class="primary">Reset password</button></div>
   </form>
 </dialog>
+<dialog id="desktopDialog" aria-labelledby="desktopTitle">
+  <h2 id="desktopTitle">New desktop</h2>
+  <form id="desktopForm">
+    <label class="wide">Desktop name<input name="name" maxlength="48" required placeholder="Development"></label>
+    <label class="wide">Who can open it<select name="access"><option value="admin">Administrators only</option><option value="shared">Everyone with desktop access</option></select></label>
+    <label>CPU limit (cores)<input name="cores" type="number" min="0" max="128" required></label>
+    <label>Memory limit (GiB)<input name="memory" type="number" min="0" max="512" required></label>
+    <small class="wide">Set a limit to 0 to use available host resources.</small>
+    <label class="wide">Graphics device<select name="node"></select></label>
+    <label class="check"><input type="checkbox" name="render">GPU rendering</label>
+    <label class="check"><input type="checkbox" name="encode">Video encoding</label>
+    <label class="check wide" id="desktopHermes"><input type="checkbox" name="hermes">Set up Hermes in this home (several GiB)</label>
+    <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
+    <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and enabled workers. Leave off for a separate home without project access.</small>
+    <small class="wide" id="desktopFormNote"></small>
+    <div id="desktopFormError" role="alert" class="wide" hidden></div>
+    <div class="controls wide"><button id="cancelDesktop" type="button">Cancel</button><button class="primary" id="saveDesktop">Create and start</button></div>
+  </form>
+</dialog>
 <div class="shell" hidden>
   <aside>
     <h2>Projects</h2>
     <nav id="list" aria-label="Projects"></nav>
     <div class="desktop-links">
-      <strong><span class="monitor" aria-hidden="true"></span>Agent desktop</strong>
-      <small>Shared Ubuntu workspace</small>
+      <strong><span class="monitor" aria-hidden="true"></span><span id="desktopHeading">Agent desktop</span></strong>
+      <select id="desktopChoice" aria-label="Select server desktop" hidden></select>
+      <small id="desktopState">Shared Ubuntu workspace</small>
       <a id="selkies" target="_blank" rel="noopener noreferrer" hidden>Open desktop</a>
       <a id="directDesktop" target="_blank" rel="noopener noreferrer" hidden>Open over LAN</a>
       <small id="nodesk">Desktop unavailable</small>
+      <button id="copyAgent" type="button" hidden>Copy agent prompt</button>
+      <button id="manageDesktops" type="button" hidden>Manage desktops</button>
     </div>
   </aside>
   <main>

@@ -125,6 +125,11 @@ class AgentTests(unittest.TestCase):
             "/api/work-target", json={"machine": "client"}, headers=ORIGIN
         ).raise_for_status()
         self.assertEqual(self.request(action="context")["preferred_machine"], "client")
+        self.assertIsNone(
+            self.request(action="context", desktop_id="d" + "a" * 16)[
+                "preferred_machine"
+            ]
+        )
         game = self.root / "Parent" / "Brand New"
         game.mkdir()
         args = dict(

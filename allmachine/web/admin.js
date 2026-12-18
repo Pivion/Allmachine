@@ -82,7 +82,7 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
@@ -100,6 +100,7 @@ function renderAdmin(data){
   }));
   loadValues("#generalForm",config.general);
   loadValues("#hostForm",data.container);
+  if(data.desktops)renderDesktops(data.desktops);
   if(data.graphics)renderGraphics(data.graphics);
   editLocation(null);
   $("#locationList").replaceChildren(...data.locations.map((loc,i)=>{
@@ -213,19 +214,19 @@ handleForm("#mapGraphics",v=>{
 handleForm("#graphicsForm",async values=>{
   const matches=data=>Object.entries(values).every(([key,value])=>data.active[key]===value);
   if(matches(adminData.graphics))return status("These graphics settings are already active.");
-  if(!confirm("Restart Allmachine now? This closes the shared desktop and temporarily disconnects all mounted folders. Save your work first."))return;
+  if(!confirm("Recreate the default desktop? This closes open windows. Your home is kept. Save your work first."))return;
   busy=true;
   try{
     const reply=await request("graphics",{values,restart:true});
     if(!reply.restarting)return await settings("Graphics settings are already active.");
-    status("Restarting Allmachine. Waiting for the desktop…");
+    status("Waiting for the default desktop…");
     for(let i=0;i<45;i++){
       await new Promise(resolve=>setTimeout(resolve,2000));
       let data;
       try{data=await request("settings");}catch{continue;}
       if(data.graphics && matches(data.graphics) && data.graphics.probe){
         await refresh();
-        return await settings("Allmachine restarted. Graphics settings applied.");
+        return await settings("Default desktop restarted. Graphics settings applied.");
       }
     }
     throw new Error("Settings saved. Check Docker status and refresh when the desktop is ready.");

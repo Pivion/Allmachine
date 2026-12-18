@@ -50,7 +50,23 @@ function resourceSummary(machine){
   return [["cpu","CPU"],["memory","RAM"],["disk","Disk"]].filter(([key])=>Number.isInteger(machine.metrics[key])).map(([key,title])=>title+" "+machine.metrics[key]+"%").join(" · ");
 }
 function draw() {
-  const {machines,jobs,demo,desktop}=current;
+  const {machines,jobs,demo}=current;
+  const desktops=current.desktops||[];
+  const active=desktops.find(item=>item.id===sessionStorage.desktopId)||desktops[0];
+  const desktop=active?.url||current.desktop;
+  const picker=$("#desktopChoice");
+  if(JSON.stringify(desktops)!==picker.dataset.signature){
+    picker.dataset.signature=JSON.stringify(desktops);
+    picker.replaceChildren(...desktops.map(d=>new Option(d.name,d.id)));
+  }
+  picker.hidden=desktops.length<2;
+  if(active)picker.value=active.id;
+  picker.onchange=()=>{sessionStorage.desktopId=picker.value;draw();};
+  $("#copyAgent").hidden=!desktop || (active && !active.workspace);
+  $("#manageDesktops").hidden=!(current.me?.role==="admin" && desktops.length);
+  $("#desktopHeading").textContent=desktops.length>1?"Desktops":active?.name||"Agent desktop";
+  $("#desktopState").textContent=active?desktopStatus(active.status)+" · "+(active.workspace?"Shared workspace":"Separate home"):"Shared Ubuntu workspace";
+  const stopped=active && ["missing","exited","dead","created"].includes(active.status);
   const sources=current.project_sources||{};
   const sourceFor=name=>Object.hasOwn(sources,name)?sources[name]:null;
   const sourceLabel=name=>{
@@ -87,13 +103,13 @@ function draw() {
   if (project) sessionStorage.project=project;
   sessionStorage.machine=target;
   $("#mode").textContent=demo?"Local demo":"";
-  $("#selkies").hidden=!desktop;
+  $("#selkies").hidden=!desktop||!!stopped;
   $("#nodesk").hidden=!!desktop;
   $("#nodesk").textContent=current.me.role==="viewer"?"Operator access required":"No desktop linked";
-  const local=current.lan_desktop;
+  const local=current.lan_desktop && active?new URL(active.url,current.lan_desktop).href:current.lan_desktop;
   const direct=local && (localStorage.preferLAN==="true" || location.hostname===new URL(local).hostname);
   $("#selkies").textContent=direct?"Open over LAN":"Open desktop";
-  $("#directDesktop").hidden=!local || location.hostname===new URL(local).hostname;
+  $("#directDesktop").hidden=!!stopped || !local || location.hostname===new URL(local).hostname;
   if(desktop){
     $("#selkies").href=direct?local:desktop;
     $("#directDesktop").textContent=direct?"Use current site":"Open over LAN";
@@ -136,12 +152,12 @@ function draw() {
     actions.append(actionButton("Add project storage",()=>{panel="storagePane";return settings();},"primary"));
   }
   if(selected.online && selected.work)actions.append(el("small","Server agents can run commands here · "+selected.id));
-  if(selected.online && selected.work && current.can_choose_worker && desktop && location.protocol==="https:"){
-    const use=el("button",current.preferred_machine===selected.id?"Open agent desktop ↗":"Use with agent desktop ↗","primary");
+  if(selected.online && selected.work && current.can_choose_worker && desktop && !stopped && (!active||active.workspace) && location.protocol==="https:"){
+    const use=el("button",(active?current.desktop_targets?.[active.id]:current.preferred_machine)===selected.id?"Open agent desktop ↗":"Use with agent desktop ↗","primary");
     use.title="Set this computer as the test machine for the shared agent desktop";
     use.onclick=async()=>{
       try{
-        await request("work-target",{machine:selected.id});
+        await request("work-target",{machine:selected.id,desktop_id:active?.id||"main"});
         location.assign($("#selkies").href);
       }catch(error){showError(error.message);}
     };
@@ -191,9 +207,11 @@ async function refresh(){
     if(!data) return;
     if($("#error").textContent==="Dashboard disconnected. Retrying…") showError("");
     current=data;
-    if(new URLSearchParams(location.search).get("desktop")==="1"){
+    const desired=new URLSearchParams(location.search).get("desktop");
+    if(desired){
       history.replaceState(null,"","/");
-      if(data.desktop){location.replace(data.desktop);return;}
+      const open=desired==="1"?data.desktop:data.desktops?.find(d=>d.id===desired)?.url;
+      if(open){location.replace(open);return;}
       showError("Your account does not have desktop access.");
     }
     authView(false);

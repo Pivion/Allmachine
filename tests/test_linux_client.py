@@ -1880,6 +1880,11 @@ class NativeWorkflowTest(unittest.TestCase):
                             win.change_log.toPlainText(),
                         )
                     self.assertIn("memory", live()["metrics"])
+                    # The home page card shows the launcher version and platform.
+                    self.assertEqual(
+                        live()["system"]["version"], linux.updates.VERSION
+                    )
+                    self.assertNotIn("folder", live()["system"])
                     self.assertEqual(live()["projects"], {})
                     self.assertEqual(owner.call("state")["jobs"], [])
                     wait(lambda: not win.polling)

@@ -133,6 +133,15 @@ class Queue:
                         metrics=self.metrics.get(key, {})
                         if now - seen < self.sites.general["offline_seconds"]
                         else {},
+                        # Launcher version and platform for the home page card.
+                        # Local paths stay out of the dashboard state.
+                        system={
+                            k: v
+                            for k, v in self.systems.get(key, {}).items()
+                            if k in ("os", "architecture", "version", "cpus")
+                        }
+                        if now - seen < self.sites.general["offline_seconds"]
+                        else {},
                         projects=projects,
                     )
                 )

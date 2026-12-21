@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.12"
+VERSION = "0.6.13"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.6.13",
+        (
+            "A folder you share no longer shows or exposes the server’s location marker file.",
+        ),
+    ),
     (
         "0.6.12",
         (

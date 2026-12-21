@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.10.2"
+SERVER_VERSION = "0.11.0"
 # Where the source of this build can be obtained. The licence requires that
 # people who use a modified Allmachine over a network are offered its source:
 # if you run a changed version for others, point this at your own repository.
@@ -40,6 +40,17 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.11.0",
+        (
+            "Single-container installation: start one container with a data folder and it creates the dashboard and the cloud desktops itself. The two-service layout keeps working.",
+            "Settings are environment variables on that container, including ports, GPU devices and the reverse proxy’s network.",
+            "Any folder mapped under /storage is project storage, whatever it is mounted from. A marker file in each chosen location keeps an unmounted folder from being used by mistake.",
+            "Where the host sets ALLOW_NFS_MOUNTS=1, administrators attach NFS shares from Settings → Storage. Each share is tried first, so an unreachable NAS never holds up the dashboard.",
+            "One image for every installation: the bundled profile is retired, and Codex, Claude Desktop and Hermes are chosen per cloud desktop.",
+            "Administrators see a warning in the server panel when the container holding the Docker socket is not locked down.",
+        ),
+    ),
     (
         "0.10.2",
         (

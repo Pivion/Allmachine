@@ -27,7 +27,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 
 ## Managed desktops
 
-Choose **Home → Desktops → New desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
+Choose **Home → Cloud desktops → New cloud desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
 
 Use **Choose apps** when creating a desktop. **App catalog → Add application** adds a named Ubuntu package to the choices for this installation. To change applications later, choose **Recreate** on that desktop. Recreating closes its windows and rebuilds the system layer while preserving the home volume and shared folders.
 
@@ -39,7 +39,7 @@ Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allm
 
 Open **Settings → Graphics** to select a mapped GPU and control desktop rendering and video encoding independently. New installations can run on the CPU. [Attach a GPU](deploy/README.md#gpu-acceleration) to enable acceleration for the shared server desktop.
 
-To refresh the applications selected for a desktop, open **Home → Desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
+To refresh the applications selected for a desktop, open **Home → Cloud desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
 
 ## Linux desktop client
 

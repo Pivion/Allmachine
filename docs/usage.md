@@ -14,9 +14,9 @@ Sign in at your server's HTTPS address. The home page is one overview with four 
 
 ![Dashboard home with desktop and machine cards](images/dashboard-home.jpg)
 
-### Desktops
+### Cloud desktops
 
-Each card is one server desktop. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out.
+Each card is one cloud desktop: a Linux desktop that runs on the server and opens in your browser. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out.
 
 The **⋯** button on a card opens its menu:
 
@@ -27,11 +27,11 @@ The **⋯** button on a card opens its menu:
 
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
-Administrators see **App catalog** and **+ New desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
+Administrators see **App catalog** and **+ New cloud desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
 
 ### Machines
 
-Each card is a registered computer, plus the server itself. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg or headless).
+Each card is a registered computer. The server itself is not listed here; the panel at the top of the page shows its name, status, version and usage. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg or headless).
 
 ![Machine card with its management menu open](images/dashboard-machine-menu.jpg)
 

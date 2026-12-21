@@ -6,7 +6,7 @@
 
 Use a Linux Docker Engine supporting API 1.47 and volume subpaths. Only the manager mounts `/var/run/docker.sock`. Docker control is powerful enough to modify the host. Review the image and run this stack only on infrastructure you trust. The manager has no network interface outside loopback, a read-only root filesystem and a private control socket. Only the dashboard UID can request desktop operations. The manager creates containers from its own image with fixed startup commands. It only uses storage roots and GPU devices explicitly attached to the server. The dashboard and desktops have no Docker socket.
 
-1. In **Home → Desktops**, select **New desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
+1. In **Home → Cloud desktops**, select **New cloud desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
 2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. You can opt into setting up Hermes in each home. Its dependencies and caches can consume several GiB.
 3. Enable workspace access only for trusted desktops. This grants access to the entire mapped storage roots, opted-in machine folders, and the same agent broker and work-enabled machines. The worker preference is set separately per desktop. Leave it off for an independent home. On the default desktop, workspace access follows the existing global sharing model.
 4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The management panel can start, stop, restart and edit a desktop. Resource or workspace changes recreate it. Save open work before applying changes.
@@ -24,7 +24,7 @@ Keep the same Compose project name. The manager adopts the existing `<project>_a
 
 ## Desktop applications and Ubuntu packages
 
-Open **Home → Desktops → App catalog** to browse the available apps. **Add application** takes a display name and one exact package name from the Ubuntu index bundled with the server, for example `micro`. Entries are available to all administrators and persist in the dashboard data volume. Package names are validated. The form does not accept commands, third-party repositories or URLs.
+Open **Home → Cloud desktops → App catalog** to browse the available apps. **Add application** takes a display name and one exact package name from the Ubuntu index bundled with the server, for example `micro`. Entries are available to all administrators and persist in the dashboard data volume. Package names are validated. The form does not accept commands, third-party repositories or URLs.
 
 Select **New desktop → Choose apps** or **Recreate** on an existing desktop. Search by name, package or category. **Defaults** restores the starting selection for this image. **Clear** keeps the core system, required dependencies and packages built into the image outside the managed application set. Each desktop supports up to 64 optional choices. Packages required by the image are marked as included. User-installed programs in the home can persist separately. **Installed applications** in the desktop client lists applications registered with Linux. Command-line tools run from a terminal.
 
@@ -58,7 +58,7 @@ DESKTOP_PROFILE=clean
 APT_PACKAGES=build-essential cmake ninja-build
 ```
 
-Run `docker compose up -d --build` and use **Home → Desktops → Apply update** after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
+Run `docker compose up -d --build` and use **Home → Cloud desktops → Apply update** after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
 
 ## Set up the web address
 

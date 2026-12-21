@@ -372,3 +372,7 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #newsBody li{margin:3px 0;font-size:14px;line-height:1.4}
 #news.fresh::after{content:"";display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:#1f9d78;vertical-align:middle}
 #newsBody p{font-size:13px;opacity:.8;margin:2px 0 6px}
+.hero .hero-line{display:block;color:var(--quiet);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.hero .hero-line:empty{display:none}
+.hero #serverState{color:inherit;font-weight:550}
+.hero #serverActions{margin-top:10px;max-width:none}

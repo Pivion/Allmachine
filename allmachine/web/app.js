@@ -81,7 +81,7 @@ function activeJob(job){return job.status==="queued"||job.status==="running";}
 async function cancelJob(job,host,button){
   if(cancelingJobs.has(job.id))return;
   const name=job.title+" · "+host+" · "+(job.project||"Home");
-  if(!await ask("Cancel job #"+job.id+"?\n"+name+"\n\nThe worker will stop the command when it receives the request. This can leave unfinished files and will not undo changes.","Cancel job","Keep running"))return;
+  if(!await ask("Cancel job #"+job.id+"?\n"+name+"\n\nThe machine will stop the command when it receives the request. This can leave unfinished files and will not undo changes.","Cancel job","Keep running"))return;
   cancelingJobs.add(job.id);
   button.disabled=true;
   showError("");
@@ -204,14 +204,31 @@ function draw() {
   const workers=machines.filter(m=>m.online&&m.work);
 
   $("#mode").textContent=demo?"Local demo":"";
-  const online=machines.filter(m=>m.online||m.remote||m.terminal).length;
+  // The server is not one of the registered machines: it has the header panel.
+  const server=machines.find(m=>m.id==="vm");
+  const clients=machines.filter(m=>m.id!=="vm");
+  const online=clients.filter(m=>m.online||m.remote||m.terminal).length;
   const running=desktops.filter(d=>!stoppedDesktop(d)).length;
   const names=[...new Set(machines.flatMap(m=>Object.keys(m.projects)).concat(Object.keys(sources)))].sort();
   $("#count").textContent=[
-    online+" of "+machines.length+(machines.length===1?" machine":" machines")+" online",
-    desktops.length?running+" of "+desktops.length+(desktops.length===1?" desktop":" desktops")+" running":"",
+    clients.length?online+" of "+clients.length+(clients.length===1?" machine":" machines")+" online":"No machines registered",
+    desktops.length?running+" of "+desktops.length+(desktops.length===1?" cloud desktop":" cloud desktops")+" running":"",
     names.length+(names.length===1?" project":" projects"),
   ].filter(Boolean).join(" · ");
+
+  $("#project").textContent=server?.name||"Allmachine server";
+  const version=current.server_version||server?.system?.version;
+  $("#serverState").textContent=[
+    demo?"Local demo":current.storage?"Online · Storage connected":"Online · Choose project storage",
+    version?"Version "+version:"",
+    server?.system?.os||"",
+  ].filter(Boolean).join(" · ");
+  $("#serverUsage").textContent=server?resourceSummary(server):"";
+  const needStorage=!!server&&!current.storage&&!demo&&admin;
+  if($("#serverActions").hidden===needStorage){
+    $("#serverActions").hidden=!needStorage;
+    $("#serverActions").replaceChildren(...(needStorage?[actionButton("Add project storage",()=>openSettings("storagePane"),"primary")]:[]));
+  }
 
   // Desktops
   const managing=adminLoaded&&adminData?.configuration?adminData:null;
@@ -219,7 +236,7 @@ function draw() {
   $("#machineHint").hidden=!managing;
   if(!managing)$("#machineEditor").hidden=true;
   $("#nodesk").hidden=!!desktops.length;
-  $("#nodesk").textContent=current.me.role==="viewer"?"Opening a desktop needs operator access.":current.has_manager?"No desktop yet. Create one with New desktop or restore a saved home.":demo?"The demo has no desktop. A full installation opens one here.":"No desktop is linked to this server.";
+  $("#nodesk").textContent=current.me.role==="viewer"?"Opening a cloud desktop needs operator access.":current.has_manager?"No cloud desktop yet. Create one with New cloud desktop or restore a saved home.":demo?"The demo has no cloud desktop. A full installation opens one here.":"No cloud desktop is linked to this server.";
   const desktopModel=managing?.desktops;
   sync($("#desktops"),desktops,d=>d.id,d=>JSON.stringify([d,workers.map(m=>[m.id,m.name]),current.preferred_machine,current.desktop_targets?.[d.id],current.can_choose_worker,current.lan_desktop,localStorage.preferLAN,admin,
     desktopModel&&[desktopModel.items.find(item=>item.id===d.id),desktopModel.progress,desktopModel.online,desktopModel.limit,desktopModel.items.length]]),d=>{
@@ -270,23 +287,22 @@ function draw() {
   function machineStatus(m){
     const shared=sharing(m).length;
     if(!m.online){
-      if(shared)return m.remote?"Files and desktop online · Worker off":"Sharing folders · Worker off";
-      if(m.remote)return "Desktop online · Worker stopped";
-      if(m.terminal)return m.terminal==="busy"?"Terminal in use · Worker off":"Terminal ready · Worker off";
+      if(shared)return m.remote?"Files and desktop online · Agent commands unavailable":"Sharing folders · Agent commands unavailable";
+      if(m.remote)return "Desktop online · Agent commands unavailable";
+      if(m.terminal)return m.terminal==="busy"?"Terminal in use · Agent commands unavailable":"Terminal ready · Agent commands unavailable";
       return "Offline";
     }
     if(demo)return "Ready · Local process";
-    if(m.id==="vm")return current.storage?"Online · Storage connected":"Online · Choose project storage";
     return m.work?"Online · Agents can run commands":"Online · Agent commands off";
   }
   // Usage figures change constantly, so they are updated in place below.
-  sync($("#machines"),machines,m=>m.id,m=>JSON.stringify([{...m,metrics:null},sharing(m),current.storage,admin,demo,
+  sync($("#machines"),clients,m=>m.id,m=>JSON.stringify([{...m,metrics:null},sharing(m),current.storage,admin,demo,
     managing&&[managing.installations?.[m.id],managing.configuration.general.updates,current.client_version]]),m=>{
     const menu=[];
     const manage=managing?machineAdminControls(m):null;
     if(manage)menu.push(...manage.notes,...manage.buttons);
     const reachable=m.online||m.remote||m.terminal;
-    const card=cardShell(m.id==="vm"?"server":"monitor",m.name,[reachable?"Online":"Offline",reachable?"success":""],"machine:"+m.id,menu);
+    const card=cardShell("monitor",m.name,[reachable?"Online":"Offline",reachable?"success":""],"machine:"+m.id,menu);
     if(!reachable)card.classList.add("offline");
     card.classList.add("machine");
     card.append(line(machineStatus(m)));
@@ -296,10 +312,9 @@ function draw() {
       shared?"sharing "+shared+(shared===1?" folder":" folders"):"",
     ].filter(Boolean).join(" · ")));
     card.append(line("","usage"));
-    card.append(line(m.system?.version?(m.id==="vm"?"Server ":"Client ")+m.system.version+(m.id!=="vm"&&m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):m.id==="vm"?"Allmachine server":"Client not reporting"));
+    card.append(line(m.system?.version?"Client "+m.system.version+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
     const actions=el("div",undefined,"controls");
-    if(m.id==="vm"&&!current.storage&&!demo&&admin)actions.append(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
-    else{
+    {
       actions.append(m.terminal==="ready"?link("Terminal","/terminal.html?machine="+encodeURIComponent(m.id)):unavailable("Terminal",m.terminal==="busy"?"The terminal is in use.":"Remote terminal is not enabled on this machine."));
       actions.append(m.remote==="ready"?link("Remote desktop","/remote.html?machine="+encodeURIComponent(m.id),"primary"):m.screen?link("Remote screen",m.screen):unavailable("Remote desktop",m.remote==="busy"?"Remote desktop is in use.":"Remote desktop is not enabled on this machine."));
     }
@@ -307,7 +322,7 @@ function draw() {
     for(const node of card.querySelectorAll("a,button"))node.dataset.key="machine:"+m.id+":"+(node.getAttribute("aria-label")||node.textContent);
     return card;
   });
-  for(const m of machines){
+  for(const m of clients){
     const note=[...$("#machines").children].find(node=>node.dataset.id===m.id)?.querySelector(".usage");
     const usage=resourceSummary(m)||"No usage data";
     if(note&&note.textContent!==usage)note.textContent=note.title=usage;
@@ -325,7 +340,7 @@ function draw() {
     card.append(line(ready.length?"Connected on "+ready.join(", "):"Not connected on any machine"));
     card.append(line(later.length?"On demand on "+later.join(", "):"No on-demand machines"));
     return card;
-  },demo?"Waiting for a worker.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.");
+  },demo?"Waiting for a machine.":!current.storage?"Connect a project location in Settings → Storage.":"Create a folder in your project location to get started.");
 
   // Jobs from every machine and project, newest first, with no filter.
   const open=new Set([...document.querySelectorAll("details[open]")].map(node=>node.id));
@@ -346,7 +361,7 @@ function draw() {
     info.append(el("small","#"+j.id+" · "+machine+" · "+(j.project||"Home folder"),"job-place"));
     const label=stopping?(unknown?"Cancel pending":"Canceling…"):unknown?"Connection lost":j.cancellation==="canceled"?"Canceled":j.status;
     const status=el("span",label,"status "+(stopping?"stopping":j.status));
-    if(stopping)status.title="Waiting for the worker to stop this command.";
+    if(stopping)status.title="Waiting for the machine to stop this command.";
     summary.append(info,el("small",undefined),status);
     summary.children[1].append(when);
     row.append(summary,el("pre",j.log || "No output yet."));
@@ -383,7 +398,7 @@ async function refresh(){
       history.replaceState(null,"","/");
       const open=desired==="1"?data.desktop:data.desktops?.find(d=>d.id===desired)?.url;
       if(open){location.replace(open);return;}
-      showError("Your account does not have desktop access.");
+      showError("Your account does not have cloud desktop access.");
     }
     authView(false);
     const now=JSON.stringify(data);

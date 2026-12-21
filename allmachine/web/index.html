@@ -77,7 +77,7 @@
       <label>New session length in hours<input name="session_hours" type="number" min="1" max="168" required></label>
       <label>Recent jobs to show<input name="history_limit" type="number" min="5" max="100" required></label>
       <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
-      <label>Shared agent desktop<select name="desktop_access"></select></label>
+      <label>Shared cloud desktop<select name="desktop_access"></select></label>
       <label>Agent command access<select name="command_access"></select></label>
       <label>Download clients<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
@@ -116,7 +116,7 @@
       <small id="rendererStatus" class="wide"></small>
       <label class="check wide"><input name="encode" type="checkbox">Use hardware video encoding</label>
       <small id="encoderStatus" class="wide"></small>
-      <small class="wide">Applying changes recreates the default desktop and closes its windows. The home folder is preserved. Save your work first.</small>
+      <small class="wide">Applying changes recreates the default cloud desktop and closes its windows. The home folder is preserved. Save your work first.</small>
       <button class="primary">Apply and restart</button>
       <button type="button" id="refreshGraphics">Refresh status</button>
     </form>
@@ -143,7 +143,7 @@
       <label>Bind address without LAN<input name="bind_address" required></label>
       <label>Default image profile<select name="desktop_profile"><option value="clean">Clean desktop · no agents</option><option value="bundled">Codex, Claude Code and Hermes</option></select></label>
       <label>Additional Ubuntu packages<input name="apt_packages" placeholder="git cmake ninja-build"></label>
-      <small class="wide">Use space-separated package names. Configure individual desktops in Desktops → Recreate. Rebuilding keeps home folders and their user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
+      <small class="wide">Use space-separated package names. Configure individual cloud desktops under Home → Cloud desktops → Recreate. Rebuilding keeps home folders and their user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
       <button class="primary">Download settings</button>
     </form>
     <h3>Attach a host folder</h3>
@@ -164,7 +164,7 @@
       <button>Change password</button>
     </form>
     <h3>Saved client sign-ins</h3>
-    <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and worker permissions stay separate.</p>
+    <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and agent command permissions stay separate.</p>
     <div id="savedSessions"></div>
   </section>
   <section class="pane" id="storagePane" hidden>
@@ -287,7 +287,7 @@
   <p>Save this file once and transfer it privately to the registered computer. If lost, rotate its key here.</p>
   <form id="workerConfig">
     <small>On the Linux client, choose Machines → Import file. Enable remote desktop or agent work separately on that PC.</small>
-    <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download worker file</button></div>
+    <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download registration file</button></div>
   </form>
 </dialog>
 <dialog id="resetDialog">
@@ -300,7 +300,7 @@
   </form>
 </dialog>
 <dialog id="desktopDialog" aria-labelledby="desktopTitle">
-  <h2 id="desktopTitle">New desktop</h2>
+  <h2 id="desktopTitle">New cloud desktop</h2>
   <form id="desktopForm">
     <label class="wide">Desktop name<input name="name" maxlength="48" required placeholder="Development"></label>
     <label class="wide">Who can open it<select name="access"><option value="admin">Administrators only</option><option value="shared">Everyone with desktop access</option></select></label>
@@ -314,7 +314,7 @@
     <label class="check wide"><input type="checkbox" name="software">Allow installing Ubuntu packages from inside this desktop</label>
     <small class="wide">Adds the Software app. Everyone who can open this desktop can then install and remove catalog apps and any package from Ubuntu’s repositories. The list here follows what they install and is kept when the desktop is recreated.</small>
     <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
-    <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and enabled workers. Leave off for a separate home without project access.</small>
+    <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and machines that allow agent commands. Leave off for a separate home without project access.</small>
     <small class="wide" id="desktopFormNote"></small>
     <div id="desktopFormError" role="alert" class="wide" hidden></div>
     <div class="controls wide"><button id="cancelDesktop" type="button">Cancel</button><button class="primary" id="saveDesktop">Create and start</button></div>
@@ -347,7 +347,7 @@
   </div>
 </dialog>
 <dialog id="deleteDialog" aria-labelledby="deleteTitle">
-  <h2 id="deleteTitle">Delete desktop?</h2>
+  <h2 id="deleteTitle">Delete cloud desktop?</h2>
   <form id="deleteForm">
     <p id="deleteNote"></p>
     <label class="check" id="purgeChoice"><input id="purgeHome" type="checkbox">Also permanently delete the home</label>
@@ -364,9 +364,12 @@
   <main>
     <div class="hero">
       <div>
-        <span id="kicker">Overview</span>
-        <h1 id="project">Workspace</h1>
-        <span id="count"></span>
+        <span id="kicker">Server</span>
+        <h1 id="project">Allmachine server</h1>
+        <span id="serverState" class="hero-line"></span>
+        <span id="serverUsage" class="hero-line"></span>
+        <span id="count" class="hero-line"></span>
+        <div class="controls" id="serverActions" hidden></div>
       </div>
       <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">
         <defs>
@@ -383,8 +386,8 @@
       </svg>
     </div>
     <section>
-      <div class="sectionHead"><h2>Desktops</h2>
-        <div class="controls" id="desktopAdmin" hidden><button type="button" id="showCatalog">App catalog</button><button type="button" id="newDesktop" class="primary">+ New desktop</button></div>
+      <div class="sectionHead"><h2>Cloud desktops</h2>
+        <div class="controls" id="desktopAdmin" hidden><button type="button" id="showCatalog">App catalog</button><button type="button" id="newDesktop" class="primary">+ New cloud desktop</button></div>
       </div>
       <p id="desktopWarning" hidden></p>
       <div id="desktopProgress" role="status" hidden></div>
@@ -392,11 +395,11 @@
       <div id="nodesk" class="empty" hidden></div>
       <div id="savedHomes" hidden>
         <h3>Saved homes</h3>
-        <p>These desktops have been deleted. Their files and sign-ins still use disk space. Restore a desktop or permanently remove its home.</p>
+        <p>These cloud desktops have been deleted. Their files and sign-ins still use disk space. Restore a desktop or permanently remove its home.</p>
         <div id="savedHomeList"></div>
       </div>
-      <details class="manager-note" id="desktopHelp" hidden><summary>About managing desktops</summary>
-        <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows. Where an administrator allows it, the Software app inside a desktop installs, removes and updates Ubuntu packages without recreating.</p>
+      <details class="manager-note" id="desktopHelp" hidden><summary>About managing cloud desktops</summary>
+        <p>Each cloud desktop runs on this server and has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows. Where an administrator allows it, the Software app inside a desktop installs, removes and updates Ubuntu packages without recreating.</p>
         <p>Docker Compose starts the dashboard and the Allmachine Manager together. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
       </details>
     </section>

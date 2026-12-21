@@ -6,9 +6,17 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.7.2"
+SERVER_VERSION = "0.7.3"
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.7.3",
+        (
+            "The server has the panel at the top of the home page, with its status, version and usage, instead of a card among the machines.",
+            "The server’s desktops are now called cloud desktops.",
+            "The dashboard no longer says worker: machines either allow agent commands or do not.",
+        ),
+    ),
     (
         "0.7.2",
         (

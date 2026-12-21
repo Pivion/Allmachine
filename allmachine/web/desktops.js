@@ -71,7 +71,7 @@ function desktopEditor(item){
   const model=adminData.desktops;
   desktopForm.reset();
   const main=item?.id==="main";
-  $("#desktopTitle").textContent=item?"Edit desktop":"New desktop";
+  $("#desktopTitle").textContent=item?"Edit cloud desktop":"New cloud desktop";
   $("#saveDesktop").textContent=item?"Save changes":"Create and start";
   $("#desktopFormError").hidden=true;
   const gpu=desktopField("node");
@@ -98,7 +98,7 @@ async function desktopOperation(body){
   busy=true;
   $("#desktops").inert=true;
   try{
-    status("Updating desktops…");
+    status("Updating cloud desktops…");
     const result=await request("desktops",body);
     if(desktopDialog.open)desktopDialog.close();
     previous=null;
@@ -178,7 +178,7 @@ function chooseApps(mode,item){
   $("#catalogTitle").textContent=browse?"App catalog":item?"Recreate "+item.name:"Choose applications";
   $("#applyApps").textContent=browse?"Done":item?"Recreate desktop":"Use selection";
   for(const id of ["clearApps","cancelApps","defaultApps"])$("#"+id).hidden=browse;
-  $("#catalogNote").textContent=browse?"Add Ubuntu packages here. Use New desktop or Recreate to apply a selection.":"Changes apply on creation. Core services, dependencies and personal files stay in place. Hermes uses several GiB in the home folder.";
+  $("#catalogNote").textContent=browse?"Add Ubuntu packages here. Use New cloud desktop or Recreate to apply a selection.":"Changes apply on creation. Core services, dependencies and personal files stay in place. Hermes uses several GiB in the home folder.";
   $("#catalogAdd").hidden=true;
   $("#catalogError").hidden=true;
   $("#addApp").textContent="+ Add application";
@@ -273,7 +273,7 @@ $("#catalogAdd").onsubmit=async e=>{
 function deleteDialog(item,purge){
   deleting=item;
   savedOnly=!!purge;
-  $("#deleteTitle").textContent=(purge?"Delete saved home for ":"Delete desktop ")+item.name+"?";
+  $("#deleteTitle").textContent=(purge?"Delete saved home for ":"Delete cloud desktop ")+item.name+"?";
   $("#deleteNote").textContent=purge?"This desktop has already been removed.":"This will close open windows and remove the desktop container. Its home is kept for restoration unless you choose permanent deletion.";
   $("#deleteError").hidden=true;
   $("#purgeChoice").hidden=savedOnly;

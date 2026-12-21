@@ -228,7 +228,7 @@ function machineAdminControls(m){
   const notes=[],buttons=[
     actionButton("Edit",()=>editWorker(m)),
     actionButton("Rotate key",async()=>{
-      if(await ask("Replace the worker key for "+m.name+"? Install the new file on this machine.","Replace key"))await workerAction({op:"rotate",id:m.id});
+      if(await ask("Replace the registration key for "+m.name+"? Install the new file on this machine.","Replace key"))await workerAction({op:"rotate",id:m.id});
     })];
   const device=adminData.installations && Object.hasOwn(adminData.installations,m.id)?adminData.installations[m.id]:null;
   if(device){
@@ -258,7 +258,7 @@ function machineAdminControls(m){
     }
   }
   buttons.push(actionButton("Remove",async()=>{
-    if(await ask("Remove "+m.name+" and revoke its worker key?","Remove"))await workerAction({op:"delete",id:m.id});
+    if(await ask("Remove "+m.name+" and revoke its registration key?","Remove"))await workerAction({op:"delete",id:m.id});
   },"remove"));
   return {notes,buttons};
 }

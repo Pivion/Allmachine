@@ -364,7 +364,7 @@ class Controller:
             self.bus = single.config_source(me) + "/run/desktops"
             self.warnings = single.missing_hardening(me)
             # NFS shares that would not mount, left out until someone retries.
-            self.unreachable = set()
+            self.unreachable = {}
             self.detaching = set()
             self.kick = threading.Event()
             for line in self.warnings:
@@ -440,24 +440,101 @@ class Controller:
         self.kick.set()
         return {}
 
-    def ensure_dashboard(self, without=frozenset()):
+    def reachable(self, item):
+        """Whether a share mounts, tried in a throwaway container that gives up quickly."""
+        volume, payload = single.probe(
+            self.project, item["id"], item["server"], item["export"]
+        )
+        box = f"{self.project}-nfs-probe-{item['id']}"
+
+        def clear():
+            for path in ("/containers/" + box + "?force=1", "/volumes/" + volume):
+                try:
+                    engine("DELETE", path, missing=True)
+                except (RuntimeError, OSError):
+                    pass  # Still held by Docker. Cleared before the next try.
+
+        clear()
+        try:
+            engine("POST", "/volumes/create", payload)
+            new = engine(
+                "POST",
+                "/containers/create?name=" + box,
+                dict(
+                    Image=self.image,
+                    Entrypoint=["/bin/true"],
+                    Cmd=[],
+                    Labels={OWNER: self.project, single.ROLE: "probe"},
+                    HostConfig=dict(
+                        NetworkMode="none",
+                        Mounts=[
+                            dict(
+                                Type="volume",
+                                Source=volume,
+                                Target="/mnt",
+                                ReadOnly=True,
+                                VolumeOptions=dict(NoCopy=True),
+                            )
+                        ],
+                    ),
+                ),
+            )["Id"]
+            engine("POST", "/containers/" + new + "/start")
+            return True
+        except (RuntimeError, OSError):
+            return False
+        finally:
+            clear()
+
+    def usable(self, item, tried):
+        """Probe one share once per look, remembering failures for five minutes."""
+        key = item["id"]
+        if key in tried:
+            return tried[key]
+        failed = self.unreachable.get(key)
+        if failed is not None and time.monotonic() - failed < 300:
+            tried[key] = False
+        else:
+            tried[key] = self.reachable(item)
+            if tried[key]:
+                self.unreachable.pop(key, None)
+            else:
+                if failed is None:
+                    print("NFS share could not be mounted:", key, flush=True)
+                self.unreachable[key] = time.monotonic()
+        return tried[key]
+
+    def ensure_dashboard(self):
         """Create, replace or start the dashboard so it matches this installation."""
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
-        skip = self.unreachable | self.detaching | without
-        attached = [
-            (item["id"], item["volume"])
-            for item in self.shares()
-            if item["id"] not in skip
-        ]
-        name, payload, network = single.dashboard(
-            self.project, self.image, me, self.container, attached
-        )
-        mark = payload["Labels"][single.SPEC]
         current = [
             c
             for c in series({OWNER: self.project})
             if (c.get("Labels") or {}).get(single.ROLE) == "dashboard"
         ]
+        mounted = {
+            m.get("Name")
+            for c in current
+            if c["State"] == "running"
+            for m in c.get("Mounts") or []
+        }
+        shares = [s for s in self.shares() if s["id"] not in self.detaching]
+        tried = {}
+        # A share the running dashboard already has is kept. Any other is
+        # tried first, so the dashboard never waits on an unreachable NAS.
+        attached = [
+            (s["id"], s["volume"])
+            for s in shares
+            if s["volume"] in mounted or self.usable(s, tried)
+        ]
+
+        def describe():
+            return single.dashboard(
+                self.project, self.image, me, self.container, attached
+            )
+
+        name, payload, network = describe()
+        mark = payload["Labels"][single.SPEC]
         keep = None
         for item in current:
             same = (
@@ -467,8 +544,19 @@ class Controller:
             )
             if same:
                 keep = item
+        if keep is None:
+            # A new dashboard mounts every share afresh: try them all first.
+            by_id = {s["id"]: s for s in shares}
+            attached = [
+                (key, volume)
+                for key, volume in attached
+                if self.usable(by_id[key], tried)
+            ]
+            name, payload, network = describe()
+        for item in current:
+            if item is keep:
                 continue
-            # Settings or the image changed. The data lives in /config.
+            # Settings, shares or the image changed. The data lives in /config.
             if item["State"] not in ("created", "exited", "dead"):
                 engine("POST", "/containers/" + item["Id"] + "/stop?t=15")
             engine("DELETE", "/containers/" + item["Id"])
@@ -491,22 +579,7 @@ class Controller:
                     "/networks/" + network + "/connect",
                     dict(Container=new, EndpointConfig=dict(Aliases=[self.container])),
                 )
-            try:
-                engine("POST", "/containers/" + new + "/start")
-            except (RuntimeError, OSError):
-                if not attached:
-                    raise
-                # Docker mounts a share when the container starts. An
-                # unreachable NAS must not keep the dashboard down: start
-                # without the shares and report them.
-                engine("DELETE", "/containers/" + new + "?force=1")
-                self.unreachable.update(key for key, _ in attached)
-                print(
-                    "NFS shares could not be mounted and were left out:",
-                    ", ".join(sorted(self.unreachable)),
-                    flush=True,
-                )
-                return self.ensure_dashboard(without)
+            engine("POST", "/containers/" + new + "/start")
             print("Dashboard started from", source, flush=True)
         elif keep["State"] != "running":
             engine("POST", "/containers/" + keep["Id"] + "/start")
@@ -516,7 +589,7 @@ class Controller:
                 try:
                     engine("DELETE", "/volumes/" + item["volume"])
                     self.detaching.discard(item["id"])
-                except RuntimeError:
+                except (RuntimeError, OSError):
                     pass  # A cloud desktop still has it. Tried again later.
 
     def supervise(self):

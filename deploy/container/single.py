@@ -67,6 +67,29 @@ def share(project, key, server, export):
     )
 
 
+def probe(project, key, server, export):
+    """A short-lived volume for testing that a share mounts. Returns (name, payload).
+
+    Docker mounts a share when a container using it starts, and with the
+    options a real share uses it waits on an unreachable server for a very
+    long time, holding that container. This volume mounts read-only and gives
+    up after a few seconds, so reachability is tried here first and the
+    dashboard is never the container left waiting.
+    """
+    name, payload = share(project, key, server, export)
+    payload = dict(
+        payload,
+        Name=f"{project}_nfsprobe-{key}",
+        DriverOpts=dict(
+            type="nfs",
+            o=f"addr={server},nfsvers=4,ro,soft,timeo=50,retrans=1",
+            device=":" + export,
+        ),
+        Labels={"lt.allmachine.project": project, NFS + ".probe": key},
+    )
+    return payload["Name"], payload
+
+
 def is_single(me):
     """Whether this manager was started alone, with a data folder at /config."""
     return any(m["Destination"] == CONFIG for m in me.get("Mounts") or [])

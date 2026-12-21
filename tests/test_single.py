@@ -157,6 +157,11 @@ class Shares(unittest.TestCase):
             payload["DriverOpts"],
             dict(type="nfs", o="addr=nas.lan,nfsvers=4,rw,hard", device=":/tank/projects"),
         )
+        # The trial mount is read-only and gives up after a few seconds.
+        probe, trial = single.probe("allmachine", "media", "nas.lan", "/tank/projects")
+        self.assertEqual(probe, "allmachine_nfsprobe-media")
+        self.assertIn("ro,soft,timeo=50,retrans=1", trial["DriverOpts"]["o"])
+        self.assertNotIn(single.NFS, trial["Labels"])
         self.assertEqual(payload["Labels"][single.NFS], "media")
         for key, server, export in (
             ("Media", "nas.lan", "/tank"),
@@ -201,6 +206,7 @@ class Attaching(unittest.TestCase):
         self.volumes = {}
         self.containers = {}
         self.broken = set()
+        self.probes = []
         self.calls = []
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -215,6 +221,8 @@ class Attaching(unittest.TestCase):
                 self.volumes[body["Name"]] = dict(Name=body["Name"], Labels=body["Labels"])
                 return {}
             if method == "DELETE" and path.startswith("/volumes/"):
+                if path.split("/")[-1] not in self.volumes and missing:
+                    return None
                 del self.volumes[path.split("/")[-1]]
                 return {}
             if path.startswith("/containers/json"):
@@ -223,24 +231,36 @@ class Attaching(unittest.TestCase):
                 key = "c%d" % (len(self.calls))
                 self.containers[key] = dict(
                     Id=key,
+                    Name=path.split("name=")[-1],
                     State="created",
                     ImageID="sha256:image",
                     Labels=body["Labels"],
-                    Mounts=body["HostConfig"]["Mounts"],
+                    # The list API names a volume mount by its volume.
+                    Mounts=[
+                        dict(m, Name=m["Source"]) for m in body["HostConfig"]["Mounts"]
+                    ],
                 )
                 return dict(Id=key)
             if method == "POST" and path.endswith("/start"):
                 item = self.containers[path.split("/")[2]]
-                used = {m["Source"] for m in item["Mounts"]}
+                used = {m["Source"].split("-", 1)[-1] for m in item["Mounts"]}
                 if used & self.broken:
                     raise RuntimeError("Docker returned 500.")
+                if item["Labels"].get(single.ROLE) == "probe":
+                    self.probes.append(item["Mounts"][0]["Source"])
                 item["State"] = "running"
                 return {}
             if method == "POST" and "/stop" in path:
                 self.containers[path.split("/")[2]]["State"] = "exited"
                 return {}
             if method == "DELETE" and path.startswith("/containers/"):
-                del self.containers[path.split("/")[2].split("?")[0]]
+                wanted = path.split("/")[2].split("?")[0]
+                found = [
+                    k for k, c in self.containers.items() if wanted in (k, c["Name"])
+                ]
+                if not found and missing:
+                    return None
+                del self.containers[found[0]]
                 return {}
             raise AssertionError((method, path))
 
@@ -256,11 +276,15 @@ class Attaching(unittest.TestCase):
         self.c = object.__new__(module.Controller)
         self.c.single, self.c.project, self.c.container = True, "allmachine", "allmachine"
         self.c.image, self.c.warnings = "sha256:image", []
-        self.c.unreachable, self.c.detaching = set(), set()
+        self.c.unreachable, self.c.detaching = {}, set()
         self.c.kick = threading.Event()
 
     def running(self):
-        return [c for c in self.containers.values() if c["State"] == "running"]
+        return [
+            c
+            for c in self.containers.values()
+            if c["State"] == "running" and c["Labels"].get(single.ROLE) == "dashboard"
+        ]
 
     def mounted(self):
         return sorted(
@@ -308,27 +332,48 @@ class Attaching(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.c.perform(dict(op="nfs-detach", id="media"))
 
-    def test_unreachable_share_does_not_keep_the_dashboard_down(self):
-        self.attach()
-        self.broken.add("allmachine_nfs-media")
+    def test_a_share_is_tried_before_the_dashboard_is_started_with_it(self):
         self.c.ensure_dashboard()
-        self.assertEqual(len(self.running()), 1)
+        first = self.running()[0]["Id"]
+        self.attach()
+        self.broken.add("media")
+        self.c.ensure_dashboard()
+        # The share did not mount in the throwaway container, so the running
+        # dashboard was never touched.
+        self.assertEqual(self.running()[0]["Id"], first)
         self.assertEqual(self.mounted(), [])
         self.assertEqual(
             self.c.perform({"op": "abilities"})["shares"][0]["state"], "unreachable"
         )
-        # It stays as it is instead of restarting the dashboard in a loop.
-        same = self.running()[0]["Id"]
+        # Nothing of the probe is left behind, and the share stays recorded.
+        self.assertEqual(sorted(self.volumes), ["allmachine_nfs-media"])
+        self.assertEqual(len(self.containers), 1)
+        # It is not tried again on every look, only after a while.
+        before = len(self.calls)
         self.c.ensure_dashboard()
-        self.assertEqual(self.running()[0]["Id"], same)
-        # The share is still recorded, and the next storage change retries it.
-        self.assertIn("allmachine_nfs-media", self.volumes)
+        self.assertNotIn(("POST", "/volumes/create"), self.calls[before:])
+        self.c.unreachable["media"] -= 301
         self.broken.clear()
-        self.attach("second")
         self.c.ensure_dashboard()
-        self.assertEqual(
-            self.mounted(), ["/storage/extra/nas/media", "/storage/extra/nas/second"]
-        )
+        self.assertEqual(self.mounted(), ["/storage/extra/nas/media"])
+        self.assertEqual(self.probes, ["allmachine_nfsprobe-media"])
+
+    def test_every_share_is_tried_again_before_a_new_dashboard_mounts_them(self):
+        self.attach()
+        self.c.ensure_dashboard()
+        self.assertEqual(self.mounted(), ["/storage/extra/nas/media"])
+        probes = len(self.probes)
+        # Nothing changed: the mounted share is not probed on every look.
+        self.c.ensure_dashboard()
+        self.assertEqual(len(self.probes), probes)
+        # The image changed while the NAS is down. The new dashboard starts
+        # without the share instead of waiting on it.
+        self.c.image = "sha256:newer"
+        self.broken.add("media")
+        self.c.ensure_dashboard()
+        self.assertEqual(len(self.running()), 1)
+        self.assertEqual(self.mounted(), [])
+        self.assertIn("allmachine_nfs-media", self.volumes)
 
     def test_extra_fields_and_other_operations_are_refused(self):
         with self.assertRaises(ValueError):

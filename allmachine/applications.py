@@ -110,6 +110,21 @@ def validate_packages(ids, *, pinned=frozenset()):
     return sorted(choices)
 
 
+MAX_PACKAGES = 200
+
+
+def validate_user_packages(ids):
+    """Ubuntu packages installed from inside a desktop, outside the catalog."""
+    if (
+        not isinstance(ids, list)
+        or len(ids) > MAX_PACKAGES
+        or not all(valid_package(k) for k in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Invalid desktop package list.")
+    return sorted(ids)
+
+
 def installed_packages():
     try:
         lines = subprocess.check_output(
@@ -185,6 +200,9 @@ class Catalog:
         if set(apps) - NAMES.keys() - self.extra.keys():
             raise ValueError("Add the package to the application catalog first.")
         data["apps"] = apps
+        # Desktops saved before in-desktop installs existed have neither key.
+        data["packages"] = validate_user_packages(data.get("packages", []))
+        data.setdefault("software", False)
         return data
 
     def describe(self):

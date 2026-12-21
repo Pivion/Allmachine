@@ -23,6 +23,10 @@ def request(body):
 
 
 def main():
+    if sys.argv[1:2] == ["software"]:
+        # Ubuntu packages for this desktop: search, install, remove, update.
+        tool = "/usr/local/bin/allmachine-software"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     parser = argparse.ArgumentParser(
         prog="allmachine",
         description="List work machines, run a command or check a job.",
@@ -34,6 +38,9 @@ def main():
         "brief", help="Print the guide and current read-only desktop context"
     )
     commands.add_parser("context")
+    commands.add_parser(
+        "software", help="Search, install, remove or update Ubuntu packages here"
+    )
     commands.add_parser("stop").add_argument("id", type=int)
     status = commands.add_parser("status")
     status.add_argument("id", type=int)

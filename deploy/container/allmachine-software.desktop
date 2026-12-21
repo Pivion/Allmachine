@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Comment=Find, install and update Ubuntu packages in this desktop
+Exec=/usr/local/bin/allmachine-software
+Icon=system-software-install
+Terminal=false
+Categories=System;PackageManager;

@@ -74,7 +74,9 @@ COPY deploy/chromium-seccomp.json ./chromium-seccomp.json
 COPY AGENTS.md ./AGENTS.md
 RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \
     install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
-    install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop
+    install -m755 container/software.py /usr/local/bin/allmachine-software && \
+    install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
+    install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8790
 HEALTHCHECK --interval=20s --timeout=6s --start-period=45s --retries=4 CMD ["python3","/opt/allmachine/container/health.py"]

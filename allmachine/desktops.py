@@ -9,7 +9,7 @@ import time
 from starlette.exceptions import HTTPException
 
 from .accounts import transaction
-from .applications import Catalog
+from .applications import Catalog, validate_user_packages
 from .common import label
 from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
 
@@ -106,6 +106,31 @@ class Desktops:
             self.online = False
             raise
 
+    def collect_packages(self):
+        """Remember packages installed from inside a desktop for its next recreation.
+
+        The desktop writes its list to its own bridge folder. It is only read
+        for a desktop whose administrator allowed in-desktop installs, and it
+        is only ever a list of validated package names.
+        """
+        items = self.items
+        for key, item in self.items.items():
+            if item.get("deleted") or not item["options"].get("software"):
+                continue
+            try:
+                found = validate_user_packages(
+                    json.loads((BUS / key / "packages.json").read_text()[:16384])
+                )
+            except (OSError, ValueError):
+                continue
+            if found != item["options"]["packages"]:
+                items = {
+                    **items,
+                    key: dict(item, options=dict(item["options"], packages=found)),
+                }
+        if items is not self.items:
+            self.save(items)
+
     def watch(self):
         # Manager startup can lag the dashboard. Never restart a running
         # desktop when the dashboard is recreated or upgraded.
@@ -113,6 +138,7 @@ class Desktops:
             try:
                 with self.lock:
                     self.refresh()
+                    self.collect_packages()
                     default = self.items.get("main")
                     if (
                         default
@@ -320,6 +346,10 @@ class Desktops:
                 name = body.get("name")
                 access = body.get("access")
                 opts = self.catalog.options(body.get("options"))
+                # The dashboard can drop packages added inside the desktop,
+                # never add any: those come only from the desktop itself.
+                kept = item["options"]["packages"] if item else []
+                opts["packages"] = [p for p in kept if p in opts["packages"]]
                 if (
                     not label(name)
                     or len(name) > 48

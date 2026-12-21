@@ -34,6 +34,18 @@ The manager applies the selection in the new desktop container. It removes desel
 
 The replacement discards manual changes outside the home and mounted storage. A failed replacement can restore the old container, but changes that Hermes has already made in the persistent home remain. Keep a backup. This action does not update the host, unrelated packages or tools installed manually in the home. **Apply image update** uses the server image and can reset applications to the versions in that image. Choose **Update apps** to apply that image and refresh selected apps together.
 
+### Software app inside a desktop
+
+**Edit → Allow installing Ubuntu packages from inside this desktop** adds a **Software** app to that desktop. It is off by default and changing it recreates the desktop. With it on, anyone who can open the desktop can search Ubuntu's repositories and install, remove or update packages without recreating it:
+
+- The desktop session still cannot become root. A small helper runs beside it as root and accepts four operations on exact package names: install, remove, update and refresh the package list. It takes no commands, versions, URLs or repositories. Installs use Ubuntu's sources only; **Update all** also uses the vendor sources of the apps chosen for that desktop. Packages that need snap are refused.
+- Each change is written to the desktop's bridge folder and the dashboard stores the list with the desktop (up to 200 names). **Recreate**, **Update apps** and image updates reinstall it. A package Ubuntu no longer carries is skipped instead of failing the desktop.
+- Only packages added this way can be removed from inside the desktop. Catalog apps stay under **Recreate**. Removing a package leaves its dependencies until the next recreation.
+- The dashboard shows the list under **Edit**, where an administrator can drop it. It can never add to it. Turning the switch off keeps the packages already added.
+- The same actions are available in a terminal: `allmachine software search|install|remove|update|list|refresh`.
+
+Treat the switch as granting system-level control of that one container to everyone who can open the desktop: package installation scripts run as root inside it. It does not widen access to the host, other desktops or storage beyond what the desktop already has.
+
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
 
 The default `DESKTOP_PROFILE=clean` builds an Ubuntu workspace without installing agents or creating vendor-specific agent configurations. To keep the earlier ChatGPT, Claude Desktop and Hermes setup, use `DESKTOP_PROFILE=bundled`. The latter downloads the first two vendor packages during build and prepares Hermes in the persistent desktop home. Switching profiles leaves user-installed software, desktop shortcuts and preferences in that home untouched.

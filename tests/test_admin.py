@@ -273,6 +273,18 @@ class AdminTest(unittest.TestCase):
             self.assertTrue((self.local / "Code" / "First").is_dir())
             self.assertFalse((self.base / "locations" / "Code").is_symlink())
 
+    def test_whats_new_lists_server_and_client_changes(self):
+        from allmachine import release
+
+        news = self.c.get("/api/changes").json()
+        self.assertEqual(news["server_version"], release.SERVER_VERSION)
+        self.assertEqual(news["client_version"], updates.VERSION)
+        self.assertEqual(news["server"][0]["version"], release.SERVER_VERSION)
+        self.assertEqual(news["client"][0]["version"], updates.VERSION)
+        self.assertTrue(news["server"][0]["notes"])
+        self.assertEqual(self.c.get("/api/state").json()["server_version"], release.SERVER_VERSION)
+        self.assertEqual(self.client(URL).get("/api/changes").status_code, 401)
+
     def test_optional_wayland_download_uses_update_policy(self):
         meta = dict(
             version=updates.COSMIC_HELPER, architecture="x86_64", sha256="0" * 64
@@ -415,6 +427,15 @@ class LauncherTest(unittest.TestCase):
                 updates.install(URL, info, base)
             with self.assertRaises(ValueError):
                 updates.check("http://192.168.10.5:8790")
+
+    def test_server_has_its_own_version(self):
+        import re
+
+        from allmachine import release
+
+        self.assertRegex(release.SERVER_VERSION, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(release.SERVER_CHANGES[0][0], release.SERVER_VERSION)
+        self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v, _ in release.SERVER_CHANGES))
 
     def test_change_log_marks_newer_and_installed_versions(self):
         listed = [

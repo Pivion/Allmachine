@@ -47,6 +47,8 @@ function authView(locked) {
   if((locked||!current?.can_download) && $("#integrationsDialog").open)$("#integrationsDialog").close();
   $("#settings").hidden=locked || current?.demo;
   $("#logout").hidden=locked || current?.demo;
+  $("#news").hidden=locked || !current?.server_version;
+  $("#news").classList.toggle("fresh",!!current?.server_version && newsSeen()!==current.server_version);
   if (locked) {
     previous=null;
     current=null;
@@ -396,6 +398,38 @@ async function refresh(){
     previous=null;
   } finally { loading=false; }
 }
+// The server version whose notes this browser has already opened.
+function newsSeen(){
+  try{return localStorage.getItem("allmachine.news");}catch{return null;}
+}
+function newsList(entries,mark){
+  const parts=[];
+  for(const entry of entries){
+    const title=el("h4","Version "+entry.version);
+    const note=mark?.(entry.version);
+    if(note)title.append(el("small"," · "+note));
+    const list=el("ul");
+    list.append(...entry.notes.map(text=>el("li",text)));
+    parts.push(title,list);
+  }
+  return parts;
+}
+$("#news").onclick=async()=>{
+  try{
+    const news=await request("changes");
+    $("#newsBody").replaceChildren(
+      el("h3","Server · "+news.server_version),
+      ...newsList(news.server,v=>v===news.server_version?"running now":""),
+      el("h3","Client · "+news.client_version),
+      el("p","Each registered PC shows its own client version on its card. Clients older than "+news.client_version+" can update to get these."),
+      ...newsList(news.client));
+    $("#newsDialog").showModal();
+    $("#newsBody").scrollTop=0;
+    try{localStorage.setItem("allmachine.news",news.server_version);}catch{}
+    $("#news").classList.remove("fresh");
+  }catch(error){showError(error.message);}
+};
+$("#newsClose").onclick=()=>$("#newsDialog").close();
 $("#logout").onclick=async()=>{
   try { await request("logout",{}); location.reload(); }
   catch(error) { showError(error.message); }

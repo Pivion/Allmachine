@@ -28,6 +28,7 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
+from .release import SERVER_CHANGES, SERVER_VERSION
 from .remote import Desktops
 from .shares import Shares
 from .sites import Sites
@@ -55,7 +56,11 @@ class Queue:
         # A restart requires workers to announce their mounts again.
         self.live = {}
         self.metrics = {}
-        self.systems = {"vm": system_details()} if self.storage.roots else {}
+        self.systems = (
+            {"vm": dict(system_details(), version=SERVER_VERSION)}
+            if self.storage.roots
+            else {}
+        )
         self.monitoring = set()
         self.local_resources = Resources()
         with transaction(path) as db:
@@ -324,7 +329,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     from .updates import CHANGES, VERSION
 
     queue.details = dict(
-        version=VERSION,
+        version=SERVER_VERSION,
+        client_version=VERSION,
         profile=config.get("desktop_profile", "clean"),
         packages=config.get("apt_packages", "").split(),
     )
@@ -480,6 +486,22 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         if request.method == "GET":
             if not user:
                 raise HTTPException(401)
+            if action == "changes":
+                # What's new for anyone signed in: version notes only.
+                return JSONResponse(
+                    dict(
+                        server_version=SERVER_VERSION,
+                        client_version=VERSION,
+                        server=[
+                            dict(version=number, notes=list(notes))
+                            for number, notes in SERVER_CHANGES
+                        ],
+                        client=[
+                            dict(version=number, notes=list(notes))
+                            for number, notes in CHANGES
+                        ],
+                    )
+                )
             if (
                 action == "certificate"
                 and cert
@@ -624,6 +646,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else [],
                         can_download=sites.permits("client_access", user),
                         client_version=VERSION,
+                        server_version=SERVER_VERSION,
                         can_choose_worker=sites.permits("command_access", user),
                         can_cancel_jobs=can_cancel,
                         preferred_machine=queue.agents.preferred(queue),

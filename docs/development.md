@@ -101,8 +101,8 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 
 ## Releasing
 
-1. Bump `VERSION` in `allmachine/updates.py` for any client change. A dashboard-only change does not need a bump.
-2. Add an entry at the top of `CHANGES` in the same file. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
+1. Bump the version of what changed, following the version policy: a new feature raises the middle number and resets the last (`0.6.12` → `0.7.0`); a bug fix or a slight change to an existing feature raises the last number (`0.7.0` → `0.7.1`). Several changes released together take one bump, the larger of the two. There are two versions. `SERVER_VERSION` in `allmachine/release.py` covers the dashboard, the manager and the desktop image, and gets an entry at the top of `SERVER_CHANGES`. `VERSION` in `allmachine/updates.py` covers the client package; bump it only when the client changes, because every client is then offered an update.
+2. Add an entry at the top of `SERVER_CHANGES` in `release.py` for a server change; the dashboard's **What’s new** shows it. For a client change, add an entry at the top of `CHANGES` in `updates.py`; What’s new shows that too. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
 3. Run the checks above.
 4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes.
 

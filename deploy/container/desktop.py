@@ -13,7 +13,7 @@ from pathlib import Path
 from allmachine import graphics
 from allmachine.desktop_spec import BRIDGE, prefix
 
-from . import app_setup
+from . import app_setup, software_helper
 
 key = os.environ["DESKTOP_ID"]
 gid = int(os.environ.get("PROJECT_GID", "1000"))
@@ -122,6 +122,10 @@ async def main():
     server = await asyncio.start_unix_server(relay, str(path))
     path.chmod(0o600)
     os.chown(path, 19001, 19001)
+    if os.environ.get("DESKTOP_SOFTWARE") == "1":
+        # Only where an administrator allowed installs from inside this desktop.
+        helper = software_helper.serve(json.loads(os.environ["DESKTOP_APPS"]))
+        threading.Thread(target=helper.serve_forever, daemon=True).start()
     children = []
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

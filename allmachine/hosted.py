@@ -80,6 +80,7 @@ def main():
         managed_desktops=True,
         link="/opt/allmachine/workspace/projects",
         extra_storage="/storage/extra",
+        mapped_storage="/storage",
         storage={"nas": "/storage/nas", "local": "/storage/local"},
     )
     asyncio.run(serve(create_app(config, state / "jobs.sqlite"), tls))

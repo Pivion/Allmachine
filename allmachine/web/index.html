@@ -148,7 +148,7 @@
     </form>
     <h3>Attach a host folder</h3>
     <form id="bindForm" class="fields">
-      <label>Type<select name="kind"><option value="local">Local directory</option><option value="nas">Mounted NAS share</option></select></label>
+      <label>Type<select name="kind"><option value="local">Server folder</option><option value="nas">Mapped folder</option></select></label>
       <label>Location ID<input name="id" required pattern="[a-zA-Z0-9_]+" placeholder="media"></label>
       <label class="wide">Absolute folder on Docker host<input name="path" required placeholder="/srv/projects"></label>
       <small class="wide">Only share project directories. Everyone with desktop access can open any attached folder. Merge the mapping into compose.override.yaml, run docker compose up -d, then add it under Storage.</small>

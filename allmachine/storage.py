@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import secrets
 import subprocess
 import threading
 import time
@@ -11,6 +13,36 @@ from starlette.exceptions import HTTPException
 
 from .accounts import transaction
 from .common import label
+
+
+# Written into a folder when it is chosen as a project location. Allmachine
+# does not ask where a mapped folder comes from: a disk, a NAS mount, anything
+# the host maps in. This file is how it knows the folder is still the one that
+# was chosen, so an unmounted host folder never becomes an empty location.
+MARKER = ".allmachine-location"
+
+
+def read_marker(path):
+    try:
+        text = (path / MARKER).read_text()[:80].strip()
+    except OSError:
+        return ""
+    return text if re.fullmatch("[0-9a-f]{32}", text) else ""
+
+
+def write_marker(path):
+    """Return this folder's marker, creating it on first use."""
+    found = read_marker(path)
+    if found:
+        return found
+    value = secrets.token_hex(16)
+    try:
+        (path / MARKER).write_text(value + "\n")
+    except OSError as exc:
+        raise HTTPException(
+            400, "This folder cannot be written to. Check its permissions."
+        ) from exc
+    return value
 
 
 def mount(path):
@@ -40,6 +72,17 @@ class Storage:
                             and entry.is_dir()
                         ):
                             self.roots[f"{kind}/{entry.name}"] = str(entry)
+        # Any other folder the host mapped under the storage root.
+        mapped = config.get("mapped_storage")
+        if mapped and Path(mapped).is_dir():
+            for entry in sorted(Path(mapped).iterdir()):
+                if (
+                    entry.name not in ("local", "nas", "extra")
+                    and label(entry.name)
+                    and not entry.is_symlink()
+                    and entry.is_dir()
+                ):
+                    self.roots["mapped/" + entry.name] = str(entry)
         self.link = config.get("link")
         self.lock = threading.RLock()
         self.checked = None
@@ -112,27 +155,27 @@ class Storage:
         with os.scandir(path) as entries:
             next(entries, None)
         fs = mount(path)
-        nas = key.split("/")[0] == "nas"
-        if nas:
-            if fs["fstype"] not in ("nfs", "nfs4", "cifs", "smb3") or fs[
-                "target"
-            ] != str(base):
+        network = fs["fstype"] in ("nfs", "nfs4", "cifs", "smb3")
+        marker = choice.get("marker")
+        if marker:
+            if read_marker(path) != marker:
                 raise HTTPException(
                     400,
-                    "No NAS mount detected. Attach your NFS or SMB share at /storage/nas.",
+                    "This is not the folder that was chosen for this location. Check that it is mounted on the host.",
                 )
-            if choice.get("source") and choice["source"] != fs["source"]:
-                raise HTTPException(
-                    400, "The mounted NAS share has changed. Check storage settings."
-                )
-        elif fs["fstype"] in ("nfs", "nfs4", "cifs", "smb3"):
-            raise HTTPException(400, "Use the NAS option for a network share.")
+        elif choice.get("source") and choice["source"] != fs["source"]:
+            # A location saved before markers existed is still tied to its share.
+            raise HTTPException(
+                400, "The mounted NAS share has changed. Check storage settings."
+            )
         info = dict(
             kind=key,
             folder=folder,
-            source=fs["source"] if nas else "",
+            source=fs["source"] if network else "",
             filesystem=fs["fstype"],
         )
+        if marker:
+            info["marker"] = marker
         dirs = {
             p.name: p
             for p in sorted(path.iterdir())
@@ -191,7 +234,7 @@ class Storage:
         self.point(link, targets.get(self.selected["name"]) if self.selected else None)
 
     def save(self, db, location):
-        info = location[1]
+        info = dict(location[1], marker=write_marker(location[0]))
         self.persist(db, [dict(info, name=self.default_name(info))])
         return info
 
@@ -223,7 +266,10 @@ class Storage:
                         409, "This location has changed. Reopen Settings."
                     )
             if op in ("replace", "add", "edit"):
-                _, info, _ = self.resolve(choice)
+                path, info, _ = self.resolve(
+                    {k: v for k, v in choice.items() if k not in ("marker", "source")}
+                )
+                info["marker"] = write_marker(path)
                 name = choice.get("name") or self.default_name(info)
                 if not label(name) or len(name.encode()) > 160:
                     raise HTTPException(
@@ -255,9 +301,15 @@ class Storage:
         with self.lock:
             if force or self.checked is None or time.monotonic() - self.checked >= 5:
                 targets, projects, status = {}, {}, {}
+                marked = False
                 for location in self.locations:
                     try:
                         path, _, dirs = self.resolve(location)
+                        if not location.get("marker"):
+                            # Saved before markers existed and just verified
+                            # the old way: mark it now.
+                            location["marker"] = write_marker(path)
+                            marked = True
                     except HTTPException:
                         continue
                     name = location["name"]
@@ -275,6 +327,12 @@ class Storage:
                             )
                             key = project[: 128 - len(tag)].rstrip() + tag
                         projects[key] = (folder, location)
+                if marked:
+                    with transaction(self.path) as db:
+                        db.execute(
+                            "INSERT OR REPLACE INTO preferences VALUES ('storage',?)",
+                            (json.dumps(self.locations),),
+                        )
                 self.sync_links(targets)
                 self.directories = projects
                 self.status = status

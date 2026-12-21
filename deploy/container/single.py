@@ -16,7 +16,8 @@ CONFIG = "/config"
 ROLE = "lt.allmachine.role"
 SPEC = "lt.allmachine.spec"
 SAFE_PATH = r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*"
-STORAGE = r"/storage/(?:nas|extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?)"
+# Any folder the installer maps under /storage, except the one kept in /config.
+STORAGE = r"/storage/(?!local$)(?:extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?|[a-zA-Z0-9_.-]+)"
 ADDRESS = r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}"
 # Hardening the published compose file gives the manager. Its absence is
 # reported, never silently accepted: this is the container with the socket.

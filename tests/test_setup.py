@@ -144,8 +144,12 @@ class SetupTest(unittest.TestCase):
         )
 
     def test_validate_storage_and_fail_closed(self):
+        from allmachine.storage import MARKER
+
+        # Where a mapped folder comes from is the host's business: a plain
+        # folder is accepted where only a network share used to be.
         self.source = None
-        self.send("storage-check", {"token": KEY, "storage": NAS}, 400)
+        self.send("storage-check", {"token": KEY, "storage": NAS})
         self.setup()
         for name in (
             "..",
@@ -157,17 +161,28 @@ class SetupTest(unittest.TestCase):
         ):
             self.send("storage", {"storage": {"kind": "local", "folder": name}}, 400)
         self.assertEqual(self.link.resolve(), self.root / "Development")
-        self.source = "nas:/export/projects"
         self.send("storage", {"storage": NAS})
         self.assertEqual(self.link.resolve(), self.nas)
         saved = self.client.get("/api/settings").json()["selected"]
+        mark = (self.nas / MARKER).read_text().strip()
+        self.assertEqual(saved["marker"], mark)
         self.send("storage-check", {"storage": saved})
-        self.source = "nas:/different"
+        # The folder is there but it is no longer the one that was chosen,
+        # as when a share is not mounted and the host shows an empty folder.
+        (self.nas / MARKER).unlink()
         self.send("storage-check", {"storage": saved}, 400)
         fresh = self.open()
         self.assertFalse(self.link.is_symlink())
         self.send("login", OWNER, client=fresh)
         self.assertFalse(fresh.get("/api/state").json()["machines"][0]["mounted"])
+        # Nothing was written into the unmarked folder in the meantime.
+        self.assertFalse((self.nas / MARKER).exists())
+        # Choosing it again marks it again.
+        (self.nas / MARKER).write_text("f" * 32 + "\n")
+        self.send("storage", {"storage": NAS}, client=fresh)
+        self.assertEqual(
+            fresh.get("/api/settings").json()["selected"]["marker"], "f" * 32
+        )
 
     def test_users_and_session_revocation(self):
         self.setup()

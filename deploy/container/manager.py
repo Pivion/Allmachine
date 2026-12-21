@@ -265,7 +265,8 @@ def safe_mounts(server, workspace):
                 )
             )
         elif dest == WORKSPACE or re.fullmatch(
-            r"/storage/(?:local|nas|extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?)", dest
+            r"/storage/(?:extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?|[a-zA-Z0-9_.-]+)",
+            dest,
         ):
             if m["Type"] == "volume":
                 item = volume(m["Name"], dest, NoCopy=True)

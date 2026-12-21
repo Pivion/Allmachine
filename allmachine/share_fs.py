@@ -27,6 +27,11 @@ LIMIT = 256 * 1024
 PERSONAL = __name__ == "__main__" and sys.argv[2:] == ["personal"]
 
 
+# The server's mark that a folder is a chosen project location (see storage.py).
+# People sharing or mounting the folder neither see it nor can remove it.
+HIDDEN = ".allmachine-location"
+
+
 def mount_id(fd):
     with open(f"/proc/self/fdinfo/{fd}") as info:
         return next(line for line in info if line.startswith("mnt_id:"))
@@ -110,7 +115,13 @@ class Folder(SFTPServerInterface):
     @contextmanager
     def parent(self, path):
         parts = [s for s in path.split("/") if s and s != "."]
-        if ".." in parts or len(parts) > 256 or len(path) > 4096 or "\0" in path:
+        if (
+            ".." in parts
+            or HIDDEN in parts
+            or len(parts) > 256
+            or len(path) > 4096
+            or "\0" in path
+        ):
             raise PermissionError(errno.EACCES, "Invalid path")
         fd = os.dup(self.root)
         try:
@@ -141,7 +152,7 @@ class Folder(SFTPServerInterface):
                         entry.name.encode("utf-8")
                     except (FileNotFoundError, UnicodeError):
                         continue
-                    if permitted(info):
+                    if permitted(info) and entry.name != HIDDEN:
                         result.append(attributes(info, entry.name))
             return result
         finally:

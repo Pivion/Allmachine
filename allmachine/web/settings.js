@@ -20,7 +20,7 @@ function renderStorage(container,roots,selected) {
   const folder=el("input");
   for(const key of roots){
     const [type,id]=key.split("/");
-    const option=el("option",(type==="nas"?"NAS share":"Local folder")+(id?" · "+id:""));
+    const option=el("option",(type==="local"?"Server folder":"Mapped folder"+(type==="mapped"?"":" · /storage/"+type))+(id?" · "+id:""));
     option.value=key;
     kind.append(option);
   }
@@ -37,7 +37,7 @@ function renderStorage(container,roots,selected) {
   const result=el("span");
   result.setAttribute("role","status");
   function describe(){
-    help.textContent=kind.value.startsWith("nas")?"Use the attached NFS or SMB share. The server verifies the mount before opening it.":"Use a folder on the server. No project files will be copied.";
+    help.textContent=kind.value==="local"?"Use a folder kept with the server's own data. No project files will be copied.":"Use a folder the host maps into the server. Allmachine marks the folder you choose and stops using it if that mark disappears, for example when a network share is not mounted.";
     result.textContent="";
     if(kind.value===selected?.kind && folder.value===selected.folder)result.textContent=selected.source || "Local storage";
   }

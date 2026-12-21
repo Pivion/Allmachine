@@ -350,9 +350,13 @@ class Controller:
         self.image = me["Image"]
         self.single = single.is_single(me)
         self.container = me["Name"].lstrip("/")
-        # Compose names the project. A container started without Compose is
-        # its own project, named after itself.
-        self.project = (me["Config"]["Labels"] or {}).get(PROJECT) or self.container
+        # In the single-container layout everything is named after the one
+        # container the installer started, whatever folder Compose ran in.
+        self.project = (
+            self.container
+            if self.single
+            else (me["Config"]["Labels"] or {}).get(PROJECT) or self.container
+        )
         if not re.fullmatch("[a-z0-9][a-z0-9_-]*", self.project):
             raise ValueError("Invalid Compose project name.")
         if self.single:
@@ -414,6 +418,12 @@ class Controller:
             source = single.config_source(me)
             for folder, _, _ in single.LAYOUT:
                 (CONFIG / folder).mkdir(parents=True, exist_ok=True)
+            # Local projects belong to the desktop account and the project
+            # group, with new folders inheriting the group.
+            projects = CONFIG / "projects"
+            if projects.stat().st_uid == 0:
+                projects.chmod(0o2770)
+                os.chown(projects, 1000, int(single.settings(me)["gid"]))
             if any(m.get("BindOptions") for m in payload["HostConfig"]["Mounts"]):
                 (CONFIG / single.FOLDERS).mkdir(exist_ok=True)
             new = engine("POST", "/containers/create?name=" + name, payload)["Id"]

@@ -11,6 +11,7 @@ It runs with the Docker socket, the host's own docker and compose programs,
 the release folder at its host path and the source storage read-only.
 """
 
+import base64
 import io
 import json
 import os
@@ -86,6 +87,136 @@ def compose(workdir, *args, timeout=1800):
     run("docker", "compose", *args, cwd=workdir, timeout=timeout)
 
 
+def keep(workdir, owner, backup, names, tag):
+    """Copy the running release's files and job database, and tag its image."""
+    for name in dict.fromkeys(names):
+        path = workdir / name
+        if path.is_file() and not path.is_symlink():
+            (backup / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, backup / name)
+    run(
+        "docker", "exec", "allmachine", "python3", "-c",
+        "import sqlite3; s=sqlite3.connect('/var/lib/allmachine/jobs.sqlite');"
+        " d=sqlite3.connect('/tmp/jobs-backup.sqlite'); s.backup(d); d.close()",
+    )  # fmt: skip
+    run("docker", "cp", "-q", "allmachine:/tmp/jobs-backup.sqlite", str(backup / "jobs.sqlite"))
+    run("docker", "exec", "allmachine", "rm", "-f", "/tmp/jobs-backup.sqlite")
+    for root, folders, files in os.walk(backup):
+        for name in (*folders, *files):
+            os.chown(Path(root) / name, *owner, follow_symlinks=False)
+    os.chown(backup, *owner)
+    run("chmod", "-R", "go-rwx", str(backup))
+    run("docker", "tag", "allmachine:local", tag)
+
+
+def replace(workdir, owner, backup, tag, build):
+    """Start the new release. If it does not become healthy, put the old one back."""
+    try:
+        if build:
+            report("Building the image")
+            compose(workdir, "build", "-q")
+        report("Replacing the dashboard and manager")
+        compose(workdir, "up", "-d", "--no-build", "--wait", timeout=600)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        report("Putting the previous release back")
+        run("docker", "tag", tag, "allmachine:local")
+        for path in backup.rglob("*"):
+            name = path.relative_to(backup)
+            if path.is_file() and str(name) != "jobs.sqlite":
+                shutil.copy2(path, workdir / name)
+                os.chown(workdir / name, *owner)
+        try:
+            compose(workdir, "up", "-d", "--no-build", "--wait", timeout=600)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            report(
+                "The previous release did not start either. Repair it on the host.",
+                state="failed",
+                finished=int(time.time()),
+            )
+            raise SystemExit(2) from None
+        report(
+            "The new release failed. The previous one is running again.",
+            state="rolled back",
+            finished=int(time.time()),
+        )
+        raise SystemExit(1) from None
+    report("Deployed", state="succeeded", finished=int(time.time()))
+
+
+def settings(workdir):
+    """The host's .env as a dictionary, for the two values that shape the image."""
+    values = {}
+    try:
+        for line in (workdir / ".env").read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not key.lstrip().startswith("#"):
+                values[key.strip()] = value.strip().strip("\"'")
+    except OSError:
+        pass
+    return values
+
+
+def update():
+    """Install a published release: a signed manifest naming one image by digest."""
+    from allmachine import selfupdate
+
+    workdir = Path(os.environ["DEPLOY_WORKDIR"])
+    if not workdir.is_absolute():
+        raise SystemExit("Invalid update request.")
+    # Checked again here with the keys in this image. The dashboard faces the
+    # network and is not trusted to name an image.
+    release = selfupdate.verify(
+        base64.b64decode(os.environ["UPDATE_MANIFEST"]),
+        base64.b64decode(os.environ["UPDATE_SIGNATURE"]),
+    )
+    version, image = release["version"], release["image"]
+    report("Checking the release", version=version, started=int(time.time()))
+    if not selfupdate.newer(version):
+        # A signed but older release is still not a way to go backwards.
+        report(
+            "Version " + version + " is not newer than the running one.",
+            state="failed",
+            finished=int(time.time()),
+        )
+        raise SystemExit(4)
+    host = settings(workdir)
+    if host.get("DESKTOP_PROFILE", "clean") not in ("", "clean") or host.get("APT_PACKAGES"):
+        report(
+            "This installation builds its own image (DESKTOP_PROFILE or APT_PACKAGES). Update it from source.",
+            state="failed",
+            finished=int(time.time()),
+        )
+        raise SystemExit(4)
+    info = workdir.stat()
+    owner = (info.st_uid, info.st_gid)
+    backup = Path(tempfile.mkdtemp(prefix=f"before-update-{version}.", dir=workdir))
+    tag = "allmachine:before-update-" + version.replace("-", "_")
+    report("Backing up the running release", backup=backup.name)
+    keep(
+        workdir,
+        owner,
+        backup,
+        ["RELEASE", ".env", "compose.override.yaml", "compose.yaml"],
+        tag,
+    )
+    report("Downloading version " + version)
+    run("docker", "pull", "-q", image)
+    run("docker", "tag", image, "allmachine:local")
+    # The release's own service definition travels inside its image.
+    holder = run("docker", "create", image, capture=True).decode().strip()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            run("docker", "cp", "-q", holder + ":/opt/allmachine/compose.yaml", tmp + "/compose.yaml")
+            shutil.copyfile(tmp + "/compose.yaml", workdir / "compose.yaml")
+    finally:
+        run("docker", "rm", "-f", holder)
+    marker = workdir / "RELEASE"
+    marker.write_text(f"v{version} {image}\n")
+    for path in (marker, workdir / "compose.yaml"):
+        os.chown(path, *owner)
+    replace(workdir, owner, backup, tag, build=False)
+
+
 def main():
     commit = os.environ["DEPLOY_COMMIT"]
     source = os.environ["DEPLOY_SOURCE"]
@@ -120,68 +251,22 @@ def main():
             names += tracked(source, previous, reader)
         except RuntimeError:
             pass  # The previous revision is unknown here. Settings are still kept.
-    for name in dict.fromkeys(names):
-        path = workdir / name
-        if path.is_file() and not path.is_symlink():
-            (backup / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, backup / name)
-    run(
-        "docker", "exec", "allmachine", "python3", "-c",
-        "import sqlite3; s=sqlite3.connect('/var/lib/allmachine/jobs.sqlite');"
-        " d=sqlite3.connect('/tmp/jobs-backup.sqlite'); s.backup(d); d.close()",
-    )  # fmt: skip
-    run("docker", "cp", "-q", "allmachine:/tmp/jobs-backup.sqlite", str(backup / "jobs.sqlite"))
-    run("docker", "exec", "allmachine", "rm", "-f", "/tmp/jobs-backup.sqlite")
-    for root, folders, files in os.walk(backup):
-        for name in (*folders, *files):
-            os.chown(Path(root) / name, *owner, follow_symlinks=False)
-    os.chown(backup, *owner)
-    run("chmod", "-R", "go-rwx", str(backup))
-    run("docker", "tag", "allmachine:local", tag)
-
+    keep(workdir, owner, backup, names, tag)
     report("Unpacking the new source")
     unpack(source, commit, workdir, reader, owner)
     marker.write_text(commit + "\n")
     os.chown(marker, *owner)
-    try:
-        report("Building the image")
-        compose(workdir, "build", "-q")
-        report("Replacing the dashboard and manager")
-        compose(workdir, "up", "-d", "--wait", timeout=600)
-    except (RuntimeError, subprocess.TimeoutExpired):
-        report("Putting the previous release back")
-        run("docker", "tag", tag, "allmachine:local")
-        for path in backup.rglob("*"):
-            name = path.relative_to(backup)
-            if path.is_file() and str(name) != "jobs.sqlite":
-                shutil.copy2(path, workdir / name)
-                os.chown(workdir / name, *owner)
-        try:
-            compose(workdir, "up", "-d", "--wait", timeout=600)
-        except (RuntimeError, subprocess.TimeoutExpired):
-            report(
-                "The previous release did not start either. Repair it on the host.",
-                state="failed",
-                finished=int(time.time()),
-            )
-            raise SystemExit(2) from None
-        report(
-            "The new release failed. The previous one is running again.",
-            state="rolled back",
-            finished=int(time.time()),
-        )
-        raise SystemExit(1) from None
-    report("Deployed", state="succeeded", finished=int(time.time()))
+    replace(workdir, owner, backup, tag, build=True)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        update() if os.environ.get("UPDATE_MANIFEST") else main()
     except SystemExit:
         raise
     except Exception as exc:
         report(
-            "Deployment stopped: " + type(exc).__name__ + ". The running containers were not replaced.",
+            "Stopped: " + type(exc).__name__ + ". The running containers were not replaced.",
             state="failed",
             finished=int(time.time()),
         )

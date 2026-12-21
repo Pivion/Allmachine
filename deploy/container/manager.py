@@ -93,14 +93,99 @@ def dashboards(containers):
     ]
 
 
-def deployment(project, image, server, me, commit, settings, bus):
-    """The one-off container that rebuilds and replaces the dashboard and manager.
+SAFE_PATH = r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*"
 
-    Everything but the commit comes from the installation: the host operator's
-    settings, the Compose labels and the dashboard's own storage mounts. It is
-    the only container besides the manager that receives the Docker socket,
-    and it exists only on a host that opted in with SELF_DEPLOY_SOURCE.
+
+def release_runner(project, image, server, me, settings, bus, label, env, extra=()):
+    """The one-off container that replaces the dashboard and manager.
+
+    Everything comes from the installation: the host operator's settings, the
+    Compose labels and the dashboard's own environment. It is the only
+    container besides the manager that receives the Docker socket.
     """
+    workdir = (me["Config"]["Labels"] or {}).get(WORKDIR, "")
+    tools = [
+        settings.get("SELF_DEPLOY_DOCKER", ""),
+        settings.get("SELF_DEPLOY_PLUGINS", ""),
+    ]
+    for path in (workdir, *tools):
+        if not re.fullmatch(SAFE_PATH, path) or ".." in path.split("/"):
+            raise ValueError("Unsafe deployment path in the host settings.")
+    config = dict(v.split("=", 1) for v in server["Config"]["Env"] if "=" in v)
+    return dict(
+        Image=image,
+        User="0:0",
+        Entrypoint=["/opt/allmachine/venv/bin/python", "-m", "container.self_deploy"],
+        Cmd=[],
+        WorkingDir="/opt/allmachine",
+        Env=[
+            *env,
+            "DEPLOY_WORKDIR=" + workdir,
+            "PROJECT_GID=" + config.get("PROJECT_GID", "1000"),
+            "PYTHONUNBUFFERED=1",
+        ],
+        Labels={OWNER: project, DEPLOY: label},
+        HostConfig=dict(
+            Init=True,
+            NetworkMode="bridge",
+            RestartPolicy=dict(Name="no"),
+            SecurityOpt=["no-new-privileges:true"],
+            LogConfig=dict(Type="local", Config={"max-size": "10m", "max-file": "2"}),
+            Mounts=[
+                *extra,
+                dict(Type="bind", Source="/var/run/docker.sock", Target="/var/run/docker.sock"),
+                # Compose records these paths, so the folder keeps its host path.
+                dict(Type="bind", Source=workdir, Target=workdir),
+                dict(Type="bind", Source=tools[0], Target="/usr/local/bin/docker", ReadOnly=True),
+                dict(
+                    Type="bind",
+                    Source=tools[1],
+                    Target="/usr/local/lib/docker/cli-plugins",
+                    ReadOnly=True,
+                ),
+                dict(
+                    Type="volume",
+                    Source=bus,
+                    Target=str(BUS),
+                    VolumeOptions=dict(NoCopy=True),
+                ),
+            ],
+        ),
+    )
+
+
+def updating(project, image, server, me, manifest, signature, settings, bus):
+    """Install a published release. Only on a host that set SELF_UPDATE=1.
+
+    The manifest and signature are passed through untouched. The runner
+    verifies them itself against the keys in its image and takes the image
+    name from the manifest, so the dashboard cannot choose what is installed.
+    """
+    if settings.get("SELF_UPDATE", "") != "1":
+        raise ValueError(
+            "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 in .env."
+        )
+    for value, limit in ((manifest, 5600), (signature, 100)):
+        if (
+            not isinstance(value, str)
+            or len(value) > limit
+            or not re.fullmatch("[A-Za-z0-9+/]+={0,2}", value)
+        ):
+            raise ValueError("Invalid release information.")
+    return release_runner(
+        project,
+        image,
+        server,
+        me,
+        settings,
+        bus,
+        "update",
+        ["UPDATE_MANIFEST=" + manifest, "UPDATE_SIGNATURE=" + signature],
+    )
+
+
+def deployment(project, image, server, me, commit, settings, bus):
+    """Rebuild from a commit of the host's own checkout. Only with SELF_DEPLOY_SOURCE."""
     source = settings.get("SELF_DEPLOY_SOURCE", "")
     if not source:
         raise ValueError(
@@ -108,15 +193,8 @@ def deployment(project, image, server, me, commit, settings, bus):
         )
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Name the full 40-character commit to deploy.")
-    safe = r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*"
-    workdir = (me["Config"]["Labels"] or {}).get(WORKDIR, "")
-    tools = [
-        settings.get("SELF_DEPLOY_DOCKER", ""),
-        settings.get("SELF_DEPLOY_PLUGINS", ""),
-    ]
-    for path in (source, workdir, *tools):
-        if not re.fullmatch(safe, path) or ".." in path.split("/"):
-            raise ValueError("Unsafe deployment path in the host settings.")
+    if not re.fullmatch(SAFE_PATH, source) or ".." in source.split("/"):
+        raise ValueError("Unsafe deployment path in the host settings.")
     # The source is read through the same storage mapping the dashboard has.
     origin = next(
         (
@@ -149,47 +227,16 @@ def deployment(project, image, server, me, commit, settings, bus):
         )
     else:
         raise ValueError("Unsupported storage mapping.")
-    config = dict(v.split("=", 1) for v in server["Config"]["Env"] if "=" in v)
-    return dict(
-        Image=image,
-        User="0:0",
-        Entrypoint=["/usr/bin/python3", "-m", "container.self_deploy"],
-        Cmd=[],
-        WorkingDir="/opt/allmachine",
-        Env=[
-            "DEPLOY_COMMIT=" + commit,
-            "DEPLOY_SOURCE=" + source,
-            "DEPLOY_WORKDIR=" + workdir,
-            "PROJECT_GID=" + config.get("PROJECT_GID", "1000"),
-            "PYTHONUNBUFFERED=1",
-        ],
-        Labels={OWNER: project, DEPLOY: commit},
-        HostConfig=dict(
-            Init=True,
-            NetworkMode="bridge",
-            RestartPolicy=dict(Name="no"),
-            SecurityOpt=["no-new-privileges:true"],
-            LogConfig=dict(Type="local", Config={"max-size": "10m", "max-file": "2"}),
-            Mounts=[
-                storage,
-                dict(Type="bind", Source="/var/run/docker.sock", Target="/var/run/docker.sock"),
-                # Compose records these paths, so the folder keeps its host path.
-                dict(Type="bind", Source=workdir, Target=workdir),
-                dict(Type="bind", Source=tools[0], Target="/usr/local/bin/docker", ReadOnly=True),
-                dict(
-                    Type="bind",
-                    Source=tools[1],
-                    Target="/usr/local/lib/docker/cli-plugins",
-                    ReadOnly=True,
-                ),
-                dict(
-                    Type="volume",
-                    Source=bus,
-                    Target=str(BUS),
-                    VolumeOptions=dict(NoCopy=True),
-                ),
-            ],
-        ),
+    return release_runner(
+        project,
+        image,
+        server,
+        me,
+        settings,
+        bus,
+        commit,
+        ["DEPLOY_COMMIT=" + commit, "DEPLOY_SOURCE=" + source],
+        [storage],
     )
 
 
@@ -395,15 +442,14 @@ class Controller:
             self.profile,
         )
 
-    def deploy(self, commit):
+    def release(self, build):
+        """Start the one release container. build receives the dashboard and this container."""
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         servers = dashboards(series({PROJECT: self.project, SERVICE: "allmachine"}))
         if len(servers) != 1:
             raise RuntimeError("Expected one running Allmachine dashboard.")
         server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")
-        payload = deployment(
-            self.project, self.image, server, me, commit, os.environ, self.bus
-        )
+        payload = build(server, me)
         for old in series({OWNER: self.project}):
             if DEPLOY not in (old.get("Labels") or {}):
                 continue
@@ -414,14 +460,50 @@ class Controller:
         name = self.project + "-deploy"
         new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
         engine("POST", "/containers/" + new + "/start")
-        print("Deployment started for", commit, flush=True)
         return {}
+
+    def deploy(self, commit):
+        result = self.release(
+            lambda server, me: deployment(
+                self.project, self.image, server, me, commit, os.environ, self.bus
+            )
+        )
+        print("Deployment started for", commit, flush=True)
+        return result
+
+    def update(self, manifest, signature):
+        result = self.release(
+            lambda server, me: updating(
+                self.project,
+                self.image,
+                server,
+                me,
+                manifest,
+                signature,
+                os.environ,
+                self.bus,
+            )
+        )
+        print("Update started", flush=True)
+        return result
 
     def perform(self, request):
         if not isinstance(request, dict):
             raise ValueError("Invalid desktop request.")
         if request.get("op") == "deploy" and set(request) == {"op", "commit"}:
             return self.deploy(request["commit"])
+        if request.get("op") == "update" and set(request) == {
+            "op",
+            "manifest",
+            "signature",
+        }:
+            return self.update(request["manifest"], request["signature"])
+        if request == {"op": "abilities"}:
+            # What the host operator switched on, for the dashboard to explain.
+            return dict(
+                update=os.environ.get("SELF_UPDATE", "") == "1",
+                deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
+            )
         if request == {"op": "list"}:
             return {
                 k: dict(

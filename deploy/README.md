@@ -91,6 +91,18 @@ Cloud desktops are not recreated. `allmachine admin deploy` without a commit sho
 
 Understand what this grants before enabling it. The deployment container receives the Docker socket, so whoever can start a deployment decides what code runs as root on the Docker host. The commit hash pins the content, but the checkout lives on shared storage and the desktop chooses the commit. Enable it only on a host where a Development desktop is meant to have that reach, and keep the Development level for desktops only you can open. Keep independent host access for recovery: a release that starts but misbehaves is not rolled back automatically.
 
+### Updating the server from the dashboard
+
+Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.
+
+- **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing.
+- **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` in `.env` beside `compose.yaml`, followed by `docker compose up -d`. Without it the dialog explains this instead of installing.
+- **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image, refuses anything that is not newer, backs up `.env`, `compose.override.yaml`, `compose.yaml`, `RELEASE` and the job database, pulls the image, takes the new `compose.yaml` from it and replaces the dashboard and manager. If they do not become healthy it puts the previous version back.
+- **What is not touched:** cloud desktops keep running on their image until you choose **Apply image update** on each.
+- **Customised installations:** one that sets `DESKTOP_PROFILE` or `APT_PACKAGES` builds its own image, so published images do not match it. The dialog says so; update such an installation from source.
+
+Turning `SELF_UPDATE` on means an administrator of the dashboard, and whoever holds the publisher's signing key, can replace the software that has access to this host's Docker socket. See [Publishing a server release](release/README.md) for how releases are signed.
+
 Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log`, `web` and `deploy`.
 
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.

@@ -18,3 +18,4 @@ data/
 *.env
 
 .allmachine-mounts/
+allmachine/BUILD

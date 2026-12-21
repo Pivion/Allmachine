@@ -225,9 +225,16 @@ function draw() {
   ].filter(Boolean).join(" · ");
   $("#serverUsage").textContent=server?resourceSummary(server):"";
   const needStorage=!!server&&!current.storage&&!demo&&admin;
-  if($("#serverActions").hidden===needStorage){
-    $("#serverActions").hidden=!needStorage;
-    $("#serverActions").replaceChildren(...(needStorage?[actionButton("Add project storage",()=>openSettings("storagePane"),"primary")]:[]));
+  const update=adminLoaded?adminData?.server_update:null;
+  const fresh=update?.available?.version||"";
+  const actionMark=JSON.stringify([needStorage,!!update,fresh]);
+  if($("#serverActions").dataset.mark!==actionMark){
+    $("#serverActions").dataset.mark=actionMark;
+    const buttons=[];
+    if(needStorage)buttons.push(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
+    if(update)buttons.push(actionButton(fresh?"Update to "+fresh:"Server updates",showUpdates,fresh?"primary":""));
+    $("#serverActions").hidden=!buttons.length;
+    $("#serverActions").replaceChildren(...buttons);
   }
 
   // Desktops
@@ -445,6 +452,69 @@ $("#news").onclick=async()=>{
   }catch(error){showError(error.message);}
 };
 $("#newsClose").onclick=()=>$("#newsDialog").close();
+// Server updates: published, signed releases installed by the manager.
+function drawUpdates(){
+  const update=adminData?.server_update;
+  if(!update)return;
+  const run=adminData.deployment;
+  const working=run?.state==="running";
+  $("#updateCurrent").textContent="This server runs version "+update.current+".";
+  $("#updateChannel").value=update.channel;
+  $("#updateChannel").disabled=working;
+  const found=update.available;
+  $("#updateState").textContent=working?"Installing: "+run.step
+    :run?.state==="rolled back"?"The last update failed and the previous version was put back."
+    :update.error?update.error
+    :found?"Version "+found.version+" is available."
+    :update.checked?"Up to date. Last checked "+new Date(update.checked*1000).toLocaleString()+".":"Not checked yet.";
+  $("#updateNotes").replaceChildren(...(found&&!working?found.notes.map(text=>el("li",text)):[]));
+  const why=!update.configured?"This build has no release signing key, so it cannot install published releases. Update it from source."
+    :update.customized?"This installation builds its own image (a non-default profile or extra packages), so published images do not match it. Update it from source."
+    :!update.enabled?"Installing from the dashboard is off on this host. To allow it, add SELF_UPDATE=1 to .env beside compose.yaml and run docker compose up -d."
+    :"";
+  $("#updateWhy").textContent=why;
+  $("#updateWhy").hidden=!why;
+  $("#updateInstall").hidden=!found||working;
+  $("#updateInstall").disabled=!!why;
+  $("#updateInstall").textContent=found?"Install "+found.version:"Install";
+  $("#updateCheck").disabled=working;
+}
+async function updateAction(body){
+  try{
+    adminData.server_update=await request("server-update",body);
+    if(body.op==="install")adminData.deployment={state:"running",step:"Starting"};
+  }catch(error){
+    adminData.server_update={...adminData.server_update,error:error.message.replace(/^\{"detail":"|"\}$/g,"")};
+  }
+  drawUpdates();
+  if(current)draw();
+}
+function showUpdates(){
+  drawUpdates();
+  $("#updateDialog").showModal();
+  if(!adminData.server_update.checked)updateAction({op:"check"});
+}
+$("#updateClose").onclick=()=>$("#updateDialog").close();
+$("#updateCheck").onclick=()=>updateAction({op:"check"});
+$("#updateChannel").onchange=()=>updateAction({op:"channel",channel:$("#updateChannel").value});
+$("#updateInstall").onclick=async()=>{
+  const found=adminData.server_update.available;
+  if(!found)return;
+  $("#updateDialog").close();
+  const sure=await ask("Install version "+found.version+" now? The dashboard restarts and is unreachable for about a minute. Running cloud desktops keep working. The current version is backed up and put back if the new one does not start.","Install");
+  $("#updateDialog").showModal();
+  if(sure)await updateAction({op:"install",version:found.version});
+};
+// Follow an installation, which outlives the dashboard that started it.
+setInterval(async()=>{
+  if(!$("#updateDialog").open||document.hidden)return;
+  try{
+    const next=await request("settings");
+    adminData.server_update=next.server_update;
+    adminData.deployment=next.deployment;
+    drawUpdates();
+  }catch{}
+},4000);
 $("#logout").onclick=async()=>{
   try { await request("logout",{}); location.reload(); }
   catch(error) { showError(error.message); }

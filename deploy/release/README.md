@@ -1,0 +1,59 @@
+# Publishing a server release
+
+A published release is a prebuilt image plus a small signed manifest. An installation with **Server updates** switched on checks the manifest of its channel and installs the image the manifest names, by digest.
+
+## What gets published
+
+| File | Content |
+| --- | --- |
+| `release.json` | Version, channel, the image as `ghcr.io/pivion/allmachine@sha256:<digest>` and the notes |
+| `release.json.sig` | A 64-byte Ed25519 signature over the exact bytes of `release.json` |
+
+An installation accepts a manifest only if the signature matches one of the public keys in `UPDATE_KEYS` in `allmachine/release.py`, the image is `UPDATE_IMAGE` with a digest, the version is newer than the one running, and the channel in the manifest is the channel it follows. The download location and the registry are therefore not trusted: neither can substitute other code.
+
+## Channels
+
+| Channel | Branch | Version | Where the manifest lives |
+| --- | --- | --- | --- |
+| Stable | `stable` | `X.Y.Z` from `SERVER_VERSION` | The latest GitHub release, tagged `vX.Y.Z` |
+| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The rolling GitHub release tagged `edge` |
+
+An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as newer than every `X.Y.Z-edge.N`. Channels do not cross: an installation follows only the channel chosen in **Server updates**, and an administrator switches there to leave edge.
+
+## One-time setup
+
+1. Create the signing key somewhere outside the repository:
+
+   ```sh
+   python deploy/release/release.py keygen ~/allmachine-release.key
+   ```
+
+2. Add the printed public key to `UPDATE_KEYS` in `allmachine/release.py` and release that change. Installations built before a key was listed cannot update themselves; they are updated from source once.
+3. Store the private key (the contents of the file) as the repository secret `ALLMACHINE_RELEASE_KEY`. Keep an offline copy. Anyone holding it can publish code that every opted-in installation will run with access to its Docker host.
+4. Make the `ghcr.io/pivion/allmachine` package public, or installations cannot pull it.
+
+To replace a key, list the new public key beside the old one, publish a release signed with the old key, then remove the old key in a later release.
+
+## Publishing
+
+- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, merge into `stable`. The workflow refuses a version that is already published.
+- **Edge:** merge into `edge`. Every push publishes a new build.
+
+`.github/workflows/release.yml` builds the image with the default `clean` profile, pushes it, signs the manifest and attaches both files to the release. To do it by hand:
+
+```sh
+docker build --build-arg DESKTOP_PROFILE=clean -t ghcr.io/pivion/allmachine:0.10.0 .
+docker push ghcr.io/pivion/allmachine:0.10.0
+python deploy/release/release.py manifest \
+    --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:0.10.0)" \
+    --out out --key ~/allmachine-release.key
+python deploy/release/release.py verify out
+```
+
+`verify` checks the files the way an installation does.
+
+## Limits
+
+- Published images use the `clean` profile. An installation that sets `DESKTOP_PROFILE` or `APT_PACKAGES` builds its own image and is updated from source; the dashboard says so instead of offering **Install**.
+- The image carries its own `compose.yaml`, which replaces the one in the release folder. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
+- A release that starts but misbehaves is not rolled back automatically. The previous image stays tagged `allmachine:before-update-<version>` and the files are in `before-update-<version>.<random>` in the release folder.

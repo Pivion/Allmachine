@@ -1,0 +1,79 @@
+# Publishes a server release when the stable or the edge branch moves.
+#
+# stable: builds the version in allmachine/release.py, tags it v<version> and
+#         makes it the latest release. Bump SERVER_VERSION before merging.
+# edge:   builds <version>-edge.<run number> and replaces the rolling "edge"
+#         release. Installations on the edge channel follow it.
+#
+# Needs the repository secret ALLMACHINE_RELEASE_KEY: the private key made by
+# deploy/release/release.py keygen. Its public half is in UPDATE_KEYS.
+name: release
+on:
+  push:
+    branches: [stable, edge]
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Work out the version
+        id: version
+        run: |
+          base=$(python -c "from allmachine import release; print(release.SERVER_VERSION)")
+          if [ "$GITHUB_REF_NAME" = edge ]; then
+            echo "version=$base-edge.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "tag=edge" >> "$GITHUB_OUTPUT"
+            echo "edge=--edge $GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "$base-edge.$GITHUB_RUN_NUMBER" > allmachine/BUILD
+          else
+            echo "version=$base" >> "$GITHUB_OUTPUT"
+            echo "tag=v$base" >> "$GITHUB_OUTPUT"
+            echo "edge=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Refuse to publish a stable version twice
+        if: github.ref_name == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Version ${{ steps.version.outputs.version }} is already published. Bump SERVER_VERSION." >&2
+            exit 1
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push the image
+        id: image
+        run: |
+          name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          docker build --build-arg DESKTOP_PROFILE=clean -t "$name:${{ steps.version.outputs.version }}" .
+          docker push "$name:${{ steps.version.outputs.version }}"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$name:${{ steps.version.outputs.version }}")
+          echo "ref=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign the manifest
+        env:
+          ALLMACHINE_RELEASE_KEY: ${{ secrets.ALLMACHINE_RELEASE_KEY }}
+        run: python deploy/release/release.py manifest --image "${{ steps.image.outputs.ref }}" --out out ${{ steps.version.outputs.edge }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if [ "$GITHUB_REF_NAME" = edge ]; then
+            gh release delete edge --yes --cleanup-tag || true
+            gh release create edge out/release.json out/release.json.sig --prerelease --target "$GITHUB_SHA" --title "Edge ${{ steps.version.outputs.version }}" --notes "Newest development build. Least tested."
+          else
+            gh release create "$tag" out/release.json out/release.json.sig --latest --target "$GITHUB_SHA" --title "Allmachine ${{ steps.version.outputs.version }}" --notes-file <(python -c "from allmachine import release; print('\n'.join('- '+n for n in release.SERVER_CHANGES[0][1]))")
+          fi

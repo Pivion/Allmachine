@@ -376,3 +376,8 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .hero .hero-line:empty{display:none}
 .hero #serverState{color:inherit;font-weight:550}
 .hero #serverActions{margin-top:10px;max-width:none}
+#updateDialog{width:min(560px,94vw)}
+#updateDialog label{display:block;margin:10px 0}
+#updateNotes{margin:6px 0 10px;padding-left:20px;font-size:14px;line-height:1.4}
+#updateNotes:empty{display:none}
+#updateState{font-weight:550;margin:10px 0 4px}

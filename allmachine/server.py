@@ -35,8 +35,9 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
-from .release import SERVER_CHANGES, SERVER_VERSION
+from .release import SERVER_CHANGES, running_version
 from .remote import Desktops
+from .selfupdate import Updates
 from .shares import Shares
 from .sites import Sites
 from .storage import Storage
@@ -64,7 +65,7 @@ class Queue:
         self.live = {}
         self.metrics = {}
         self.systems = (
-            {"vm": dict(system_details(), version=SERVER_VERSION)}
+            {"vm": dict(system_details(), version=running_version())}
             if self.storage.roots
             else {}
         )
@@ -336,7 +337,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     from .updates import CHANGES, VERSION
 
     queue.details = dict(
-        version=SERVER_VERSION,
+        version=running_version(),
         client_version=VERSION,
         profile=config.get("desktop_profile", "clean"),
         packages=config.get("apt_packages", "").split(),
@@ -352,6 +353,47 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         managed.start()
     # Filled in once the application exists; the API reaches it through here.
     control = {}
+    releases = Updates(db_path) if managed and not demo else None
+    abilities = {}
+
+    def host_abilities():
+        """What the host operator switched on. Asked once the manager answers."""
+        # Asked again now and then: the operator can change .env and recreate
+        # the manager without restarting the dashboard.
+        if time.monotonic() >= abilities.get("until", 0):
+            try:
+                abilities.update(managed.call({"op": "abilities"}))
+                abilities["until"] = time.monotonic() + 30
+            except HTTPException:
+                return {}
+        return abilities
+
+    def server_update(body):
+        op = body.get("op")
+        try:
+            if op == "channel":
+                releases.choose(body.get("channel"))
+                releases.check()
+            elif op == "check":
+                releases.check()
+            elif op == "install":
+                if not host_abilities().get("update"):
+                    raise ValueError(
+                        "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 in .env."
+                    )
+                request = releases.request(body.get("version"))
+                managed.check_jobs()
+                managed.call(request)
+            else:
+                raise ValueError("Invalid update action.")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return releases.describe(host_abilities(), customized)
+
+    customized = (
+        config.get("desktop_profile", "clean") not in ("", "clean")
+        or bool(config.get("apt_packages", "").split())
+    )
     stream = (
         Desktop(accounts, sites, config.get("desktop_key", ""), managed)
         if managed or config.get("desktop_key")
@@ -525,7 +567,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 # What's new for anyone signed in: version notes only.
                 return JSONResponse(
                     dict(
-                        server_version=SERVER_VERSION,
+                        server_version=running_version(),
                         client_version=VERSION,
                         server=[
                             dict(version=number, notes=list(notes))
@@ -681,7 +723,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         else [],
                         can_download=sites.permits("client_access", user),
                         client_version=VERSION,
-                        server_version=SERVER_VERSION,
+                        server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),
                         can_cancel_jobs=can_cancel,
                         preferred_machine=queue.agents.preferred(queue),
@@ -732,6 +774,12 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin and site.secure
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
+                        server_update=await run_in_threadpool(
+                            lambda: releases.describe(host_abilities(), customized)
+                        )
+                        if admin and releases
+                        else None,
+                        deployment=Control.deploy_status() if admin and control else None,
                         control_log=await run_in_threadpool(
                             control["channel"].recent
                         )
@@ -999,6 +1047,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 # Finish the HTTP response before the supervisor stops this container.
                 asyncio.get_running_loop().call_later(1, graphics.restart)
             return JSONResponse(dict(restarting=changed))
+        if action == "server-update" and releases:
+            return JSONResponse(await run_in_threadpool(server_update, body))
         if action == "configure":
             return JSONResponse(await run_in_threadpool(sites.save, body, site))
         if action == "machine":

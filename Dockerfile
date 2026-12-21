@@ -72,6 +72,8 @@ COPY allmachine ./allmachine
 COPY deploy/container ./container
 COPY deploy/chromium-seccomp.json ./chromium-seccomp.json
 COPY AGENTS.md ./AGENTS.md
+# A published release carries its own service definition for the updater.
+COPY compose.yaml ./compose.yaml
 RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \
     install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
     install -m755 container/software.py /usr/local/bin/allmachine-software && \

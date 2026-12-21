@@ -6,9 +6,42 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.9.0"
+SERVER_VERSION = "0.10.0"
+# Release channels and where each announces its latest release, as
+# release.json and release.json.sig. Stable is what most installations follow.
+# Edge is the newest build from the development branch: it gets features
+# first and has had the least testing.
+UPDATE_FEEDS = dict(
+    stable="https://github.com/Pivion/Allmachine/releases/latest/download/",
+    edge="https://github.com/Pivion/Allmachine/releases/download/edge/",
+)
+# The only image a release may name, always with a sha256 digest.
+UPDATE_IMAGE = "ghcr.io/pivion/allmachine"
+# Ed25519 public keys, as hex, that may sign a release. The private keys are
+# never in this repository. With none listed, updating from the dashboard is
+# unavailable: see deploy/release/README.md for publishing a release.
+UPDATE_KEYS = ()
+
+
+def running_version():
+    """The version this image was published as. An edge build records its own."""
+    from pathlib import Path
+
+    try:
+        text = Path(__file__).with_name("BUILD").read_text().strip()
+    except OSError:
+        return SERVER_VERSION
+    return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.10.0",
+        (
+            "Server updates from the dashboard: administrators can check for a published release and install it from the server panel, on hosts that opt in with SELF_UPDATE=1.",
+            "Releases are prebuilt images named by digest in a signed manifest. An installation only installs one that verifies against the keys it shipped with.",
+            "Two release channels: stable for tested releases and edge for the newest development build.",
+        ),
+    ),
     (
         "0.9.0",
         (

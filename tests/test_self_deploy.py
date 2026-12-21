@@ -63,7 +63,8 @@ class DeploymentSpec(unittest.TestCase):
         self.assertNotIn("do-not-pass", json.dumps(spec))
         self.assertEqual(spec["Labels"], {OWNER: "sample", DEPLOY: COMMIT})
         self.assertEqual(
-            spec["Entrypoint"], ["/usr/bin/python3", "-m", "container.self_deploy"]
+            spec["Entrypoint"],
+            ["/opt/allmachine/venv/bin/python", "-m", "container.self_deploy"],
         )
         self.assertIn("DEPLOY_COMMIT=" + COMMIT, spec["Env"])
         self.assertIn("PROJECT_GID=3000", spec["Env"])
@@ -133,7 +134,7 @@ class DeployRun(unittest.TestCase):
         (self.work / ".env").write_text("SETTING=1\n")
         (self.work / "RELEASE").write_text(self.old + "\n")
         self.calls = []
-        self.fail = set()
+        self.breaks = set()
         real = self_deploy.run
 
         def run(*command, **options):
@@ -142,9 +143,9 @@ class DeployRun(unittest.TestCase):
             self.calls.append(" ".join(command))
             if command[:2] == ("docker", "cp"):
                 Path(command[-1]).write_bytes(b"database")
-            for marker in list(self.fail):
+            for marker in list(self.breaks):
                 if marker in self.calls[-1]:
-                    self.fail.discard(marker)
+                    self.breaks.discard(marker)
                     raise RuntimeError("docker failed")
             return b""
 
@@ -182,12 +183,12 @@ class DeployRun(unittest.TestCase):
             [
                 "docker tag allmachine:local allmachine:before-deploy-" + self.new[:8],
                 "docker compose build -q",
-                "docker compose up -d --wait",
+                "docker compose up -d --no-build --wait",
             ],
         )
 
     def test_failed_release_is_rolled_back(self):
-        self.fail.add("compose up")
+        self.breaks.add("compose up")
         with self.assertRaises(SystemExit) as stop:
             self_deploy.main()
         self.assertEqual(stop.exception.code, 1)
@@ -198,7 +199,7 @@ class DeployRun(unittest.TestCase):
             self.calls[-2:],
             [
                 "docker tag allmachine:before-deploy-" + self.new[:8] + " allmachine:local",
-                "docker compose up -d --wait",
+                "docker compose up -d --no-build --wait",
             ],
         )
 

@@ -17,7 +17,7 @@ from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
 def manager(request):
     try:
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(940 if request["op"] != "list" else 4)
+            sock.settimeout(4 if request["op"] in ("list", "abilities") else 940)
             sock.connect(str(CONTROL))
             sock.sendall(json.dumps(request).encode() + b"\n")
             reply = json.loads(sock.makefile("rb").readline(32768))

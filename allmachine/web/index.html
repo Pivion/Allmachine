@@ -195,6 +195,18 @@
   <textarea id="askCopy" readonly rows="5" aria-labelledby="askTitle" hidden></textarea>
   <div class="controls"><button type="button" id="askNo">Cancel</button><button type="button" id="askYes" class="primary">Continue</button></div>
 </dialog>
+<dialog id="updateDialog" aria-labelledby="updateTitle">
+  <h2 id="updateTitle">Server updates</h2>
+  <p id="updateCurrent"></p>
+  <label>Release channel<select id="updateChannel">
+    <option value="stable">Stable · tested releases</option>
+    <option value="edge">Edge · newest development build, least tested</option>
+  </select></label>
+  <p id="updateState" role="status"></p>
+  <ul id="updateNotes"></ul>
+  <p id="updateWhy" class="section-note" hidden></p>
+  <div class="controls"><button type="button" id="updateClose">Close</button><button type="button" id="updateCheck">Check for updates</button><button type="button" id="updateInstall" class="primary" hidden>Install</button></div>
+</dialog>
 <dialog id="newsDialog" aria-labelledby="newsTitle">
   <h2 id="newsTitle">What’s new</h2>
   <div id="newsBody"></div>

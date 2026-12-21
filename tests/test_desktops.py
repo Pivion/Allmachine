@@ -456,6 +456,8 @@ class DesktopIntegration(unittest.TestCase):
         def fake(request):
             if request["op"] == "list":
                 return dict(self.running)
+            if request["op"] == "abilities":
+                return dict(update=False, deploy=False)
             if request["op"] in ("delete", "purge"):
                 self.running.pop(request["id"], None)
                 return {}
@@ -740,6 +742,35 @@ class DesktopIntegration(unittest.TestCase):
         late = self.control(key, op="session")["data"]["url"]
         self.give(key, "admin", "Dev")
         self.assertEqual(other.get(late).status_code, 403)
+
+    def test_update_button_needs_admin_host_opt_in_and_a_checked_release(self):
+        from allmachine import selfupdate
+        from tests.test_server_update import PUBLIC, signed
+
+        sent = []
+
+        def manager(request):
+            sent.append(request)
+            return dict(update=False, deploy=False) if request["op"] == "abilities" else {}
+
+        with (
+            patch.object(self.d, "call", side_effect=manager),
+            patch.object(selfupdate, "UPDATE_KEYS", (PUBLIC,)),
+            patch.object(selfupdate, "fetch", return_value=signed()),
+        ):
+            self.post("server-update", dict(op="check"), 403, self.op)
+            seen = self.post("server-update", dict(op="check")).json()
+            self.assertEqual(seen["available"]["version"], "99.0.0")
+            self.assertFalse(seen["enabled"])
+            refused = self.post(
+                "server-update", dict(op="install", version="99.0.0"), 400
+            )
+            self.assertIn("SELF_UPDATE", refused.text)
+            # The host's switches are asked once, and nothing was installed.
+            self.assertEqual([r["op"] for r in sent], ["abilities"])
+        self.assertEqual(
+            self.c.get("/api/settings").json()["server_update"]["channel"], "stable"
+        )
 
     def test_only_a_development_desktop_can_ask_for_a_deployment(self):
         create = dict(op="create", name="Dev", access="admin", options=OPTIONS)

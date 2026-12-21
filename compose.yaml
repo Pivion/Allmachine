@@ -40,6 +40,9 @@ services:
       # source checkout as the dashboard sees it, for example
       # /storage/nas/Allmachine. Empty keeps the feature off.
       SELF_DEPLOY_SOURCE: ${SELF_DEPLOY_SOURCE:-}
+      # Host opt-in for the dashboard's Update button: 1 lets administrators
+      # install published, signed releases. Empty keeps it off.
+      SELF_UPDATE: ${SELF_UPDATE:-}
       SELF_DEPLOY_DOCKER: ${SELF_DEPLOY_DOCKER:-/usr/bin/docker}
       SELF_DEPLOY_PLUGINS: ${SELF_DEPLOY_PLUGINS:-/usr/libexec/docker/cli-plugins}
     security_opt:

@@ -45,7 +45,7 @@ def manage(queue, body, *, launcher_session=None):
         or machine == "vm"
         or op not in ("create", "update", "rotate", "delete")
     ):
-        raise HTTPException(400, "Choose a worker and a valid action.")
+        raise HTTPException(400, "Choose a machine and a valid action.")
     if op == "create" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", machine):
         raise HTTPException(
             400,

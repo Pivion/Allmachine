@@ -375,7 +375,7 @@ class Window(W.QWidget if W else object):
         self.account = text("  Signed out", "subtle")
         nav.addWidget(self.account)
         self.web = button("Dashboard  ↗", self.open_dashboard)
-        self.desktop = button("Agent desktop  ↗", self.open_desktop)
+        self.desktop = button("Cloud desktop  ↗", self.open_desktop)
         nav.addWidget(self.web)
         nav.addWidget(self.desktop)
         nav.addWidget(text("  Client " + updates.VERSION, "subtle"))
@@ -599,7 +599,7 @@ class Window(W.QWidget if W else object):
         for title, mode in [
             ("Folders and desktop", "files"),
             ("Browser access only", "browser"),
-            ("Folders, desktop and worker setup", "worker"),
+            ("Folders, desktop and agent command setup", "worker"),
         ]:
             self.mode.addItem(title, mode)
         self.mode.setCurrentIndex(
@@ -772,7 +772,7 @@ class Window(W.QWidget if W else object):
                 else "Folders"
             )
             self.report(
-                warning or "Signed in. Choose a folder or open the agent desktop.",
+                warning or "Signed in. Choose a folder or open the cloud desktop.",
                 bool(warning),
             )
             self.sync()
@@ -906,7 +906,7 @@ class Window(W.QWidget if W else object):
             self.pause_terminal()
         if stop_worker or stop_screen or stop_terminal:
             self.report(
-                "Waiting for the worker to finish its current command…"
+                "Waiting for the current agent command to finish…"
                 if stop_worker
                 else "Disconnecting remote access…"
             )
@@ -1504,14 +1504,14 @@ class Window(W.QWidget if W else object):
                 + "? Accounts with folder access can read, change and delete files in this folder. Sharing resumes when you sign in again on this PC."
             )
         )
-        desktop = checkbox("Also mount on the shared agent desktop")
+        desktop = checkbox("Also mount on the shared cloud desktop")
         desktop.setEnabled(
             bool(self.profile.get("desktop_mounts") and self.profile.get("desktop"))
         )
         p.addWidget(desktop)
         p.addWidget(
             text(
-                "Everyone using the agent desktop can read, edit and delete these files, including users without folder access."
+                "Everyone using the cloud desktop can read, edit and delete these files, including users without folder access."
                 if desktop.isEnabled()
                 else "Desktop mounts require server setup and desktop access.",
                 "subtle",
@@ -2383,7 +2383,7 @@ class Window(W.QWidget if W else object):
                 state = "Online    " + usage if item["online"] else "Offline"
                 if item.get("remote"):
                     state = (
-                        state + "    ·    " if item["online"] else "Worker off    ·    "
+                        state + "    ·    " if item["online"] else "Client offline    ·    "
                     ) + (
                         "Remote desktop in use"
                         if item["remote"] == "busy"
@@ -2400,7 +2400,7 @@ class Window(W.QWidget if W else object):
                     self.sign_out(expired=True)
                     if self.running():
                         self.report(
-                            "Sign in again to reconnect folders and desktop sharing. The worker is still running.",
+                            "Sign in again to reconnect folders and desktop sharing. Agent commands keep working.",
                             True,
                         )
                         return
@@ -2419,7 +2419,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.worker_state)
         p.addWidget(
             text(
-                "With this permission, anyone on the server desktop can run any command as your Linux user, including outside project folders. Shared folders mount on demand. Grant it only if you trust everyone and every app with access to that desktop.",
+                "With this permission, anyone on the shared cloud desktop can run any command as your Linux user, including outside project folders. Shared folders mount on demand. Grant it only if you trust everyone and every app with access to that desktop.",
                 "subtle",
             )
         )
@@ -2468,7 +2468,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.terminal_state)
         p.addWidget(
             text(
-                "An authorized dashboard user can control a shell as your Linux account and access files outside projects. Terminal access is independent of the worker and remote desktop.",
+                "An authorized dashboard user can control a shell as your Linux account and access files outside projects. Terminal access is independent of agent commands and remote desktop.",
                 "subtle",
             )
         )
@@ -2880,7 +2880,7 @@ class Window(W.QWidget if W else object):
     def remote_page(self, p):
         p.addWidget(
             text(
-                "Let authorized dashboard users view and control this Linux session. The worker can stay off.",
+                "Let authorized dashboard users view and control this Linux session. Agent commands can stay off.",
                 "subtle",
             )
         )
@@ -3194,7 +3194,7 @@ class Window(W.QWidget if W else object):
         if enabled:
             prompt = (
                 "Allow agent commands?",
-                "Anyone on the shared server desktop can run any command as your Linux account while this client is running. This includes reading, changing or deleting files outside projects. Allow this on this PC?",
+                "Anyone on the shared cloud desktop can run any command as your Linux account while this client is running. This includes reading, changing or deleting files outside projects. Allow this on this PC?",
             )
 
         def change(resume):
@@ -3295,7 +3295,7 @@ class Window(W.QWidget if W else object):
         self.clear_key.setVisible(registered)
         self.clear_key.setEnabled(registered and available)
         self.clear_key.setToolTip(
-            "Pauses the worker and remote connections before confirmation."
+            "Pauses agent commands and remote connections before confirmation."
         )
         self.register_btn.setVisible(not registered)
         self.import_btn.setVisible(not registered)
@@ -3313,7 +3313,7 @@ class Window(W.QWidget if W else object):
                 else "This machine is registered with a different server."
             )
             if registered
-            else "Sign in as an admin or import a private worker file from Home → Machines."
+            else "Sign in as an admin or import a private registration file from Home → Machines."
         )
         stopping = active and self.stop_event.is_set()
         self.worker_link.setVisible(not valid)
@@ -3331,7 +3331,7 @@ class Window(W.QWidget if W else object):
             field.setEnabled(valid and available and not stopping)
         self.install_btn.setEnabled(available and not self.checking)
         self.install_btn.setToolTip(
-            "Pauses the worker and remote connections before confirmation."
+            "Pauses agent commands and remote connections before confirmation."
         )
         self.refresh_tray()
 
@@ -3347,7 +3347,7 @@ class Window(W.QWidget if W else object):
             + name
             + " to "
             + portal.url
-            + " and store its key privately on this PC? You can enable Remote terminal, Remote desktop and Worker separately.",
+            + " and store its key privately on this PC? You can enable Remote terminal, Remote desktop and Agent commands separately.",
         ):
             return
         self.registering = True
@@ -3367,7 +3367,7 @@ class Window(W.QWidget if W else object):
 
     def import_file(self):
         path, _ = W.QFileDialog.getOpenFileName(
-            self, "Private worker file", "", "Worker (*.toml)"
+            self, "Private registration file", "", "Registration (*.toml)"
         )
         if not path:
             return
@@ -3375,10 +3375,10 @@ class Window(W.QWidget if W else object):
             cfg = load(path)
             url = client.address(cfg["url"])
             if url != self.cfg["server"]:
-                raise ValueError("Choose a worker file for the connected server.")
+                raise ValueError("Choose a registration file for the connected server.")
             if choose(
                 "Import machine",
-                "Use the worker key for "
+                "Use the registration key for "
                 + cfg["machine"]
                 + "? Remote desktop and agent work are controlled separately on this PC.",
             ):
@@ -3388,7 +3388,7 @@ class Window(W.QWidget if W else object):
 
     def set_machine(self, url, machine, name, key):
         if not client.label(machine) or not isinstance(key, str) or len(key) < 32:
-            raise ValueError("Invalid worker registration.")
+            raise ValueError("Invalid machine registration.")
         item = dict(server=url, machine=machine, name=name, token=key)
         client.private_json(self.key_path, item)
         self.machine = item
@@ -3396,7 +3396,7 @@ class Window(W.QWidget if W else object):
         self.refresh_places()
         self.refresh_controls()
         self.report(
-            "Registered. Configure Worker, Remote terminal and Remote desktop independently."
+            "Registered. Configure Agent commands, Remote terminal and Remote desktop independently."
         )
 
     def forget_machine(self):
@@ -3636,7 +3636,7 @@ class Window(W.QWidget if W else object):
         p.addLayout(row(self.update_btn, self.install_btn, None))
         p.addWidget(
             text(
-                "Updates come from the server this client was installed from. Installing restarts the client and briefly disconnects shared folders, the worker and remote access.",
+                "Updates come from the server this client was installed from. Installing restarts the client and briefly disconnects shared folders, agent commands and remote access.",
                 "subtle",
             )
         )
@@ -3921,7 +3921,7 @@ class Window(W.QWidget if W else object):
         for name, fn in [
             ("Show Allmachine", self.restore),
             ("Dashboard", self.open_dashboard),
-            ("Agent desktop", self.open_desktop),
+            ("Cloud desktop", self.open_desktop),
         ]:
             self.menu.addAction(name).triggered.connect(fn)
         self.menu.addSeparator()

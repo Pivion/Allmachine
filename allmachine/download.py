@@ -90,6 +90,15 @@ def launcher_update():
     return dict(version=VERSION, sha256=hashlib.sha256(payload).hexdigest()), payload
 
 
+def licence():
+    """The licence text that travels with every copy of the client."""
+    path = Path(__file__).resolve().parent.parent / "LICENSE"
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
 def client_zip(origin, desktop, updates_url=None):
     if desktop and desktop.startswith("/"):
         desktop = origin + desktop
@@ -116,6 +125,8 @@ def client_zip(origin, desktop, updates_url=None):
             ),
         )
         add("run.py", "from allmachine.linux import run\nrun()\n")
+        if licence():
+            add("LICENSE", licence())
         add(
             "run-worker.py",
             "from allmachine.worker import serve\nfrom allmachine.common import load\nimport sys\nserve(load(sys.argv[1]))\n",
@@ -159,6 +170,7 @@ if missing:
     print("Setting up shared folders with " + ", ".join(missing), flush=True)
     setup_tools(missing, terminal=True)' || echo "Folder setup is incomplete. You can retry from Folders."
 cp -R allmachine site.json run.py run-worker.py "$d/"
+if [ -f LICENSE ]; then cp LICENSE "$d/"; fi
 (cd "$d" && "$py" -c 'from allmachine.linux import install_command; print("CLI installed at", install_command())')
 cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 [Desktop Entry]
@@ -227,13 +239,13 @@ with this account. Disable it in the client or tray to keep it off.
 Use Run checks and the activity log to diagnose problems.
 
 A registered PC shows as online in the dashboard whenever this client is
-running. In Agent commands, Allow agent commands lets anyone on the server
-desktop run any command as your Linux user, including outside project
+running. In Agent commands, Allow agent commands lets anyone on the shared
+cloud desktop run any command as your Linux user, including outside project
 folders. Only grant this on a trusted server. Sign in for automatic
 project mounts. Preferences → Client controls whether usage is reported.
 Set Command time limit to 0 for no limit. In the HTTPS dashboard,
 use Active jobs → Cancel job to stop a command. Right-click the tray
-icon to control the worker and remote desktop independently.
+icon to control agent commands and remote desktop independently.
 
 The client waits for active work and pauses affected services before
 asking you to confirm actions such as installing an update. A remote
@@ -241,15 +253,17 @@ viewer will disconnect before the prompt appears on this PC. Canceling
 resumes previously active services.
 
 The client renews its session while connected if the server allows it.
-If your session expires, open Login and sign in again. The worker can keep
-running while you reconnect. Renewal does not require saving a password.
+If your session expires, open Login and sign in again. Agent commands keep
+working while you reconnect. Renewal does not require saving a password.
 
 The client checks the original HTTPS server for newer versions. Open
 Updates to see the change log, check and install. Turn startup checks
 off in Preferences. Your settings are preserved.
 Set System, Light or Dark under Preferences → Client → Appearance.
-The standalone run-worker.py still accepts a reviewed local worker.toml.
-This archive contains no user passwords, enrollment tokens or worker keys.
+The standalone run-worker.py still accepts a reviewed local registration
+file. This archive contains no user passwords, enrollment tokens or
+machine keys. Allmachine is free software under the GNU Affero General
+Public License, version 3; see the LICENSE file.
 """,
         )
     return data.getvalue()
@@ -264,6 +278,8 @@ def cli_package(origin):
         def add(name, body):
             archive.writestr(ZipInfo(name), body, compress_type=ZIP_DEFLATED)
 
+        if licence():
+            add("LICENSE", licence())
         add(
             "__main__.py",
             """import sys

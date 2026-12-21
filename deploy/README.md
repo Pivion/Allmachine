@@ -428,7 +428,7 @@ Understand what this grants before turning it on. To mount a PC's folder for the
 
 That is a real loosening of the one container that faces the network. Cloud desktops keep Docker's default restrictions. The mounts appear in `machine-folders/` inside the data folder, which must sit on a host filesystem with shared mount propagation (`findmnt -T /path/to/data -o PROPAGATION` should say `shared`). Docker Desktop and hosts with private propagation cannot do this.
 
-With the setting on, nothing is mounted until someone shares a folder from a PC and also ticks **Also mount on the shared agent desktop**. The person sharing needs folder and desktop access. Everyone who can open that desktop can then read, change and delete the files. The folder appears under `~/Machine folders/<folder> · <machine>` for as long as the source PC stays connected.
+With the setting on, nothing is mounted until someone shares a folder from a PC and also ticks **Also mount on the shared cloud desktop**. The person sharing needs folder and desktop access. Everyone who can open that desktop can then read, change and delete the files. The folder appears under `~/Machine folders/<folder> · <machine>` for as long as the source PC stays connected.
 
 ### How the connection works
 
@@ -442,7 +442,7 @@ Allow WebSocket upgrades and long connections through your HTTPS reverse proxy. 
 
 1. On the powerful machine, sign in with an administrator account. Use **Machines → Register** to create a unique ID and display name. **Rotate key** on its card under **Home → Machines** issues a new private worker file, and **Import file** in the client reads its identity and key only. Keep the primary server URL consistent across both devices.
 2. The machine shows as online as soon as its registered client is running, signed in or not, except in browser-only mode. Nothing needs enabling for that; **Preferences → Client → Report system details** controls whether usage figures are sent.
-3. To let agents run commands, check **Allow agent commands** and review the warning. People and programs on the server desktop can run arbitrary commands as this Linux user while the worker is enabled. A project sets the working directory. Commands can access files outside the project. Changing this permission, the command timeout or monitoring settings automatically restarts a running worker after the current command finishes. Remote desktop stays independent.
+3. To let agents run commands, check **Allow agent commands** and review the warning. People and programs on the shared cloud desktop can run arbitrary commands as this Linux user while the worker is enabled. A project sets the working directory. Commands can access files outside the project. Changing this permission, the command timeout or monitoring settings automatically restarts a running worker after the current command finishes. Remote desktop stays independent.
 4. **Command time limit** defaults to 1,800 seconds. Set it to **0** for **No limit**. This applies to new commands. Cancel an existing job from the HTTPS dashboard if needed.
 5. On supported desktops, right-click the system tray icon to enable or disable the worker and remote desktop independently. The menu also lets you change command access while the worker is running. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
 
@@ -456,7 +456,7 @@ In the HTTPS dashboard, **Active jobs** shows queued and running jobs across pro
 
 A queued job is removed before it can start. For a running job the server saves the request and waits for the assigned worker to check in. **Cancel pending** indicates the worker is offline. The client signals the command’s process group to stop, then forces it to exit if it still runs after five seconds. Detached processes may keep running. Files already changed are not rolled back. The job output remains available in **Recent jobs** for the selected project or machine. The agent API reports canceled jobs as interrupted.
 
-### Any agent on the server desktop
+### Any agent on a cloud desktop
 
 Read **Guide for any agent** in the client or run `allmachine guide`. The same [SKILL.md](container/allmachine/SKILL.md) is in the desktop user's `~/.agents/skills/allmachine` directory. The bundled profile also installs the guide in the Claude Code and Hermes skill directories. Existing user-authored skills are preserved. Other tools can load the Markdown directly. For a tool without automatic discovery, tell it to run `allmachine guide` and `allmachine context` first.
 
@@ -468,9 +468,9 @@ allmachine run desktop --project "My Game" --wait 0 -- ctest --test-dir build
 allmachine status 42
 ```
 
-Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, every role allowed to open the server desktop must also have **Agent command access**.
+Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, every role allowed to open the shared cloud desktop must also have **Agent command access**.
 
-Select an available worker in the dashboard and click **Use with agent desktop** to set the shared desktop's preferred test machine and open it. Opening the agent desktop from a work-enabled client also sets this hint. The preference is shared by the desktop and lasts for that worker session. Give the agent a specific machine name to override it.
+On a cloud desktop's card, open its menu and pick a machine under **Default machine for agent commands** to set the shared desktop's preferred test machine and open it. Opening the cloud desktop from a work-enabled client also sets this hint. The preference is shared by the desktop and lasts for that worker session. Give the agent a specific machine name to override it.
 
 When a signed-in client enables work, it advertises which server storage locations it can mount. The agent can pass a new project to `--project` without manual mounting. The client checks folder access, opens the share if necessary and runs the command in the actual project directory. Use **Folders → Connect folder** to keep a connection across sign-ins. Otherwise a work-triggered mount lasts until sign-out or disconnection. Project changes go straight to shared storage.
 

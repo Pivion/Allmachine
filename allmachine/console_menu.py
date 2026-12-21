@@ -11,7 +11,7 @@ OPTIONS = (
     (
         "commands",
         "Allow agent commands",
-        "Anyone on the agent desktop can run commands as your Linux user.",
+        "Anyone on the shared cloud desktop can run commands as your Linux user.",
     ),
     ("timeout", "Command time limit", "Use 0 for no limit, or 1 to 86400 seconds."),
     (
@@ -22,7 +22,7 @@ OPTIONS = (
     (
         "terminal_sudo",
         "Allow sudo in terminal",
-        "Use this account's Linux privilege policy in the terminal. Worker commands stay restricted. Local setting only.",
+        "Use this account's Linux privilege policy in the terminal. Agent commands stay restricted. Local setting only.",
     ),
     (
         "autostart",

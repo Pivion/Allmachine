@@ -72,7 +72,7 @@ def main():
             return
         if os.environ.get("SHARED_WORKSPACE") == "0":
             print(
-                "This desktop has a separate home. Shared storage and the worker broker are disconnected."
+                "This desktop has a separate home. Shared storage and work on registered machines are disconnected."
             )
             return
         print(
@@ -83,7 +83,7 @@ def main():
         print(
             json.dumps(
                 dict(
-                    location="Allmachine shared server desktop",
+                    location="Allmachine shared cloud desktop",
                     desktop_id=os.environ.get("DESKTOP_ID", "main"),
                     desktop_app_choices=json.loads(
                         os.environ.get("DESKTOP_APPS", "[]")

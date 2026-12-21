@@ -132,7 +132,7 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
             or not args[0]
             or len(json.dumps(args)) > 24000
         ):
-            raise ValueError("This worker session did not enable agent commands.")
+            raise ValueError("This client did not enable agent commands.")
         location = job.get("location")
         if location is not None:
             if (
@@ -243,7 +243,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
         config["work_session"] = secrets.token_hex(24)
     url = web_url(config["url"], origin=True, demo=demo)
     if not label(config["machine"]) or len(config["token"]) < 32:
-        raise ValueError("Check worker ID and secret")
+        raise ValueError("Check the machine ID and key")
     stop = stop or threading.Event()
     resources = Resources()
     details = system_details()
@@ -327,7 +327,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
                             report=dict(
                                 id=job["id"],
                                 status="failed",
-                                log="Worker stopped before launch.",
+                                log="The client stopped before launch.",
                             ),
                         ),
                         config.get("certificate"),

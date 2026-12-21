@@ -345,7 +345,7 @@ function draw() {
     const location=Object.hasOwn(sources,name)?sources[name]:null;
     const card=cardShell("folder",location?.project||name,null,"project:"+name,[]);
     const hosts=machines.filter(m=>Object.hasOwn(m.projects,name));
-    card.append(line(location?(location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server")+" · "+location.folder+(location.kind==="machine"?location.mounted?" · on the agent desktop":location.desktop?" · waiting for desktop mount":" · Linux clients only":""):hosts.length?"On "+hosts.map(m=>m.name).join(", "):"Storage offline"));
+    card.append(line(location?(location.kind==="nas"?"NAS":location.kind==="machine"?location.machine:"Server")+" · "+location.folder+(location.kind==="machine"?location.mounted?" · on the cloud desktop":location.desktop?" · waiting for desktop mount":" · Linux clients only":""):hosts.length?"On "+hosts.map(m=>m.name).join(", "):"Storage offline"));
     const ready=hosts.filter(m=>m.online&&m.mounted).map(m=>m.name);
     const later=machines.filter(m=>m.online&&m.work&&m.on_demand?.includes(name)&&!ready.includes(m.name)).map(m=>m.name);
     card.append(line(ready.length?"Connected on "+ready.join(", "):"Not connected on any machine"));

@@ -175,7 +175,7 @@ class Queue:
     def tick(self, body, auth):
         machine = body.get("machine")
         if not label(machine) or (self.storage.roots and machine == "vm"):
-            raise HTTPException(401, "Unknown worker")
+            raise HTTPException(401, "Unknown machine")
         # Keep the project map compatible with older clients, ignoring their action lists.
         offered = body.get("projects")
         if not isinstance(offered, dict) or any(
@@ -195,7 +195,7 @@ class Queue:
             raise HTTPException(400, "Invalid resource measurements.")
         with transaction(self.path) as db:
             if not registry.authorized(self.machines.get(machine), auth):
-                raise HTTPException(401, "Unknown worker")
+                raise HTTPException(401, "Unknown machine")
             self.agents.expire(db)
             self.agents.observe(
                 machine,
@@ -311,7 +311,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     if len(set(tokens)) != len(tokens) or any(
         not s.isascii() or len(s) < 32 or s.startswith("CHANGE") for s in tokens
     ):
-        raise ValueError("Use separate random worker keys with at least 32 characters.")
+        raise ValueError("Use separate random machine keys with at least 32 characters.")
     if config.get("storage"):
         machines["vm"] = {"name": "Allmachine server"}
     accounts = Accounts(db_path, setup_token, demo)

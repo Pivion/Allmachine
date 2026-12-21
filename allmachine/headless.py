@@ -1003,7 +1003,7 @@ def run(machine, args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError(
-                "This worker is already running. Use allmachine status."
+                "This client is already running. Use allmachine status."
             ) from exc
         if os.environ.get("INVOCATION_ID") and options(machine)["autostart"]:
             # An installation from before this was automatic repairs itself here.
@@ -1223,7 +1223,7 @@ def dispatch(args):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise ValueError(
-                    "Stop the foreground worker or use allmachine service stop first."
+                    "Stop the foreground client or use allmachine service stop first."
                 ) from exc
             if (
                 input("Type the machine ID to forget its local key: ").strip()

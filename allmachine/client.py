@@ -58,7 +58,7 @@ def launch(config):
     top.pack(fill="x")
     ttk.Label(top, text="Allmachine", font=("sans", 17, "bold")).pack(side="left")
     ttk.Button(
-        top, text="Agent desktop", command=lambda: webbrowser.open(desktop)
+        top, text="Cloud desktop", command=lambda: webbrowser.open(desktop)
     ).pack(side="right")
     ttk.Button(top, text="Dashboard", command=lambda: webbrowser.open(portal)).pack(
         side="right"
@@ -73,7 +73,7 @@ def launch(config):
 
     def access(app=None):
         if config.get("kind") == "browser":
-            status.set("Browser access · Open the dashboard or agent desktop above.")
+            status.set("Browser access · Open the dashboard or cloud desktop above.")
             return
         pick = listing.curselection()
         if app and not pick:

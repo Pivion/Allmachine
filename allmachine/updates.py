@@ -15,9 +15,16 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.13"
+VERSION = "0.6.14"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.6.14",
+        (
+            "The client says agent commands, registration file and cloud desktop where it still said worker, worker file and agent desktop.",
+            "The download now includes the licence text.",
+        ),
+    ),
     (
         "0.6.13",
         (

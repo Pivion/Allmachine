@@ -1,6 +1,6 @@
 ---
 name: allmachine
-description: Use inside the Allmachine shared server desktop when the user asks where code runs, which client machines are available, or wants to build, test, render or run commands on another computer.
+description: Use inside an Allmachine cloud desktop when the user asks where code runs, which client machines are available, or wants to build, test, render or run commands on another computer.
 ---
 
 # Allmachine

@@ -349,10 +349,10 @@ class Controller:
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         self.image = me["Image"]
         self.single = single.is_single(me)
-        self.name = me["Name"].lstrip("/")
+        self.container = me["Name"].lstrip("/")
         # Compose names the project. A container started without Compose is
         # its own project, named after itself.
-        self.project = (me["Config"]["Labels"] or {}).get(PROJECT) or self.name
+        self.project = (me["Config"]["Labels"] or {}).get(PROJECT) or self.container
         if not re.fullmatch("[a-z0-9][a-z0-9_-]*", self.project):
             raise ValueError("Invalid Compose project name.")
         if self.single:
@@ -387,7 +387,9 @@ class Controller:
     def ensure_dashboard(self):
         """Create, replace or start the dashboard so it matches this installation."""
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
-        name, payload, network = single.dashboard(self.project, self.image, me, self.name)
+        name, payload, network = single.dashboard(
+            self.project, self.image, me, self.container
+        )
         mark = payload["Labels"][single.SPEC]
         current = [
             c
@@ -419,7 +421,7 @@ class Controller:
                 engine(
                     "POST",
                     "/networks/" + network + "/connect",
-                    dict(Container=new, EndpointConfig=dict(Aliases=[self.name])),
+                    dict(Container=new, EndpointConfig=dict(Aliases=[self.container])),
                 )
             engine("POST", "/containers/" + new + "/start")
             print("Dashboard started from", source, flush=True)

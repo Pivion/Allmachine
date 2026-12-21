@@ -25,7 +25,7 @@ from starlette.staticfiles import StaticFiles
 from . import agent, registry
 from .accounts import LAUNCHER_PREFIX, RESTORED_PREFIX, Accounts, digest, transaction
 from .common import label, web_url
-from .control import Control
+from .control import SERVICE, Control, guard
 from .desktops import Desktops as ManagedDesktops
 from .devices import Devices
 from .download import (
@@ -1087,6 +1087,15 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         )
                     )
                 )
+            if user["name"].startswith(SERVICE):
+                # A cloud desktop signed in through its service account is
+                # held to the same limits as over its control channel.
+                try:
+                    body = guard(dict(body), managed.items)
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from exc
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from exc
             return JSONResponse(await run_in_threadpool(managed.change, body))
         if action == "graphics" and graphics:
             changed = await run_in_threadpool(graphics.save, body, db_path)

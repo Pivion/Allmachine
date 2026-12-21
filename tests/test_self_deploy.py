@@ -187,6 +187,26 @@ class DeployRun(unittest.TestCase):
             ],
         )
 
+    def test_tampered_checkout_cannot_change_what_a_commit_builds(self):
+        # The checkout is on storage every workspace desktop can write to.
+        # Make the wanted commit look like the old one, and add a filter that
+        # would rewrite every file and run a command while archiving.
+        def git(*args):
+            subprocess.run(
+                ["git", "-C", str(self.source), *args], check=True, capture_output=True
+            )
+
+        git("replace", self.new, self.old)
+        proof = self.source.parent / "ran"
+        git("config", "filter.evil.smudge", f"sh -c 'touch {proof}; echo hijacked'")
+        info = self.source / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_text("* filter=evil\n")
+        self_deploy.main()
+        self.assertEqual((self.work / "app" / "main.py").read_text(), "new\n")
+        self.assertFalse(proof.exists())
+        self.assertEqual(self.status()["state"], "succeeded")
+
     def test_failed_release_is_rolled_back(self):
         self.breaks.add("compose up")
         with self.assertRaises(SystemExit) as stop:

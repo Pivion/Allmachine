@@ -43,6 +43,9 @@ SERVER_CHANGES = (
     (
         "0.11.1",
         (
+            "Security: a redeploy now builds exactly the commit it is given, whatever the shared checkout’s own git settings say.",
+            "Security: the storage marker file can no longer be replaced with a link, a pipe or a huge file to hang the dashboard or overwrite its data.",
+            "Security: a cloud desktop cannot act on a desktop with a higher control level, change who may open a desktop that has control, or keep a control level through delete and restore.",
             "Viewers no longer see a machine’s operating system and client version.",
             "The home page reloads its management controls after you leave Settings.",
             "The repository’s main compose file is now the single-container one.",

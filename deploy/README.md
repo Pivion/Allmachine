@@ -173,9 +173,10 @@ How it is kept in bounds:
 
 - Each desktop reaches the dashboard through a socket in its own private bridge folder, so the dashboard knows which desktop is asking. The desktop never holds a password or a stored session; its tool only passes requests to a root-side relay.
 - The dashboard checks every request against the level's list of allowed actions, then runs it through the same API and validation the dashboard itself uses, as a service account named `desktop:<id>`. That account cannot sign in with a password and is not listed under Users.
-- A desktop can never change a control level, its own or another's, and a desktop it creates starts with control off. Permanently deleting a home always needs a person on the dashboard.
+- Through its control channel or its own web session, a desktop cannot change a control level, its own or another's, and a desktop it creates starts with control off. It cannot act on a desktop that has a higher level than its own, and it cannot change who may open a desktop that has any control level. Permanently deleting a home is refused the same way. A deleted desktop loses its control level, so restoring it starts from none.
+- These limits do not contain the two highest levels. Full administration includes managing users and machine registrations, so a desktop at that level, or at Development, can create an administrator account and act through it without any of the limits above.
 - Every change made this way is recorded with the desktop it came from. **Edit** on the desktop's card shows the latest ones and `allmachine admin log` lists them.
-- Lowering the level or deleting the desktop ends that desktop's sessions at once, web sessions included. A dashboard restart ends them too.
+- Lowering the level or deleting the desktop ends that desktop's own sessions at once, web sessions included. A dashboard restart ends them too. What a desktop created while it had Full administration or Development stays: user accounts, machine registrations and their keys. Review those when you take such a level away.
 
 Treat the level as a grant to everyone who can open that desktop and to every program running in it. Full administration can create users, so it is equivalent to an administrator account; Development makes that explicit with a browser session. Keep both for desktops only administrators can open.
 
@@ -201,7 +202,7 @@ With that set, a desktop at the Development level can run `allmachine admin depl
 
 Cloud desktops are not recreated. `allmachine admin deploy` without a commit shows the state, the step and the last lines of output. The dashboard restarts during a deployment, so the command that started it returns at once.
 
-Understand what this grants before enabling it. The deployment container receives the Docker socket, so whoever can start a deployment decides what code runs as root on the Docker host. The commit hash pins the content, but the checkout lives on shared storage and the desktop chooses the commit. Enable it only on a host where a Development desktop is meant to have that reach, and keep the Development level for desktops only you can open. Keep independent host access for recovery: a release that starts but misbehaves is not rolled back automatically.
+Understand what this grants before enabling it. The deployment container receives the Docker socket, so whoever can start a deployment decides what code runs as root on the Docker host. The checkout lives on shared storage that every workspace desktop can write to, so nothing is read from it in place: the commit is first fetched into a private repository, where each object is checked against its hash, and the build uses that copy with the checkout's own git settings, replacement refs and filters ignored. The hash therefore decides what is built. The desktop still chooses which commit. Enable it only on a host where a Development desktop is meant to have that reach, and keep the Development level for desktops only you can open. Keep independent host access for recovery: a release that starts but misbehaves is not rolled back automatically.
 
 ### Updating the server from the dashboard
 

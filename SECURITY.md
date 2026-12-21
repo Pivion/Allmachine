@@ -23,7 +23,7 @@ You will get an answer as soon as the maintainer can read it. This is a small pr
 Reports are most useful where the software breaks a promise it makes. The ones it makes:
 
 - **Only the manager can reach Docker.** The dashboard and the cloud desktops cannot. The manager accepts a short list of named operations and never a command, a host path or an image name from the dashboard.
-- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level, and it can never raise a control level, its own or another's.
+- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. Below Full administration it cannot raise a control level, act on a desktop with a higher level, or delete a home for good.
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
 - **A registered computer does nothing until its owner turns it on there:** agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates are separate switches on that computer.
 - **Roles hold.** A viewer cannot do what an operator can, and an operator cannot do what an administrator can.

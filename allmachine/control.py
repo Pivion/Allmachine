@@ -72,6 +72,41 @@ def service_name(key):
     return SERVICE + key
 
 
+def rank(level):
+    return CONTROL_LEVELS.index(level) if level in CONTROL_LEVELS else 0
+
+
+def guard(body, items, level=None):
+    """Limits on desktop changes that hold for anything acting as a cloud desktop.
+
+    They apply to requests over the control channel and to a web session of a
+    desktop's service account alike. level is the acting desktop's own level,
+    when known.
+    """
+    op = body.get("op")
+    if op not in DESKTOP_OPS or body.get("permanent"):
+        # Permanently deleting a home always takes a person on the dashboard.
+        raise PermissionError("That desktop action needs the dashboard.")
+    target = items.get(body.get("id")) if op != "create" else None
+    held = target["options"].get("control", "off") if target else "off"
+    if level is not None and rank(held) > rank(level):
+        # Otherwise a lower level could open, stop or reshape a desktop that
+        # an administrator trusted with more.
+        raise PermissionError(
+            "That cloud desktop has a higher control level than this one."
+        )
+    if op in ("create", "edit", "recreate"):
+        options = body.get("options")
+        if not isinstance(options, dict):
+            raise ValueError("Send the desktop options.")
+        body = dict(body, options=dict(options, control=held))
+        if held != "off":
+            # Who may open a desktop that has control stays an
+            # administrator's decision, made on the dashboard.
+            body["access"] = target["access"]
+    return body
+
+
 def check(level, key, request, items):
     """Validate one request from a desktop. Returns (method, action, body)."""
     if not isinstance(request, dict):
@@ -91,20 +126,7 @@ def check(level, key, request, items):
         raise ValueError("Send a JSON object.")
     body = dict(body)
     if action == "desktops":
-        op = body.get("op")
-        if op not in DESKTOP_OPS or body.get("permanent"):
-            # Permanently deleting a home always takes a person on the dashboard.
-            raise PermissionError("That desktop action needs the dashboard.")
-        if op in ("create", "edit", "recreate"):
-            # A desktop can never grant control, to itself or to another.
-            options = body.get("options")
-            if not isinstance(options, dict):
-                raise ValueError("Send the desktop options.")
-            current = items.get(body.get("id")) if op != "create" else None
-            body["options"] = dict(
-                options,
-                control=current["options"]["control"] if current else "off",
-            )
+        body = guard(body, items, level)
     return method, action, body
 
 

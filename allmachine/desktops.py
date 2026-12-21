@@ -282,7 +282,10 @@ class Desktops:
             self.check_jobs()
         self.pending = key
         self.call(dict(op="delete", id=key))
-        self.save({**self.items, key: dict(item, deleted=True, stopped=True)})
+        # A saved home keeps its files and apps, not its power: whoever
+        # restores it starts from no control and grants it again on purpose.
+        kept = dict(item, options=dict(item["options"], control="off"))
+        self.save({**self.items, key: dict(kept, deleted=True, stopped=True)})
         if body.get("permanent"):
             self.purge(key, item, body)
         self.refresh()

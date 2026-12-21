@@ -184,6 +184,46 @@ class SetupTest(unittest.TestCase):
             fresh.get("/api/settings").json()["selected"]["marker"], "f" * 32
         )
 
+    def test_location_marker_cannot_be_turned_against_the_server(self):
+        import os
+
+        from starlette.exceptions import HTTPException
+
+        from allmachine import storage
+
+        folder = self.root / "Development"
+        marker = folder / storage.MARKER
+        precious = self.root / "database"
+        precious.write_text("accounts")
+        # A link to another file is neither read through nor written over.
+        marker.symlink_to(precious)
+        self.assertEqual(storage.read_marker(folder), "")
+        with self.assertRaises(HTTPException):
+            storage.write_marker(folder)
+        self.assertEqual(precious.read_text(), "accounts")
+        marker.unlink()
+        # A pipe nobody writes to does not make the server wait.
+        os.mkfifo(marker)
+        self.assertEqual(storage.read_marker(folder), "")
+        with self.assertRaises(HTTPException):
+            storage.write_marker(folder)
+        marker.unlink()
+        # Something enormous is not read into memory, and is not a marker.
+        with marker.open("wb") as out:
+            out.truncate(1 << 34)
+        self.assertEqual(storage.read_marker(folder), "")
+        marker.unlink()
+        # A directory with that name is left alone as well.
+        marker.mkdir()
+        self.assertEqual(storage.read_marker(folder), "")
+        with self.assertRaises(HTTPException):
+            storage.write_marker(folder)
+        marker.rmdir()
+        made = storage.write_marker(folder)
+        self.assertRegex(made, "^[0-9a-f]{32}$")
+        self.assertEqual(storage.write_marker(folder), made)
+        self.assertEqual(storage.read_marker(folder), made)
+
     def test_users_and_session_revocation(self):
         self.setup()
         self.send("manage", dict(op="role", name="owner", role="viewer"), 409)

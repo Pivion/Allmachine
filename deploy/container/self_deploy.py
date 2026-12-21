@@ -39,6 +39,20 @@ def report(step=None, **more):
     tmp.replace(STATUS)
 
 
+# Git is only ever run with this environment: no user or system settings, no
+# replacement objects, no prompts, and no transport but local files.
+GIT = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "HOME": "/nonexistent",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_NO_REPLACE_OBJECTS": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_ALLOW_PROTOCOL": "file",
+    "LC_ALL": "C",
+}
+
+
 def run(*command, cwd=None, reader=None, capture=False, timeout=1800, stdin=None):
     """Run one program. reader carries the account that may read the source."""
     source = open(stdin, "rb") if stdin else None
@@ -46,6 +60,7 @@ def run(*command, cwd=None, reader=None, capture=False, timeout=1800, stdin=None
         result = subprocess.run(
             command,
             cwd=cwd,
+            env=GIT if command[0] == "git" else None,
             stdin=source or subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=None if capture else subprocess.STDOUT,
@@ -68,9 +83,53 @@ def finish(command, result, capture):
     return result.stdout
 
 
+def private(source, wanted, reader, also=()):
+    """Copy the wanted commit into a repository of our own and return its path.
+
+    The checkout lives on storage that every workspace desktop can write to,
+    and git obeys a repository's own settings: replacement refs, filters and
+    attributes there can make a commit hash produce other content. So nothing
+    is read from the checkout in place. The commit is fetched into an empty
+    repository, where every object is checked against its hash as it arrives,
+    and everything after that works on the copy.
+    """
+    folder = Path(tempfile.mkdtemp(prefix="allmachine-source-"))
+    if reader:
+        os.chown(folder, reader["user"], reader["group"])
+    repo = str(folder / "repo")
+    run("git", "init", "-q", "--bare", repo, reader=reader, capture=True)
+
+    def fetch(*what):
+        run(
+            "git", "-C", repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+            "file://" + str(source), *what, reader=reader, capture=True, timeout=900,
+        )  # fmt: skip
+
+    def have(commit):
+        try:
+            run("git", "-C", repo, "cat-file", "-e", commit + "^{commit}", reader=reader, capture=True)
+            return True
+        except RuntimeError:
+            return False
+
+    for commit in (wanted, *also):
+        try:
+            fetch(commit)
+        except RuntimeError:
+            pass  # Some servers only give out branch tips. Try those below.
+    if not have(wanted):
+        try:
+            fetch("+refs/heads/*:refs/copied/*")
+        except RuntimeError:
+            pass
+    if not have(wanted):
+        raise RuntimeError("The commit was not found in the checkout.")
+    return repo
+
+
 def tracked(source, commit, reader):
     out = run(
-        "git", "-c", "safe.directory=*", "-C", source, "ls-tree", "-r", "--name-only",
+        "git", "-C", source, "ls-tree", "-r", "--name-only",
         "-z", commit, reader=reader, capture=True,
     )  # fmt: skip
     return [name for name in out.decode().split("\0") if name]
@@ -79,7 +138,7 @@ def tracked(source, commit, reader):
 def unpack(source, commit, target, reader, owner):
     """Put the commit's files into target, owned like the release folder."""
     archive = run(
-        "git", "-c", "safe.directory=*", "-C", source, "archive", "--format=tar",
+        "git", "-C", source, "archive", "--format=tar",
         commit, reader=reader, capture=True,
     )  # fmt: skip
     with tarfile.open(fileobj=io.BytesIO(archive)) as pack:
@@ -254,10 +313,7 @@ def single():
         else {}
     )
     report("Checking the commit", commit=commit, started=int(time.time()))
-    run(
-        "git", "-c", "safe.directory=*", "-C", source, "cat-file", "-e",
-        commit + "^{commit}", reader=reader,
-    )  # fmt: skip
+    source = private(source, commit, reader)
     folder = Path("/config/backups")
     folder.mkdir(mode=0o700, exist_ok=True)
     backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=folder))
@@ -278,7 +334,7 @@ def single():
     run("docker", "tag", image, tag)
     report("Building the image")
     archive = run(
-        "git", "-c", "safe.directory=*", "-C", source, "archive", "--format=tar",
+        "git", "-C", source, "archive", "--format=tar",
         commit, reader=reader, capture=True,
     )  # fmt: skip
     with tempfile.NamedTemporaryFile(suffix=".tar") as pack:
@@ -336,12 +392,10 @@ def main():
         else {}
     )
     report("Checking the commit", commit=commit, started=int(time.time()))
-    run(
-        "git", "-c", "safe.directory=*", "-C", source, "cat-file", "-e",
-        commit + "^{commit}", reader=reader,
-    )  # fmt: skip
     marker = workdir / "RELEASE"
     previous = marker.read_text().strip() if marker.is_file() else ""
+    older = [previous] if re.fullmatch("[0-9a-f]{40}", previous) else []
+    source = private(source, commit, reader, older)
     backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=workdir))
     tag = "allmachine:before-deploy-" + commit[:8]
     report("Backing up the running release", backup=backup.name)

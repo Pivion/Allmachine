@@ -708,6 +708,81 @@ class DesktopIntegration(unittest.TestCase):
             sorted(u["name"] for u in settings["users"]), ["operator", "owner"]
         )
 
+    def test_lower_level_cannot_reach_a_desktop_trusted_with_more(self):
+        make = dict(op="create", name="Low", access="shared", options=OPTIONS)
+        low = self.post("desktops", make).json()["id"]
+        high = self.post("desktops", dict(make, name="High", access="admin")).json()["id"]
+        self.give(low, "desktops", "Low")
+        self.give(high, "development", "High")
+        target = self.d.items[high]
+        for body in (
+            # Opening it to everyone with desktop access, with nothing else changed.
+            dict(op="edit", id=high, name="High", access="shared", options=target["options"]),
+            dict(op="recreate", id=high, name="High", access="shared", options=target["options"]),
+            dict(op="stop", id=high),
+            dict(op="restart", id=high),
+            dict(op="delete", id=high, confirm="High"),
+        ):
+            reply = self.control(low, method="POST", action="desktops", body=body)
+            self.assertEqual(reply["status"], 403, body)
+        self.assertEqual(self.d.items[high]["access"], "admin")
+        self.assertEqual(self.d.items[high]["options"]["control"], "development")
+        # It cannot widen who may open itself either, since it has control.
+        own = self.d.items[low]
+        self.post("desktops", dict(op="edit", id=low, name="Low", access="admin", options=own["options"]))
+        widened = self.control(
+            low,
+            method="POST",
+            action="desktops",
+            body=dict(op="edit", id=low, name="Low", access="shared", options=own["options"]),
+        )
+        self.assertEqual(widened["status"], 200, widened)
+        self.assertEqual(self.d.items[low]["access"], "admin")
+        # A desktop without control can still be managed, including who opens it.
+        plain = self.post("desktops", dict(make, name="Plain", access="admin")).json()["id"]
+        opened = self.control(
+            low,
+            method="POST",
+            action="desktops",
+            body=dict(op="edit", id=plain, name="Plain", access="shared", options=OPTIONS),
+        )
+        self.assertEqual(opened["status"], 200, opened)
+        self.assertEqual(self.d.items[plain]["access"], "shared")
+
+    def test_a_deleted_desktop_does_not_keep_its_control_level(self):
+        make = dict(op="create", name="Gone", access="admin", options=OPTIONS)
+        key = self.post("desktops", make).json()["id"]
+        self.give(key, "admin", "Gone")
+        self.post("desktops", dict(op="delete", id=key, confirm="Gone"))
+        self.assertEqual(self.d.items[key]["options"]["control"], "off")
+        self.post("desktops", dict(op="restore", id=key))
+        self.assertEqual(self.d.items[key]["options"]["control"], "off")
+
+    def test_a_desktop_web_session_cannot_raise_control_or_purge(self):
+        make = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", make).json()["id"]
+        other = self.post("desktops", dict(make, name="Other")).json()["id"]
+        self.give(key, "development", "Dev")
+        self.app.state.control.changed()
+        url = self.control(key, op="session")["data"]["url"]
+        browser = TestClient(self.app, base_url=URL, follow_redirects=False)
+        self.addCleanup(browser.close)
+        self.assertEqual(browser.get(url).status_code, 303)
+        raised = dict(self.d.items[other]["options"], control="development")
+        self.post(
+            "desktops",
+            dict(op="edit", id=other, name="Other", access="admin", options=raised),
+            client=browser,
+        )
+        self.assertEqual(self.d.items[other]["options"]["control"], "off")
+        self.post("desktops", dict(op="delete", id=other, confirm="Other"), client=browser)
+        for body in (
+            dict(op="purge", id=other, confirm="Other", permanent=True),
+            dict(op="delete", id=key, confirm="Dev", permanent=True),
+        ):
+            self.post("desktops", body, 403, browser)
+        self.assertIn(other, self.d.items)
+
     def test_development_level_issues_a_single_use_web_session(self):
         create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
         key = self.post("desktops", create).json()["id"]

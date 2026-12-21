@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import threading
 import time
@@ -22,25 +23,58 @@ MARKER = ".allmachine-location"
 
 
 def read_marker(path):
+    """The folder's marker, or nothing.
+
+    People who can write to the folder can replace this file with anything:
+    a link to another file, a pipe that never answers, something enormous.
+    So it is opened without following a link and without waiting, must be an
+    ordinary file, and only its first bytes are read.
+    """
     try:
-        text = (path / MARKER).read_text()[:80].strip()
+        fd = os.open(
+            path / MARKER,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+        )
     except OSError:
         return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        text = os.read(fd, 80).decode("ascii", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
     return text if re.fullmatch("[0-9a-f]{32}", text) else ""
 
 
 def write_marker(path):
-    """Return this folder's marker, creating it on first use."""
+    """Return this folder's marker, creating it on first use.
+
+    The file is only ever created, never written over: whatever already has
+    that name, a link included, is left alone and reported.
+    """
     found = read_marker(path)
     if found:
         return found
     value = secrets.token_hex(16)
     try:
-        (path / MARKER).write_text(value + "\n")
+        fd = os.open(
+            path / MARKER,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o644,
+        )
+    except FileExistsError as exc:
+        raise HTTPException(
+            400,
+            "This folder has a .allmachine-location entry that is not a valid marker. Remove it on the host, then choose the folder again.",
+        ) from exc
     except OSError as exc:
         raise HTTPException(
             400, "This folder cannot be written to. Check its permissions."
         ) from exc
+    with os.fdopen(fd, "w") as out:
+        out.write(value + "\n")
     return value
 
 

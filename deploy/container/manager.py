@@ -8,6 +8,7 @@ import re
 import socket
 import struct
 import time
+import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -21,6 +22,8 @@ from allmachine.desktop_spec import (
     check_limits,
     valid_id,
 )
+
+from . import single
 
 PROJECT = "com.docker.compose.project"
 SERVICE = "com.docker.compose.service"
@@ -266,7 +269,8 @@ def safe_mounts(server, workspace):
         ):
             if m["Type"] == "volume":
                 item = volume(m["Name"], dest, NoCopy=True)
-            elif m["Type"] == "bind" and dest != WORKSPACE:
+            elif m["Type"] == "bind":
+                # The single-container layout keeps the workspace in /config.
                 item = dict(Type="bind", Source=m["Source"], Target=dest)
             else:
                 raise ValueError("Unsupported workspace mapping.")
@@ -296,7 +300,10 @@ def specification(project, image, server, key, params, home, bus, profile):
     mounts.extend(
         [
             volume(home, "/home/ubuntu"),
-            volume(bus, str(BRIDGE), Subpath=key, NoCopy=True),
+            # A volume in the two-service layout, a host folder otherwise.
+            dict(Type="bind", Source=bus + "/" + key, Target=str(BRIDGE))
+            if bus.startswith("/")
+            else volume(bus, str(BRIDGE), Subpath=key, NoCopy=True),
         ]
     )
     environment = dict(
@@ -341,13 +348,97 @@ class Controller:
     def __init__(self):
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         self.image = me["Image"]
-        self.project = me["Config"]["Labels"][PROJECT]
+        self.single = single.is_single(me)
+        self.name = me["Name"].lstrip("/")
+        # Compose names the project. A container started without Compose is
+        # its own project, named after itself.
+        self.project = (me["Config"]["Labels"] or {}).get(PROJECT) or self.name
         if not re.fullmatch("[a-z0-9][a-z0-9_-]*", self.project):
             raise ValueError("Invalid Compose project name.")
-        self.bus = next(m["Name"] for m in me["Mounts"] if m["Destination"] == str(BUS))
+        if self.single:
+            self.bus = single.config_source(me) + "/run/desktops"
+            self.warnings = single.missing_hardening(me)
+            for line in self.warnings:
+                print("Warning:", line, flush=True)
+        else:
+            self.bus = next(
+                m["Name"] for m in me["Mounts"] if m["Destination"] == str(BUS)
+            )
+            self.warnings = []
         self.profile = json.dumps(
             json.loads(PROFILE.read_text()), separators=(",", ":")
         )
+
+    def dashboard(self):
+        """The one running dashboard of this installation, inspected."""
+        if self.single:
+            found = [
+                c
+                for c in series({OWNER: self.project})
+                if (c.get("Labels") or {}).get(single.ROLE) == "dashboard"
+                and c["State"] == "running"
+            ]
+        else:
+            found = dashboards(series({PROJECT: self.project, SERVICE: "allmachine"}))
+        if len(found) != 1:
+            raise RuntimeError("Expected one running Allmachine dashboard.")
+        return engine("GET", "/containers/" + found[0]["Id"] + "/json")
+
+    def ensure_dashboard(self):
+        """Create, replace or start the dashboard so it matches this installation."""
+        me = engine("GET", f"/containers/{socket.gethostname()}/json")
+        name, payload, network = single.dashboard(self.project, self.image, me, self.name)
+        mark = payload["Labels"][single.SPEC]
+        current = [
+            c
+            for c in series({OWNER: self.project})
+            if (c.get("Labels") or {}).get(single.ROLE) == "dashboard"
+        ]
+        keep = None
+        for item in current:
+            same = (
+                item["Labels"].get(single.SPEC) == mark
+                and item["ImageID"] == self.image
+                and keep is None
+            )
+            if same:
+                keep = item
+                continue
+            # Settings or the image changed. The data lives in /config.
+            if item["State"] not in ("created", "exited", "dead"):
+                engine("POST", "/containers/" + item["Id"] + "/stop?t=15")
+            engine("DELETE", "/containers/" + item["Id"])
+        if keep is None:
+            source = single.config_source(me)
+            for folder, _, _ in single.LAYOUT:
+                (CONFIG / folder).mkdir(parents=True, exist_ok=True)
+            if any(m.get("BindOptions") for m in payload["HostConfig"]["Mounts"]):
+                (CONFIG / single.FOLDERS).mkdir(exist_ok=True)
+            new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
+            if network:
+                engine(
+                    "POST",
+                    "/networks/" + network + "/connect",
+                    dict(Container=new, EndpointConfig=dict(Aliases=[self.name])),
+                )
+            engine("POST", "/containers/" + new + "/start")
+            print("Dashboard started from", source, flush=True)
+        elif keep["State"] != "running":
+            engine("POST", "/containers/" + keep["Id"] + "/start")
+
+    def supervise(self):
+        """Keep the dashboard present. Errors are reported and tried again."""
+        last = ""
+        while True:
+            try:
+                self.ensure_dashboard()
+                last = ""
+            except Exception as exc:
+                text = type(exc).__name__ + ": " + str(exc)[:200]
+                if text != last:
+                    print("Dashboard not started.", text, flush=True)
+                last = text
+            time.sleep(15)
 
     def owned(self):
         result = {}
@@ -421,11 +512,7 @@ class Controller:
         return {}
 
     def spec(self, key, params):
-        servers = series({PROJECT: self.project, SERVICE: "allmachine"})
-        servers = dashboards(servers)
-        if len(servers) != 1:
-            raise RuntimeError("Expected one running Allmachine dashboard.")
-        server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")
+        server = self.dashboard()
         folder = BUS / key
         folder.mkdir(exist_ok=True, mode=0o711)
         if folder.is_symlink() or folder.stat().st_uid != 0:
@@ -444,11 +531,12 @@ class Controller:
 
     def release(self, build):
         """Start the one release container. build receives the dashboard and this container."""
+        if self.single:
+            raise ValueError(
+                "Update a single-container installation on the host: docker compose pull, then docker compose up -d."
+            )
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
-        servers = dashboards(series({PROJECT: self.project, SERVICE: "allmachine"}))
-        if len(servers) != 1:
-            raise RuntimeError("Expected one running Allmachine dashboard.")
-        server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")
+        server = self.dashboard()
         payload = build(server, me)
         for old in series({OWNER: self.project}):
             if DEPLOY not in (old.get("Labels") or {}):
@@ -501,8 +589,11 @@ class Controller:
         if request == {"op": "abilities"}:
             # What the host operator switched on, for the dashboard to explain.
             return dict(
-                update=os.environ.get("SELF_UPDATE", "") == "1",
-                deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
+                update=os.environ.get("SELF_UPDATE", "") == "1" and not self.single,
+                deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", ""))
+                and not self.single,
+                single=self.single,
+                warnings=self.warnings,
             )
         if request == {"op": "list"}:
             return {
@@ -598,8 +689,28 @@ class Controller:
         return {}
 
 
+CONFIG = Path(single.CONFIG)
+
+
+def layout():
+    """Use the folders under /config when this is a single-container installation."""
+    global BUS, CONTROL
+    me = engine("GET", f"/containers/{socket.gethostname()}/json")
+    if not single.is_single(me):
+        return
+    single.config_source(me)
+    BUS = CONFIG / "run" / "desktops"
+    CONTROL = CONFIG / "run" / "control" / "manager.sock"
+    for path in (BUS, CONTROL.parent):
+        path.mkdir(parents=True, exist_ok=True)
+        os.chown(path, 0, 0)
+        path.chmod(0o755)
+
+
 def serve():
     controller = Controller()
+    if controller.single:
+        threading.Thread(target=controller.supervise, daemon=True).start()
     with socket.socket(socket.AF_UNIX) as server:
         CONTROL.unlink(missing_ok=True)
         server.bind(str(CONTROL))
@@ -635,6 +746,7 @@ def serve():
 
 
 if __name__ == "__main__":
+    layout()
     with open(CONTROL.parent / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         serve()

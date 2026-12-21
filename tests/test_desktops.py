@@ -741,6 +741,38 @@ class DesktopIntegration(unittest.TestCase):
         self.give(key, "admin", "Dev")
         self.assertEqual(other.get(late).status_code, 403)
 
+    def test_only_a_development_desktop_can_ask_for_a_deployment(self):
+        create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        sent = []
+        commit = "c" * 40
+        with patch.object(self.d, "call", side_effect=lambda r: sent.append(r) or {}):
+            self.give(key, "admin", "Dev")
+            for op in ("deploy", "deploy-status"):
+                self.assertEqual(self.control(key, op=op, commit=commit)["status"], 403)
+            self.assertEqual([r for r in sent if r.get("op") == "deploy"], [])
+            self.give(key, "development", "Dev")
+            self.assertEqual(
+                self.control(key, op="deploy-status")["data"]["state"], "none"
+            )
+            started = self.control(key, op="deploy", commit=commit)
+            self.assertEqual(started, dict(status=200, data=dict(started=True)))
+            self.assertEqual(sent[-1], dict(op="deploy", commit=commit))
+            self.assertEqual(
+                self.c.get("/api/settings").json()["control_log"][0]["action"],
+                "deploy cccccccccccc",
+            )
+            # Never while a job is running on a registered machine.
+            with transaction(self.path) as db:
+                db.execute(
+                    "INSERT INTO jobs(machine,project,task,status,created,updated)"
+                    " VALUES('m','','t','running',0,0)"
+                )
+            count = len(sent)
+            busy = self.control(key, op="deploy", commit=commit)
+            self.assertEqual(busy["status"], 409)
+            self.assertEqual(len(sent), count)
+
     def test_relay_passes_requests_between_desktop_and_dashboard(self):
         import json
         import os

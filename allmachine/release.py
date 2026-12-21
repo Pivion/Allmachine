@@ -6,9 +6,16 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.8.0"
+SERVER_VERSION = "0.9.0"
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.9.0",
+        (
+            "A cloud desktop at the Development level can redeploy the dashboard from a commit with allmachine admin deploy, on hosts that opt in with SELF_DEPLOY_SOURCE.",
+            "A deployment backs up the running release first and puts it back if the new one does not start.",
+        ),
+    ),
     (
         "0.8.0",
         (

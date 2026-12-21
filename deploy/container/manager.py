@@ -26,6 +26,8 @@ PROJECT = "com.docker.compose.project"
 SERVICE = "com.docker.compose.service"
 OWNER = "lt.allmachine.project"
 DESK = "lt.allmachine.desktop"
+DEPLOY = "lt.allmachine.deploy"
+WORKDIR = "com.docker.compose.project.working_dir"
 API = "/v1.47"
 PROFILE = Path("/opt/allmachine/chromium-seccomp.json")
 
@@ -89,6 +91,106 @@ def dashboards(containers):
         and DESK not in (c.get("Labels") or {})
         and OWNER not in (c.get("Labels") or {})
     ]
+
+
+def deployment(project, image, server, me, commit, settings, bus):
+    """The one-off container that rebuilds and replaces the dashboard and manager.
+
+    Everything but the commit comes from the installation: the host operator's
+    settings, the Compose labels and the dashboard's own storage mounts. It is
+    the only container besides the manager that receives the Docker socket,
+    and it exists only on a host that opted in with SELF_DEPLOY_SOURCE.
+    """
+    source = settings.get("SELF_DEPLOY_SOURCE", "")
+    if not source:
+        raise ValueError(
+            "Redeploying from a cloud desktop is off on this host. Set SELF_DEPLOY_SOURCE in .env."
+        )
+    if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("Name the full 40-character commit to deploy.")
+    safe = r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*"
+    workdir = (me["Config"]["Labels"] or {}).get(WORKDIR, "")
+    tools = [
+        settings.get("SELF_DEPLOY_DOCKER", ""),
+        settings.get("SELF_DEPLOY_PLUGINS", ""),
+    ]
+    for path in (source, workdir, *tools):
+        if not re.fullmatch(safe, path) or ".." in path.split("/"):
+            raise ValueError("Unsafe deployment path in the host settings.")
+    # The source is read through the same storage mapping the dashboard has.
+    origin = next(
+        (
+            m
+            for m in server["Mounts"]
+            if re.fullmatch(
+                r"/storage/(?:local|nas|extra/(?:local|nas)(?:/[a-zA-Z0-9_.-]+)?)",
+                m["Destination"],
+            )
+            and (source + "/").startswith(m["Destination"] + "/")
+        ),
+        None,
+    )
+    if origin is None:
+        raise ValueError("SELF_DEPLOY_SOURCE is not inside the dashboard's storage.")
+    if origin["Type"] == "volume":
+        storage = dict(
+            Type="volume",
+            Source=origin["Name"],
+            Target=origin["Destination"],
+            ReadOnly=True,
+            VolumeOptions=dict(NoCopy=True),
+        )
+    elif origin["Type"] == "bind":
+        storage = dict(
+            Type="bind",
+            Source=origin["Source"],
+            Target=origin["Destination"],
+            ReadOnly=True,
+        )
+    else:
+        raise ValueError("Unsupported storage mapping.")
+    config = dict(v.split("=", 1) for v in server["Config"]["Env"] if "=" in v)
+    return dict(
+        Image=image,
+        User="0:0",
+        Entrypoint=["/usr/bin/python3", "-m", "container.self_deploy"],
+        Cmd=[],
+        WorkingDir="/opt/allmachine",
+        Env=[
+            "DEPLOY_COMMIT=" + commit,
+            "DEPLOY_SOURCE=" + source,
+            "DEPLOY_WORKDIR=" + workdir,
+            "PROJECT_GID=" + config.get("PROJECT_GID", "1000"),
+            "PYTHONUNBUFFERED=1",
+        ],
+        Labels={OWNER: project, DEPLOY: commit},
+        HostConfig=dict(
+            Init=True,
+            NetworkMode="bridge",
+            RestartPolicy=dict(Name="no"),
+            SecurityOpt=["no-new-privileges:true"],
+            LogConfig=dict(Type="local", Config={"max-size": "10m", "max-file": "2"}),
+            Mounts=[
+                storage,
+                dict(Type="bind", Source="/var/run/docker.sock", Target="/var/run/docker.sock"),
+                # Compose records these paths, so the folder keeps its host path.
+                dict(Type="bind", Source=workdir, Target=workdir),
+                dict(Type="bind", Source=tools[0], Target="/usr/local/bin/docker", ReadOnly=True),
+                dict(
+                    Type="bind",
+                    Source=tools[1],
+                    Target="/usr/local/lib/docker/cli-plugins",
+                    ReadOnly=True,
+                ),
+                dict(
+                    Type="volume",
+                    Source=bus,
+                    Target=str(BUS),
+                    VolumeOptions=dict(NoCopy=True),
+                ),
+            ],
+        ),
+    )
 
 
 def volume(source, target, **options):
@@ -293,9 +395,33 @@ class Controller:
             self.profile,
         )
 
+    def deploy(self, commit):
+        me = engine("GET", f"/containers/{socket.gethostname()}/json")
+        servers = dashboards(series({PROJECT: self.project, SERVICE: "allmachine"}))
+        if len(servers) != 1:
+            raise RuntimeError("Expected one running Allmachine dashboard.")
+        server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")
+        payload = deployment(
+            self.project, self.image, server, me, commit, os.environ, self.bus
+        )
+        for old in series({OWNER: self.project}):
+            if DEPLOY not in (old.get("Labels") or {}):
+                continue
+            if old["State"] in ("running", "created", "restarting"):
+                raise ValueError("A deployment is already running.")
+            engine("DELETE", "/containers/" + old["Id"])
+        (BUS / "deploy.json").unlink(missing_ok=True)
+        name = self.project + "-deploy"
+        new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
+        engine("POST", "/containers/" + new + "/start")
+        print("Deployment started for", commit, flush=True)
+        return {}
+
     def perform(self, request):
         if not isinstance(request, dict):
             raise ValueError("Invalid desktop request.")
+        if request.get("op") == "deploy" and set(request) == {"op", "commit"}:
+            return self.deploy(request["commit"])
         if request == {"op": "list"}:
             return {
                 k: dict(

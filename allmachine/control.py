@@ -16,6 +16,7 @@ import time
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
 
 from .accounts import digest, transaction
 from .desktop_spec import BUS, CONTROL_LEVELS
@@ -233,6 +234,19 @@ class Control:
         self.record(key, "web session", 200)
         return self.accounts.service_session(service_name(key), lifetime)
 
+    def deploy(self, key, commit):
+        """Ask the manager to rebuild and replace the dashboard from one commit."""
+        self.desktops.check_jobs()
+        self.desktops.call(dict(op="deploy", commit=commit))
+        self.record(key, "deploy " + str(commit)[:12], 200)
+
+    @staticmethod
+    def deploy_status():
+        try:
+            return json.loads((BUS / "deploy.json").read_text()[:65536])
+        except (OSError, ValueError):
+            return dict(state="none", step="No deployment has run since the last one was cleared.")
+
     async def handle(self, key, request):
         level = self.level(key)
         if level == "off":
@@ -255,6 +269,19 @@ class Control:
                     ),
                 )
             return dict(status=200, data=dict(url=self.ticket(key)))
+        if isinstance(request, dict) and request.get("op") in ("deploy", "deploy-status"):
+            if level != "development":
+                return dict(
+                    status=403,
+                    data=dict(error="Deploying needs the Development control level."),
+                )
+            if request["op"] == "deploy-status":
+                return dict(status=200, data=self.deploy_status())
+            try:
+                await run_in_threadpool(self.deploy, key, request.get("commit"))
+            except HTTPException as exc:
+                return dict(status=exc.status_code, data=dict(error=exc.detail))
+            return dict(status=200, data=dict(started=True))
         try:
             method, action, body = check(level, key, request, self.desktops.items)
         except PermissionError as exc:

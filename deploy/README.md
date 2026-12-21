@@ -57,7 +57,7 @@ Treat the switch as granting system-level control of that one container to every
 | Manage cloud desktops | Create, edit, start, stop, restart, recreate, apply an image update, update apps, restore, delete while keeping the home, and add catalog apps |
 | Manage cloud desktops and machines | Configure registered machines, request client updates, manage their folders, choose the default machine and cancel jobs |
 | Full administration | Server settings, storage, graphics, machine registrations and users |
-| Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, for developing Allmachine itself |
+| Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, and `allmachine admin deploy COMMIT` on a host that opted in, for developing Allmachine itself |
 
 How it is kept in bounds:
 
@@ -69,7 +69,29 @@ How it is kept in bounds:
 
 Treat the level as a grant to everyone who can open that desktop and to every program running in it. Full administration can create users, so it is equivalent to an administrator account; Development makes that explicit with a browser session. Keep both for desktops only administrators can open.
 
-Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log` and `web`.
+#### Redeploying from a Development desktop
+
+This is off unless the host operator turns it on. Add the source checkout to `.env` beside `compose.yaml`, as a path the dashboard sees inside its storage, then run `docker compose up -d` once:
+
+```sh
+SELF_DEPLOY_SOURCE=/storage/nas/Allmachine
+```
+
+`SELF_DEPLOY_DOCKER` (default `/usr/bin/docker`) and `SELF_DEPLOY_PLUGINS` (default `/usr/libexec/docker/cli-plugins`) name the host's own Docker programs if they live elsewhere.
+
+With that set, a desktop at the Development level can run `allmachine admin deploy <full commit hash>`. The dashboard refuses while a job is running, then asks the manager, which starts one short-lived container that:
+
+1. checks that the commit exists in the checkout,
+2. backs up the running release into `before-deploy-<commit>.<random>` in the release folder, with `.env`, `compose.override.yaml`, `RELEASE` and a copy of the job database, and tags the current image `allmachine:before-deploy-<commit>`,
+3. unpacks the commit into the release folder and writes `RELEASE`,
+4. runs `docker compose build` and `docker compose up -d --wait` with the host's own Docker programs,
+5. if the new containers do not become healthy, restores the files and the image and starts the previous release again.
+
+Cloud desktops are not recreated. `allmachine admin deploy` without a commit shows the state, the step and the last lines of output. The dashboard restarts during a deployment, so the command that started it returns at once.
+
+Understand what this grants before enabling it. The deployment container receives the Docker socket, so whoever can start a deployment decides what code runs as root on the Docker host. The commit hash pins the content, but the checkout lives on shared storage and the desktop chooses the commit. Enable it only on a host where a Development desktop is meant to have that reach, and keep the Development level for desktops only you can open. Keep independent host access for recovery: a release that starts but misbehaves is not rolled back automatically.
+
+Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log`, `web` and `deploy`.
 
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
 

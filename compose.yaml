@@ -35,6 +35,13 @@ services:
     network_mode: none
     read_only: true
     entrypoint: ["/usr/bin/python3", "-m", "container.manager"]
+    environment:
+      # Host opt-in for redeploying from a Development cloud desktop: the
+      # source checkout as the dashboard sees it, for example
+      # /storage/nas/Allmachine. Empty keeps the feature off.
+      SELF_DEPLOY_SOURCE: ${SELF_DEPLOY_SOURCE:-}
+      SELF_DEPLOY_DOCKER: ${SELF_DEPLOY_DOCKER:-/usr/bin/docker}
+      SELF_DEPLOY_PLUGINS: ${SELF_DEPLOY_PLUGINS:-/usr/libexec/docker/cli-plugins}
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]

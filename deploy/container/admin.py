@@ -134,6 +134,13 @@ def main(argv):
     sub.add_parser(
         "web", help="A single-use link that signs a browser in (Development level)"
     )
+    ship = sub.add_parser(
+        "deploy",
+        help="Rebuild and replace the dashboard from a commit (Development level, host opt-in)",
+    )
+    ship.add_argument(
+        "commit", nargs="?", help="Full commit hash. Leave out to see the last deployment"
+    )
     args = top.parse_args(argv)
     if args.action == "level":
         code, data = ask(dict(op="level"))
@@ -160,6 +167,23 @@ def main(argv):
     elif args.action == "desktop":
         target = find(args.name)
         show(post("desktops", dict(op=args.operation, id=target["id"])))
+    elif args.action == "deploy":
+        if args.commit:
+            code, data = ask(dict(op="deploy", commit=args.commit))
+            if code != 200:
+                fail(data)
+            print(
+                "Deployment started. The dashboard restarts during it; run"
+                " 'allmachine admin deploy' to follow the result."
+            )
+        else:
+            code, data = ask(dict(op="deploy-status"))
+            if code != 200:
+                fail(data)
+            print(data.get("state"), "·", data.get("step"))
+            if data.get("commit"):
+                print("commit", data["commit"], "· backup", data.get("backup", "none yet"))
+            print("\n".join(data.get("log", [])[-15:]))
     elif args.action == "web":
         code, data = ask(dict(op="session"))
         if code != 200:

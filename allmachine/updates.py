@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.11"
+VERSION = "0.6.12"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.6.12",
+        (
+            "A headless client with Automatic startup now stays online after you log out and starts at boot by itself.",
+        ),
+    ),
     (
         "0.6.11",
         (

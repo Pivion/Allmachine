@@ -27,7 +27,7 @@ OPTIONS = (
     (
         "autostart",
         "Automatic startup",
-        "Start the user service with your systemd user manager. Run loginctl enable-linger to keep it running after you log out.",
+        "Start the user service at boot and keep it running after you log out.",
     ),
     (
         "remote_config",

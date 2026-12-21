@@ -158,7 +158,9 @@ def setup_unit():
 
 LINGER_HINT = (
     "This service stops when you log out of this machine and starts again at your "
-    "next login. To keep it running with nobody logged in, run: loginctl enable-linger"
+    "next login. Turn on Automatic startup to keep it running with nobody logged in "
+    "(allmachine set autostart on). If it is already on, this machine's login policy "
+    "refused the change and an administrator must run: sudo loginctl enable-linger "
 )
 
 
@@ -181,9 +183,32 @@ def stays_after_logout():
     return {"yes": True, "no": False}.get(answer)
 
 
+def keep_after_logout():
+    """Ask systemd to keep this account's services running with nobody logged in.
+
+    Automatic startup means the machine should be online whenever it is powered,
+    not only while its account has a session. The login service lets an account
+    change this for itself by default; where policy refuses, nothing changes.
+    Returns the resulting state as stays_after_logout() does.
+    """
+    state = stays_after_logout()
+    if state is not False:
+        return state
+    try:
+        subprocess.run(
+            ["loginctl", "--no-ask-password", "enable-linger", getpass.getuser()],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, KeyError, subprocess.SubprocessError):
+        return False
+    return stays_after_logout()
+
+
 def linger_note():
     if stays_after_logout() is False:
-        print(LINGER_HINT, file=sys.stderr)
+        print(LINGER_HINT + getpass.getuser(), file=sys.stderr)
 
 
 def autostart(enabled):
@@ -195,6 +220,8 @@ def autostart(enabled):
                 "The user service was changed locally. Review it before changing automatic startup."
             )
         systemctl("enable" if enabled else "disable", UNIT.name)
+        if enabled:
+            keep_after_logout()
 
 
 def replace_binary(payload):
@@ -978,6 +1005,9 @@ def run(machine, args):
             raise ValueError(
                 "This worker is already running. Use allmachine status."
             ) from exc
+        if os.environ.get("INVOCATION_ID") and options(machine)["autostart"]:
+            # An installation from before this was automatic repairs itself here.
+            keep_after_logout()
         runtime = Runtime(machine, args)
         try:
             runtime.run()
@@ -1237,7 +1267,7 @@ def dispatch(args):
             report["stays_running_after_logout"] = lasting
         print(json.dumps(report, indent=2))
         if lasting is False:
-            print(LINGER_HINT, file=sys.stderr)
+            print(LINGER_HINT + getpass.getuser(), file=sys.stderr)
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
     if action in (

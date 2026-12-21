@@ -149,7 +149,7 @@ Installing restarts the client and briefly disconnects shared folders, the worke
 | --- | --- |
 | The CLI says the client is waiting for an answer on its screen | `allmachine cancel` |
 | The client does not answer at all | `allmachine restart --force` |
-| A headless server goes offline when you log out of it and returns when you log in | Its service only runs while that account has a session. Run `loginctl enable-linger` on it once. `allmachine status` shows `stays_running_after_logout`. |
+| A headless server goes offline when you log out of it and returns when you log in | Turn on Automatic startup (`allmachine set autostart on`). The client then asks the system to keep its service running with nobody logged in. `allmachine status` shows `stays_running_after_logout`; if it stays `false`, the machine's login policy refused and an administrator must run `sudo loginctl enable-linger USER`. |
 | The machine shows offline but the PC is on | `allmachine status`, then `allmachine start` if it is not running |
 | Remote desktop asks for approval on the PC's screen at every connection | Run `allmachine quit`, then `allmachine start`. A client started that way runs as the application the saved approval belongs to. |
 | The Integrations install command says to quit Allmachine first | `allmachine quit`, then copy a fresh install command |

@@ -652,6 +652,32 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(headless.subprocess, "run", side_effect=FileNotFoundError):
             self.assertIsNone(headless.stays_after_logout())
 
+    def test_automatic_startup_keeps_the_service_after_logout(self):
+        calls = []
+        state = ["no"]
+
+        def run(cmd, **_):
+            calls.append(cmd)
+            if "enable-linger" in cmd:
+                state[0] = "yes"
+            return subprocess.CompletedProcess(cmd, 0, stdout=state[0] + "\n")
+
+        with patch.object(headless.subprocess, "run", side_effect=run):
+            self.assertIs(headless.keep_after_logout(), True)
+            self.assertEqual(
+                [c for c in calls if "enable-linger" in c],
+                [["loginctl", "--no-ask-password", "enable-linger", headless.getpass.getuser()]],
+            )
+            calls.clear()
+            self.assertIs(headless.keep_after_logout(), True)
+            self.assertFalse([c for c in calls if "enable-linger" in c])
+
+        def refused(cmd, **_):
+            return subprocess.CompletedProcess(cmd, 1, stdout="no\n")
+
+        with patch.object(headless.subprocess, "run", side_effect=refused):
+            self.assertIs(headless.keep_after_logout(), False)
+
     def test_cli_update_pins_server_and_keeps_settings(self):
         import hashlib
 

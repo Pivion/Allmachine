@@ -24,7 +24,7 @@ Know what will run on your host before you start it. Every container below is cr
 | `allmachine-dashboard` | The manager | The web dashboard, its API and the relay to each desktop's stream. Runs as an unprivileged account. | Your ports, and your proxy's network if set | No | Runs always |
 | `allmachine-desktop-<id>` | The manager, when a cloud desktop is created | One Linux desktop streamed to the browser. `main` is the first one. Each has its own home volume. | Outbound only; its stream is reached through a private socket | No | Runs until stopped or deleted |
 | `allmachine-nfs-probe-<name>` | The manager, when an NFS share is tried | Mounts the share read-only for a moment to learn whether it is reachable, so the dashboard never waits on a dead NAS. | None | No | No, removed at once |
-| `allmachine-deploy` | The manager, in the older two-service layout only | Rebuilds or updates the server when a release or redeploy is requested. | Outbound | Yes | Yes, stopped, so its log can be read; the next one replaces it |
+| `allmachine-deploy` | The manager, when a Development cloud desktop asks for a redeploy on a host that set `SELF_DEPLOY_SOURCE` | Builds the image from a commit of your checkout and restarts the manager with it. | Outbound | Yes | Yes, stopped, so its log can be read; the next one replaces it |
 
 Volumes it creates: `allmachine_agent-home` for the first cloud desktop's home, `allmachine_home-<id>` for each further one, and `allmachine_nfs-<name>` for each attached NFS share. Everything else lives in the data folder.
 
@@ -181,7 +181,7 @@ Treat the level as a grant to everyone who can open that desktop and to every pr
 
 #### Redeploying from a Development desktop
 
-*This works in the [older two-service layout](#the-older-two-service-layout) only. A single-container installation is updated with `docker compose pull`.*
+*In a single-container installation, set `SELF_DEPLOY_SOURCE` as an environment variable on the container instead of in `.env`. The deployment then builds the image the container was started from, under the same name, restarts the container with Compose and waits for the new dashboard to be healthy; if it is not, the previous image is put back. The backup goes to `backups/` in the data folder. The steps below describe the older two-service layout.*
 
 This is off unless the host operator turns it on. Add the source checkout to `.env` beside `compose.yaml`, as a path the dashboard sees inside its storage, then run `docker compose up -d` once:
 
@@ -535,7 +535,7 @@ Installations made before the single-container layout run two Compose services, 
 
 Two features exist only there for now:
 
-- **Updating the server from the dashboard** and **redeploying from a Development desktop**, described above. In the single-container layout both are refused with a message; update with `docker compose pull` instead.
+- **Updating the server from the dashboard**, described above. In the single-container layout it is refused with a message; update with `docker compose pull` instead. Redeploying from a Development desktop works in both layouts.
 
 Differences to keep in mind when reading older notes: settings were in `.env`, storage was attached through `compose.override.yaml`, a GPU was a `devices:` entry on the dashboard service, PC folder mounts used [compose.folders.yaml](compose.folders.yaml), and the build took `DESKTOP_PROFILE` and `APT_PACKAGES` arguments, which no longer exist: every installation now runs the same image and apps are chosen per cloud desktop.
 

@@ -277,6 +277,7 @@ class Attaching(unittest.TestCase):
         self.c.single, self.c.project, self.c.container = True, "allmachine", "allmachine"
         self.c.image, self.c.warnings = "sha256:image", []
         self.c.unreachable, self.c.detaching = {}, set()
+        self.c.bus = "/srv/allmachine/data/run/desktops"
         self.c.kick = threading.Event()
 
     def running(self):
@@ -374,6 +375,60 @@ class Attaching(unittest.TestCase):
         self.assertEqual(len(self.running()), 1)
         self.assertEqual(self.mounted(), [])
         self.assertIn("allmachine_nfs-media", self.volumes)
+
+    def test_redeploy_rebuilds_the_image_this_container_runs(self):
+        from deploy.container.manager import WORKDIR
+
+        me = manager(
+            mounts=[dict(Type="bind", Source="/mnt/nas", Destination="/storage/nas", RW=True)]
+        )
+        me["Config"].update(
+            Image="ghcr.io/example/allmachine:latest",
+            Labels={WORKDIR: "/srv/stack"},
+            Env=["PROJECT_GID=3000"],
+        )
+        created = []
+        inner = self.module.engine
+
+        def engine(method, path, body=None, *, missing=False):
+            if method == "GET" and path.startswith("/containers/") and path.endswith("/json"):
+                return me
+            if path.startswith("/containers/create"):
+                created.append(body)
+            return inner(method, path, body, missing=missing)
+
+        self.c.ensure_dashboard()
+        commit = "d" * 40
+        host = dict(
+            SELF_DEPLOY_SOURCE="/storage/nas/Allmachine",
+            SELF_DEPLOY_DOCKER="/usr/bin/docker",
+            SELF_DEPLOY_PLUGINS="/usr/libexec/docker/cli-plugins",
+        )
+        with patch.object(self.module, "engine", engine):
+            with self.assertRaisesRegex(ValueError, "SELF_DEPLOY_SOURCE"):
+                self.c.perform(dict(op="deploy", commit=commit))
+            with patch.dict(os.environ, host):
+                self.assertTrue(self.c.perform({"op": "abilities"})["deploy"])
+                self.c.perform(dict(op="deploy", commit=commit))
+                # Signed updates stay a host action in this layout.
+                with self.assertRaises(ValueError):
+                    self.c.perform(dict(op="update", manifest="e30=", signature="AAAA"))
+        runner = created[-1]
+        for item in (
+            "DEPLOY_SINGLE=1",
+            "DEPLOY_IMAGE=ghcr.io/example/allmachine:latest",
+            "DEPLOY_DASHBOARD=allmachine-dashboard",
+            "DEPLOY_COMMIT=" + commit,
+            "DEPLOY_WORKDIR=/srv/stack",
+        ):
+            self.assertIn(item, runner["Env"])
+        targets = {m["Target"]: m.get("Source") for m in runner["HostConfig"]["Mounts"]}
+        self.assertEqual(targets["/config"], "/srv/allmachine/data")
+        self.assertEqual(
+            targets["/run/allmachine-desktops"], "/srv/allmachine/data/run/desktops"
+        )
+        self.assertEqual(targets["/srv/stack"], "/srv/stack")
+        self.assertIn("/var/run/docker.sock", targets)
 
     def test_extra_fields_and_other_operations_are_refused(self):
         with self.assertRaises(ValueError):

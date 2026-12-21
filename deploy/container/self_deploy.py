@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -38,17 +39,26 @@ def report(step=None, **more):
     tmp.replace(STATUS)
 
 
-def run(*command, cwd=None, reader=None, capture=False, timeout=1800):
+def run(*command, cwd=None, reader=None, capture=False, timeout=1800, stdin=None):
     """Run one program. reader carries the account that may read the source."""
-    result = subprocess.run(
-        command,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=None if capture else subprocess.STDOUT,
-        timeout=timeout,
-        **(reader or {}),
-    )
+    source = open(stdin, "rb") if stdin else None
+    try:
+        result = subprocess.run(
+            command,
+            cwd=cwd,
+            stdin=source or subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=None if capture else subprocess.STDOUT,
+            timeout=timeout,
+            **(reader or {}),
+        )
+    finally:
+        if source:
+            source.close()
+    return finish(command, result, capture)
+
+
+def finish(command, result, capture):
     if not capture:
         lines = result.stdout.decode(errors="replace").splitlines()
         state["log"].extend(line[:240] for line in lines[-25:])
@@ -196,7 +206,118 @@ def update():
     replace(workdir, owner, backup, tag, build=False)
 
 
+def image_id(name):
+    return run(
+        "docker", "inspect", "--format", "{{.Id}}", name, capture=True, timeout=30
+    ).decode().strip()  # fmt: skip
+
+
+def healthy(name, image, seconds=240):
+    """Wait for a container to be running the given image and report healthy."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            out = run(
+                "docker", "inspect", "--format", "{{.Image}} {{.State.Health.Status}}",
+                name, capture=True, timeout=30,
+            )  # fmt: skip
+            if out.decode().split() == [image, "healthy"]:
+                return True
+        except (RuntimeError, subprocess.TimeoutExpired):
+            pass  # Not created yet, or being replaced.
+        time.sleep(3)
+    return False
+
+
+def single():
+    """Redeploy a single-container installation from one commit.
+
+    Builds the image the manager was started from, under the same name, and
+    has Compose start the manager again. The new manager replaces the
+    dashboard. If the dashboard is not healthy afterwards, the previous image
+    is put back the same way.
+    """
+    commit = os.environ["DEPLOY_COMMIT"]
+    source = os.environ["DEPLOY_SOURCE"]
+    image = os.environ["DEPLOY_IMAGE"]
+    dashboard = os.environ["DEPLOY_DASHBOARD"]
+    workdir = Path(os.environ["DEPLOY_WORKDIR"])
+    if not re.fullmatch("[0-9a-f]{40}", commit) or not workdir.is_absolute():
+        raise SystemExit("Invalid deployment request.")
+    reader = (
+        dict(
+            user=1000,
+            group=1000,
+            extra_groups=[int(os.environ.get("PROJECT_GID", "1000"))],
+        )
+        if os.getuid() == 0
+        else {}
+    )
+    report("Checking the commit", commit=commit, started=int(time.time()))
+    run(
+        "git", "-c", "safe.directory=*", "-C", source, "cat-file", "-e",
+        commit + "^{commit}", reader=reader,
+    )  # fmt: skip
+    folder = Path("/config/backups")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=folder))
+    tag = "allmachine:before-deploy-" + commit[:8]
+    report("Backing up the running release", backup="backups/" + backup.name)
+    for name in ("compose.yaml", "compose.override.yaml", ".env"):
+        if (workdir / name).is_file():
+            shutil.copy2(workdir / name, backup / name)
+    database = Path("/config/data/jobs.sqlite")
+    if database.is_file():
+        origin = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        copy = sqlite3.connect(backup / "jobs.sqlite")
+        with copy:
+            origin.backup(copy)
+        copy.close()
+        origin.close()
+    previous = image_id(image)
+    run("docker", "tag", image, tag)
+    report("Building the image")
+    archive = run(
+        "git", "-c", "safe.directory=*", "-C", source, "archive", "--format=tar",
+        commit, reader=reader, capture=True,
+    )  # fmt: skip
+    with tempfile.NamedTemporaryFile(suffix=".tar") as pack:
+        pack.write(archive)
+        pack.flush()
+        run("docker", "build", "-q", "-t", image, "-f", "Dockerfile", "-", stdin=pack.name)
+    (Path("/config") / "RELEASE").write_text(commit + "\n")
+    try:
+        report("Replacing the manager and the dashboard")
+        compose(workdir, "up", "-d", "--wait", timeout=600)
+        # The old dashboard is healthy too until the new manager replaces it.
+        if not healthy(dashboard, image_id(image)):
+            raise RuntimeError("dashboard not healthy")
+    except (RuntimeError, subprocess.TimeoutExpired):
+        report("Putting the previous release back")
+        run("docker", "tag", tag, image)
+        try:
+            compose(workdir, "up", "-d", "--wait", timeout=600)
+            if not healthy(dashboard, previous):
+                raise RuntimeError("dashboard not healthy")
+        except (RuntimeError, subprocess.TimeoutExpired):
+            report(
+                "The previous release did not start either. Repair it on the host.",
+                state="failed",
+                finished=int(time.time()),
+            )
+            raise SystemExit(2) from None
+        report(
+            "The new release failed. The previous one is running again.",
+            state="rolled back",
+            finished=int(time.time()),
+        )
+        raise SystemExit(1) from None
+    report("Deployed", state="succeeded", finished=int(time.time()))
+
+
 def main():
+    if os.environ.get("DEPLOY_SINGLE") == "1":
+        return single()
     commit = os.environ["DEPLOY_COMMIT"]
     source = os.environ["DEPLOY_SOURCE"]
     workdir = Path(os.environ["DEPLOY_WORKDIR"])

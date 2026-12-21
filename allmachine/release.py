@@ -49,6 +49,7 @@ SERVER_CHANGES = (
             "Where the host sets ALLOW_NFS_MOUNTS=1, administrators attach NFS shares from Settings → Storage. Each share is tried first, so an unreachable NAS never holds up the dashboard.",
             "One image for every installation: the bundled profile is retired, and Codex, Claude Desktop and Hermes are chosen per cloud desktop.",
             "Administrators see a warning in the server panel when the container holding the Docker socket is not locked down.",
+            "Redeploying from a Development cloud desktop works in the single-container layout too.",
         ),
     ),
     (

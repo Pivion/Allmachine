@@ -146,10 +146,14 @@ def release_runner(project, image, server, me, settings, bus, label, env, extra=
                     Target="/usr/local/lib/docker/cli-plugins",
                     ReadOnly=True,
                 ),
-                dict(
+                # Where the result is reported. A host folder in the
+                # single-container layout, a volume otherwise.
+                dict(Type="bind", Source=bus, Target="/run/allmachine-desktops")
+                if bus.startswith("/")
+                else dict(
                     Type="volume",
                     Source=bus,
-                    Target=str(BUS),
+                    Target="/run/allmachine-desktops",
                     VolumeOptions=dict(NoCopy=True),
                 ),
             ],
@@ -701,13 +705,24 @@ class Controller:
 
     def release(self, build):
         """Start the one release container. build receives the dashboard and this container."""
-        if self.single:
-            raise ValueError(
-                "Update a single-container installation on the host: docker compose pull, then docker compose up -d."
-            )
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         server = self.dashboard()
         payload = build(server, me)
+        if self.single:
+            # One container to replace: this one. The runner rebuilds the image
+            # this container was started from, under the same name, and asks
+            # Compose to start it again. The new manager replaces the dashboard.
+            name = me["Config"]["Image"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,200}", name) or "@" in name:
+                raise ValueError("This container was not started from a named image.")
+            payload["Env"] += [
+                "DEPLOY_SINGLE=1",
+                "DEPLOY_IMAGE=" + name,
+                "DEPLOY_DASHBOARD=" + self.container + "-dashboard",
+            ]
+            payload["HostConfig"]["Mounts"].append(
+                dict(Type="bind", Source=single.config_source(me), Target="/config")
+            )
         for old in series({OWNER: self.project}):
             if DEPLOY not in (old.get("Labels") or {}):
                 continue
@@ -730,6 +745,10 @@ class Controller:
         return result
 
     def update(self, manifest, signature):
+        if self.single:
+            raise ValueError(
+                "Update a single-container installation on the host: docker compose pull, then docker compose up -d."
+            )
         result = self.release(
             lambda server, me: updating(
                 self.project,
@@ -760,8 +779,7 @@ class Controller:
             # What the host operator switched on, for the dashboard to explain.
             result = dict(
                 update=os.environ.get("SELF_UPDATE", "") == "1" and not self.single,
-                deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", ""))
-                and not self.single,
+                deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
                 single=self.single,
                 warnings=self.warnings,
                 nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",

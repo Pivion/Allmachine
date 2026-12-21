@@ -209,3 +209,138 @@ class DeployRun(unittest.TestCase):
                 self_deploy.main()
         self.assertEqual((self.work / "app" / "main.py").read_text(), "old\n")
         self.assertEqual(self.calls, [])
+
+
+class SingleLayoutRun(unittest.TestCase):
+    """Redeploying a single-container installation, with Docker replaced."""
+
+    def setUp(self):
+        import sqlite3
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.source, self.work, self.config = base / "source", base / "stack", base / "config"
+        for folder in (self.source, self.work, self.config / "data"):
+            folder.mkdir(parents=True)
+        (self.work / "compose.yaml").write_text("services: {}\n")
+        sqlite3.connect(self.config / "data" / "jobs.sqlite").executescript(
+            "create table t(x); insert into t values(7);"
+        )
+
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(self.source), *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=dict(
+                    os.environ,
+                    GIT_AUTHOR_NAME="t",
+                    GIT_AUTHOR_EMAIL="t@example.com",
+                    GIT_COMMITTER_NAME="t",
+                    GIT_COMMITTER_EMAIL="t@example.com",
+                ),
+            ).stdout.strip()
+
+        git("init", "-q")
+        (self.source / "Dockerfile").write_text("FROM scratch\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "one")
+        self.commit = git("rev-parse", "HEAD")
+        self.calls = []
+        self.breaks = set()
+        self.tags = {"example/allmachine:latest": "sha256:old"}
+        self.running = "sha256:old"
+        real = self_deploy.run
+
+        def run(*command, **options):
+            if command[0] != "docker":
+                return real(*command, **options)
+            line = " ".join(command)
+            self.calls.append(line)
+            for marker in list(self.breaks):
+                if marker in line:
+                    self.breaks.discard(marker)
+                    raise RuntimeError("docker failed")
+            if command[1] == "tag":
+                self.tags[command[3]] = self.tags[command[2]]
+            if command[1] == "build":
+                self.built = Path(options["stdin"]).stat().st_size
+                self.tags["example/allmachine:latest"] = "sha256:new"
+            if command[1] == "compose":
+                # The new manager replaces the dashboard with its own image.
+                self.running = self.tags["example/allmachine:latest"]
+            if command[1] == "inspect" and "{{.Id}}" in command:
+                return self.tags[command[-1]].encode()
+            if command[1] == "inspect":
+                state = "unhealthy" if self.running in self.sick else "healthy"
+                return (self.running + " " + state).encode()
+            return b""
+
+        self.sick = set()
+        for patcher in (
+            patch.object(self_deploy, "run", run),
+            patch.object(self_deploy, "STATUS", base / "deploy.json"),
+            patch.object(self_deploy, "state", dict(state="running", step="", log=[])),
+            patch.object(self_deploy, "Path", self.rooted(base)),
+            patch.object(self_deploy.time, "sleep"),
+            patch.dict(
+                os.environ,
+                dict(
+                    DEPLOY_SINGLE="1",
+                    DEPLOY_COMMIT=self.commit,
+                    DEPLOY_SOURCE=str(self.source),
+                    DEPLOY_WORKDIR=str(self.work),
+                    DEPLOY_IMAGE="example/allmachine:latest",
+                    DEPLOY_DASHBOARD="allmachine-dashboard",
+                ),
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.status = lambda: json.loads((base / "deploy.json").read_text())
+
+    def rooted(self, base):
+        """Send the script's /config to a temporary folder."""
+        config = self.config
+
+        def path(*parts):
+            made = Path(*parts)
+            text = str(made)
+            if text == "/config" or text.startswith("/config/"):
+                return config / text[len("/config") :].lstrip("/")
+            return made
+
+        return path
+
+    def test_builds_restarts_and_keeps_a_backup(self):
+        self_deploy.main()
+        self.assertEqual(self.status()["state"], "succeeded")
+        self.assertGreater(self.built, 0)
+        self.assertEqual(self.running, "sha256:new")
+        self.assertEqual((self.config / "RELEASE").read_text().strip(), self.commit)
+        backup = self.config / self.status()["backup"]
+        self.assertEqual((backup / "compose.yaml").read_text(), "services: {}\n")
+        import sqlite3
+
+        saved = sqlite3.connect(backup / "jobs.sqlite").execute("select x from t").fetchone()
+        self.assertEqual(saved, (7,))
+        self.assertEqual(self.tags["allmachine:before-deploy-" + self.commit[:8]], "sha256:old")
+
+    def test_unhealthy_dashboard_brings_the_old_image_back(self):
+        self.sick.add("sha256:new")
+        with patch.object(self_deploy.time, "monotonic", side_effect=iter(range(0, 100000, 60))):
+            with self.assertRaises(SystemExit) as stop:
+                self_deploy.main()
+        self.assertEqual(stop.exception.code, 1)
+        self.assertEqual(self.status()["state"], "rolled back")
+        self.assertEqual(self.tags["example/allmachine:latest"], "sha256:old")
+        self.assertEqual(self.running, "sha256:old")
+
+    def test_failed_build_leaves_everything_running(self):
+        self.breaks.add("docker build")
+        with self.assertRaises(RuntimeError):
+            self_deploy.main()
+        self.assertEqual(self.running, "sha256:old")
+        self.assertFalse(any("compose" in call for call in self.calls))

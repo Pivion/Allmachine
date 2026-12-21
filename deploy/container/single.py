@@ -29,6 +29,44 @@ EXPECTED = (
 )
 
 
+NFS = "lt.allmachine.nfs"
+SHARE_LIMIT = 8
+
+
+def share(project, key, server, export):
+    """The Docker volume for one NFS share. Returns (volume name, payload).
+
+    Only a server and an export path are accepted, both strictly shaped, and
+    the mount options are fixed here. Nothing else reaches Docker.
+    """
+    if not isinstance(key, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,30}", key):
+        raise ValueError("Name the share with lowercase letters, digits and hyphens.")
+    host = r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?"
+    if not isinstance(server, str) or not re.fullmatch(host, server) or ".." in server:
+        raise ValueError("Enter the NAS hostname or IPv4 address.")
+    if (
+        not isinstance(export, str)
+        or not re.fullmatch(SAFE_PATH, export)
+        or ".." in export.split("/")
+        or len(export) > 512
+    ):
+        raise ValueError("Enter the export path, such as /tank/projects.")
+    name = f"{project}_nfs-{key}"
+    return name, dict(
+        Name=name,
+        Driver="local",
+        DriverOpts=dict(
+            type="nfs", o=f"addr={server},nfsvers=4,rw,hard", device=":" + export
+        ),
+        Labels={
+            "lt.allmachine.project": project,
+            NFS: key,
+            NFS + ".server": server,
+            NFS + ".export": export,
+        },
+    )
+
+
 def is_single(me):
     """Whether this manager was started alone, with a data folder at /config."""
     return any(m["Destination"] == CONFIG for m in me.get("Mounts") or [])
@@ -125,8 +163,12 @@ def missing_hardening(me):
     return found
 
 
-def dashboard(project, image, me, name):
-    """The dashboard container for this installation. Returns (name, payload, network)."""
+def dashboard(project, image, me, name, shares=()):
+    """The dashboard container for this installation. Returns (name, payload, network).
+
+    shares lists (id, volume name) for NFS shares the host allowed and an
+    administrator attached.
+    """
     values = settings(me)
     source = config_source(me)
     mounts = [
@@ -151,6 +193,16 @@ def dashboard(project, image, me, name):
             raise ValueError("Unsupported storage mapping.")
         item["ReadOnly"] = not mount.get("RW", True)
         mounts.append(item)
+    for key, volume in sorted(shares):
+        mounts.append(
+            dict(
+                Type="volume",
+                Source=volume,
+                Target="/storage/extra/nas/" + key,
+                ReadOnly=False,
+                VolumeOptions=dict(NoCopy=True),
+            )
+        )
     devices = [
         dict(PathOnHost=g, PathInContainer=g, CgroupPermissions="rw")
         for g in values["gpus"]

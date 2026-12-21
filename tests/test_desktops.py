@@ -772,6 +772,35 @@ class DesktopIntegration(unittest.TestCase):
             self.c.get("/api/settings").json()["server_update"]["channel"], "stable"
         )
 
+    def test_nfs_shares_are_attached_by_administrators_through_the_manager(self):
+        sent = []
+        host = dict(update=False, deploy=False, single=True, warnings=[], nfs=True, shares=[])
+
+        def manager(request):
+            sent.append(request)
+            return dict(host) if request["op"] == "abilities" else {}
+
+        share = dict(op="attach", id="media", server="nas.lan", export="/tank/projects")
+        with patch.object(self.d, "call", side_effect=manager):
+            self.post("nfs", share, 403, self.op)
+            self.post("nfs", dict(op="mount", id="media"), 400)
+            reply = self.post("nfs", share).json()
+            self.assertEqual(
+                sent[-2],
+                dict(op="nfs-attach", id="media", server="nas.lan", export="/tank/projects"),
+            )
+            self.assertTrue(reply["nfs"])
+            self.assertNotIn("until", reply)
+            self.assertEqual(self.c.get("/api/settings").json()["host"]["single"], True)
+            # A share that a project location uses cannot be pulled out from under it.
+            storage = self.app.state.queue.storage
+            with patch.object(
+                storage, "locations", [dict(kind="nas/media", folder="", name="Media")]
+            ):
+                self.post("nfs", dict(op="detach", id="media"), 409)
+            self.post("nfs", dict(op="detach", id="media"))
+            self.assertEqual(sent[-2], dict(op="nfs-detach", id="media"))
+
     def test_only_a_development_desktop_can_ask_for_a_deployment(self):
         create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
         key = self.post("desktops", create).json()["id"]

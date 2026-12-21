@@ -364,6 +364,25 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 return {}
         return abilities
 
+    def nfs_share(body):
+        """Attach or detach an NFS share through the manager. Administrators only."""
+        op = body.get("op")
+        if op not in ("attach", "detach"):
+            raise HTTPException(400, "Invalid storage action.")
+        key = body.get("id")
+        if op == "detach" and any(
+            item["kind"] == "nas/" + str(key) for item in storage.locations
+        ):
+            raise HTTPException(
+                409, "Remove the project locations that use this share first."
+            )
+        request = dict(op="nfs-" + op, id=key)
+        if op == "attach":
+            request.update(server=body.get("server"), export=body.get("export"))
+        managed.call(request)
+        abilities["until"] = 0
+        return {k: v for k, v in host_abilities().items() if k != "until"}
+
     def server_update(body):
         op = body.get("op")
         try:
@@ -787,6 +806,13 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin and site.secure
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
+                        host=await run_in_threadpool(
+                            lambda: {
+                                k: v for k, v in host_abilities().items() if k != "until"
+                            }
+                        )
+                        if admin and managed
+                        else {},
                         server_update=await run_in_threadpool(
                             lambda: releases.describe(host_abilities(), customized)
                         )
@@ -1058,6 +1084,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 # Finish the HTTP response before the supervisor stops this container.
                 asyncio.get_running_loop().call_later(1, graphics.restart)
             return JSONResponse(dict(restarting=changed))
+        if action == "nfs" and managed:
+            return JSONResponse(await run_in_threadpool(nfs_share, body))
         if action == "server-update" and releases:
             return JSONResponse(await run_in_threadpool(server_update, body))
         if action == "configure":

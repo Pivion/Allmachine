@@ -43,6 +43,7 @@ ADDS = dict(
         ("POST", action)
         for action in (
             "configure",
+            "nfs",
             "server-update",
             "manage",
             "storage",

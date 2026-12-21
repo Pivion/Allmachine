@@ -224,6 +224,9 @@ function draw() {
     server?.system?.os||"",
   ].filter(Boolean).join(" · ");
   $("#serverUsage").textContent=server?resourceSummary(server):"";
+  // The container holding the Docker socket should be locked down.
+  const loose=(adminLoaded&&adminData?.host?.warnings)||[];
+  $("#serverWarnings").textContent=loose.length?"Security: "+loose.join(" · "):"";
   const needStorage=!!server&&!current.storage&&!demo&&admin;
   const update=adminLoaded?adminData?.server_update:null;
   const fresh=update?.available?.version||"";

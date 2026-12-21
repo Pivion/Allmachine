@@ -363,6 +363,10 @@ class Controller:
         if self.single:
             self.bus = single.config_source(me) + "/run/desktops"
             self.warnings = single.missing_hardening(me)
+            # NFS shares that would not mount, left out until someone retries.
+            self.unreachable = set()
+            self.detaching = set()
+            self.kick = threading.Event()
             for line in self.warnings:
                 print("Warning:", line, flush=True)
         else:
@@ -389,11 +393,64 @@ class Controller:
             raise RuntimeError("Expected one running Allmachine dashboard.")
         return engine("GET", "/containers/" + found[0]["Id"] + "/json")
 
-    def ensure_dashboard(self):
+    def shares(self):
+        """NFS shares attached to this installation, from their volumes' labels."""
+        filters = json.dumps({"label": [OWNER + "=" + self.project]})
+        found = engine("GET", "/volumes?" + urlencode({"filters": filters}))
+        result = []
+        for item in found.get("Volumes") or []:
+            tags = item.get("Labels") or {}
+            if single.NFS in tags and item["Name"] == f"{self.project}_nfs-{tags[single.NFS]}":
+                result.append(
+                    dict(
+                        id=tags[single.NFS],
+                        volume=item["Name"],
+                        server=tags.get(single.NFS + ".server", ""),
+                        export=tags.get(single.NFS + ".export", ""),
+                    )
+                )
+        return sorted(result, key=lambda item: item["id"])
+
+    def nfs(self, request):
+        """Attach or detach one NFS share. Only where the host allowed it."""
+        if not self.single:
+            raise ValueError("NFS shares need the single-container layout.")
+        if os.environ.get("ALLOW_NFS_MOUNTS", "") != "1":
+            raise ValueError(
+                "Attaching NFS shares is off on this host. Set ALLOW_NFS_MOUNTS=1 on the allmachine container."
+            )
+        current = {item["id"]: item for item in self.shares()}
+        key = request.get("id")
+        if request["op"] == "nfs-attach":
+            name, payload = single.share(
+                self.project, key, request.get("server"), request.get("export")
+            )
+            if key in current:
+                raise ValueError("A share with this name is already attached.")
+            if len(current) >= single.SHARE_LIMIT:
+                raise ValueError("Share limit reached.")
+            engine("POST", "/volumes/create", payload)
+            self.detaching.discard(key)
+        else:
+            if key not in current:
+                raise ValueError("No share has this name.")
+            self.detaching.add(key)
+        # Every change is a reason to try unreachable shares again.
+        self.unreachable.clear()
+        self.kick.set()
+        return {}
+
+    def ensure_dashboard(self, without=frozenset()):
         """Create, replace or start the dashboard so it matches this installation."""
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
+        skip = self.unreachable | self.detaching | without
+        attached = [
+            (item["id"], item["volume"])
+            for item in self.shares()
+            if item["id"] not in skip
+        ]
         name, payload, network = single.dashboard(
-            self.project, self.image, me, self.container
+            self.project, self.image, me, self.container, attached
         )
         mark = payload["Labels"][single.SPEC]
         current = [
@@ -434,10 +491,33 @@ class Controller:
                     "/networks/" + network + "/connect",
                     dict(Container=new, EndpointConfig=dict(Aliases=[self.container])),
                 )
-            engine("POST", "/containers/" + new + "/start")
+            try:
+                engine("POST", "/containers/" + new + "/start")
+            except (RuntimeError, OSError):
+                if not attached:
+                    raise
+                # Docker mounts a share when the container starts. An
+                # unreachable NAS must not keep the dashboard down: start
+                # without the shares and report them.
+                engine("DELETE", "/containers/" + new + "?force=1")
+                self.unreachable.update(key for key, _ in attached)
+                print(
+                    "NFS shares could not be mounted and were left out:",
+                    ", ".join(sorted(self.unreachable)),
+                    flush=True,
+                )
+                return self.ensure_dashboard(without)
             print("Dashboard started from", source, flush=True)
         elif keep["State"] != "running":
             engine("POST", "/containers/" + keep["Id"] + "/start")
+        # A detached share's volume goes once nothing uses it any more.
+        for item in self.shares():
+            if item["id"] in self.detaching:
+                try:
+                    engine("DELETE", "/volumes/" + item["volume"])
+                    self.detaching.discard(item["id"])
+                except RuntimeError:
+                    pass  # A cloud desktop still has it. Tried again later.
 
     def supervise(self):
         """Keep the dashboard present. Errors are reported and tried again."""
@@ -451,7 +531,11 @@ class Controller:
                 if text != last:
                     print("Dashboard not started.", text, flush=True)
                 last = text
-            time.sleep(15)
+            # A storage change asks for an immediate look, after a moment for
+            # the dashboard to answer the request that caused it.
+            if self.kick.wait(15):
+                self.kick.clear()
+                time.sleep(2)
 
     def owned(self):
         result = {}
@@ -601,13 +685,37 @@ class Controller:
             return self.update(request["manifest"], request["signature"])
         if request == {"op": "abilities"}:
             # What the host operator switched on, for the dashboard to explain.
-            return dict(
+            result = dict(
                 update=os.environ.get("SELF_UPDATE", "") == "1" and not self.single,
                 deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", ""))
                 and not self.single,
                 single=self.single,
                 warnings=self.warnings,
+                nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",
+                shares=[],
             )
+            if self.single:
+                result["shares"] = [
+                    dict(
+                        id=item["id"],
+                        server=item["server"],
+                        export=item["export"],
+                        state="detaching"
+                        if item["id"] in self.detaching
+                        else "unreachable"
+                        if item["id"] in self.unreachable
+                        else "attached",
+                    )
+                    for item in self.shares()
+                ]
+            return result
+        if request.get("op") in ("nfs-attach", "nfs-detach") and set(request) <= {
+            "op",
+            "id",
+            "server",
+            "export",
+        }:
+            return self.nfs(request)
         if request == {"op": "list"}:
             return {
                 k: dict(

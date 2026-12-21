@@ -173,6 +173,18 @@
     <label>Location name<input id="locationName" maxlength="64" placeholder="Game projects"></label>
     <div id="changeStorage"></div>
     <div><button id="applyStorage" class="primary">Add location</button> <button id="cancelLocation" hidden>Cancel</button></div>
+    <div id="nfsPane" hidden>
+      <h3>NFS shares</h3>
+      <p id="nfsNote"></p>
+      <div id="nfsList"></div>
+      <form id="nfsForm" class="fields" hidden>
+        <label>Name<input name="id" required pattern="[a-z0-9][a-z0-9-]{0,30}" maxlength="31" placeholder="media" spellcheck="false" autocapitalize="off"></label>
+        <label>NAS server<input name="server" required maxlength="253" placeholder="nas.lan or 192.168.1.10" spellcheck="false" autocapitalize="off"></label>
+        <label class="wide">Export path<input name="export" required maxlength="512" placeholder="/tank/projects" spellcheck="false" autocapitalize="off"></label>
+        <small class="wide">Docker mounts the export with NFS version 4. The export must allow this server’s address; shares that need a password are mapped in on the host instead. The dashboard restarts for a few seconds to attach it. Then add a location above and choose it under Mapped folder.</small>
+        <button class="primary">Attach NFS share</button>
+      </form>
+    </div>
   </section>
   <section class="pane" id="users" hidden>
     <h2>Users</h2>
@@ -390,6 +402,7 @@
         <span id="serverState" class="hero-line"></span>
         <span id="serverUsage" class="hero-line"></span>
         <span id="count" class="hero-line"></span>
+        <span id="serverWarnings" class="hero-line" role="alert"></span>
         <div class="controls" id="serverActions" hidden></div>
       </div>
       <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">

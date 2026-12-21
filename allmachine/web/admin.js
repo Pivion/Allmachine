@@ -103,6 +103,7 @@ function renderAdmin(data){
   if(data.desktops)renderDesktops(data.desktops);
   if(data.graphics)renderGraphics(data.graphics);
   editLocation(null);
+  renderNfs();
   $("#locationList").replaceChildren(...data.locations.map((loc,i)=>{
     const row=el("div",undefined,"member");
     const info=el("div",undefined,"entryInfo");
@@ -315,6 +316,32 @@ function ipv4(value){
   const parts=value.split(".");
   return parts.length===4 && parts.every(n=>/^(0|[1-9]\d{0,2})$/.test(n)&&Number(n)<=255);
 }
+// NFS shares: only where the host set ALLOW_NFS_MOUNTS=1. The manager mounts them.
+function renderNfs(){
+  const host=adminData?.host||{};
+  $("#nfsPane").hidden=!host.single;
+  if(!host.single)return;
+  $("#nfsForm").hidden=!host.nfs;
+  $("#nfsNote").textContent=host.nfs?"Attach a share from a NAS so its folders can be chosen as project locations."
+    :"Attaching NFS shares from here is off. Whoever runs the host can allow it by adding ALLOW_NFS_MOUNTS=1 to the allmachine container. Folders the host maps in under /storage are always available above.";
+  $("#nfsList").replaceChildren(...(host.shares||[]).map(share=>{
+    const row=el("div",undefined,"member");
+    const state=({attached:"Attached",unreachable:"Could not be mounted · the server starts without it",detaching:"Detaching · still used by a cloud desktop"})[share.state]||share.state;
+    row.append(el("strong",share.id),el("small",share.server+":"+share.export+" · "+state));
+    if(host.nfs&&share.state!=="detaching")row.append(actionButton(share.state==="unreachable"?"Try again or detach":"Detach",async()=>{
+      if(!await ask("Detach the NFS share "+share.id+"? The files on the NAS are not touched. The dashboard restarts for a few seconds.","Detach"))return;
+      adminData.host=await request("nfs",{op:"detach",id:share.id});
+      renderNfs();
+    },"remove"));
+    return row;
+  }));
+}
+handleForm("#nfsForm",async v=>{
+  adminData.host=await request("nfs",{op:"attach",...v});
+  $("#nfsForm").reset();
+  renderNfs();
+  status("Attaching the share. The dashboard restarts in a few seconds.");
+});
 handleForm("#hostForm",v=>{
   if(!ipv4(v.bind_address)||v.lan_ip&&(!ipv4(v.lan_ip)||! /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v.lan_ip))||v.lan_port===8790)throw new Error("Check the IPv4 addresses and use a separate HTTPS port.");
   downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\nLAN_HTTPS_PORT="+v.lan_port+"\nPROJECT_GID="+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\n");

@@ -382,3 +382,6 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #updateNotes:empty{display:none}
 #updateState{font-weight:550;margin:10px 0 4px}
 #newsLicense{font-size:12px;opacity:.75;margin:0 0 10px}
+.hero #serverWarnings{color:#9a3412;font-weight:550}
+[data-theme=dark] .hero #serverWarnings{color:#fdba74}
+#nfsPane{margin-top:22px}

@@ -149,6 +149,196 @@ class Layout(unittest.TestCase):
         self.assertFalse(single.is_single({"Mounts": [SOCKET]}))
 
 
+class Shares(unittest.TestCase):
+    def test_only_a_server_and_an_export_reach_docker(self):
+        name, payload = single.share("allmachine", "media", "nas.lan", "/tank/projects")
+        self.assertEqual(name, "allmachine_nfs-media")
+        self.assertEqual(
+            payload["DriverOpts"],
+            dict(type="nfs", o="addr=nas.lan,nfsvers=4,rw,hard", device=":/tank/projects"),
+        )
+        self.assertEqual(payload["Labels"][single.NFS], "media")
+        for key, server, export in (
+            ("Media", "nas.lan", "/tank"),
+            ("a b", "nas.lan", "/tank"),
+            ("media", "nas.lan,nolock", "/tank"),
+            ("media", "nas.lan rw", "/tank"),
+            ("media", "-o", "/tank"),
+            ("media", "", "/tank"),
+            ("media", "nas.lan", "tank"),
+            ("media", "nas.lan", "/tank/../etc"),
+            ("media", "nas.lan", "/tank,exec"),
+            ("media", "nas.lan", "/tank projects"),
+            ("media", None, "/tank"),
+            (None, "nas.lan", "/tank"),
+        ):
+            with self.assertRaises(ValueError, msg=(key, server, export)):
+                single.share("allmachine", key, server, export)
+
+    def test_attached_shares_are_mounted_in_the_dashboard(self):
+        plain = single.dashboard("allmachine", "sha256:image", manager(), "allmachine")[1]
+        _, payload, _ = single.dashboard(
+            "allmachine", "sha256:image", manager(), "allmachine", [("media", "allmachine_nfs-media")]
+        )
+        mounts = {m["Target"]: m for m in payload["HostConfig"]["Mounts"]}
+        self.assertEqual(mounts["/storage/extra/nas/media"]["Source"], "allmachine_nfs-media")
+        self.assertEqual(mounts["/storage/extra/nas/media"]["Type"], "volume")
+        # Attaching or detaching a share replaces the dashboard.
+        self.assertNotEqual(plain["Labels"][single.SPEC], payload["Labels"][single.SPEC])
+
+
+class Attaching(unittest.TestCase):
+    """The manager's side, with Docker replaced by a small stand-in."""
+
+    def setUp(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+
+        from deploy.container import manager as module
+
+        self.module = module
+        self.volumes = {}
+        self.containers = {}
+        self.broken = set()
+        self.calls = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+
+        def engine(method, path, body=None, *, missing=False):
+            self.calls.append((method, path.split("?")[0]))
+            if path.startswith("/containers/") and path.endswith("/json") and method == "GET":
+                return manager()
+            if path.startswith("/volumes?"):
+                return dict(Volumes=list(self.volumes.values()))
+            if path == "/volumes/create":
+                self.volumes[body["Name"]] = dict(Name=body["Name"], Labels=body["Labels"])
+                return {}
+            if method == "DELETE" and path.startswith("/volumes/"):
+                del self.volumes[path.split("/")[-1]]
+                return {}
+            if path.startswith("/containers/json"):
+                return list(self.containers.values())
+            if path.startswith("/containers/create"):
+                key = "c%d" % (len(self.calls))
+                self.containers[key] = dict(
+                    Id=key,
+                    State="created",
+                    ImageID="sha256:image",
+                    Labels=body["Labels"],
+                    Mounts=body["HostConfig"]["Mounts"],
+                )
+                return dict(Id=key)
+            if method == "POST" and path.endswith("/start"):
+                item = self.containers[path.split("/")[2]]
+                used = {m["Source"] for m in item["Mounts"]}
+                if used & self.broken:
+                    raise RuntimeError("Docker returned 500.")
+                item["State"] = "running"
+                return {}
+            if method == "POST" and "/stop" in path:
+                self.containers[path.split("/")[2]]["State"] = "exited"
+                return {}
+            if method == "DELETE" and path.startswith("/containers/"):
+                del self.containers[path.split("/")[2].split("?")[0]]
+                return {}
+            raise AssertionError((method, path))
+
+        config = Path(tmp.name)
+        for patcher in (
+            patch.object(module, "engine", engine),
+            patch.object(module, "CONFIG", config),
+            patch.object(module.os, "chown"),
+            patch.dict(os.environ, dict(ALLOW_NFS_MOUNTS="1")),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.c = object.__new__(module.Controller)
+        self.c.single, self.c.project, self.c.container = True, "allmachine", "allmachine"
+        self.c.image, self.c.warnings = "sha256:image", []
+        self.c.unreachable, self.c.detaching = set(), set()
+        self.c.kick = threading.Event()
+
+    def running(self):
+        return [c for c in self.containers.values() if c["State"] == "running"]
+
+    def mounted(self):
+        return sorted(
+            m["Target"]
+            for c in self.running()
+            for m in c["Mounts"]
+            if m["Target"].startswith("/storage/extra")
+        )
+
+    def attach(self, key="media", **more):
+        return self.c.perform(
+            dict(op="nfs-attach", id=key, server="nas.lan", export="/tank", **more)
+        )
+
+    def test_off_unless_the_host_allows_it(self):
+        with patch.dict(os.environ, dict(ALLOW_NFS_MOUNTS="")):
+            with self.assertRaisesRegex(ValueError, "ALLOW_NFS_MOUNTS"):
+                self.attach()
+            self.assertFalse(self.c.perform({"op": "abilities"})["nfs"])
+        self.assertEqual(self.volumes, {})
+        self.assertTrue(self.c.perform({"op": "abilities"})["nfs"])
+
+    def test_attach_replaces_the_dashboard_and_detach_removes_the_volume(self):
+        self.c.ensure_dashboard()
+        first = self.running()[0]["Id"]
+        self.assertEqual(self.mounted(), [])
+        self.attach()
+        self.assertTrue(self.c.kick.is_set())
+        with self.assertRaises(ValueError):
+            self.attach()
+        self.c.ensure_dashboard()
+        self.assertEqual(self.mounted(), ["/storage/extra/nas/media"])
+        self.assertNotEqual(self.running()[0]["Id"], first)
+        same = self.running()[0]["Id"]
+        self.c.ensure_dashboard()
+        self.assertEqual(self.running()[0]["Id"], same)
+        share = self.c.perform({"op": "abilities"})["shares"]
+        self.assertEqual(
+            share, [dict(id="media", server="nas.lan", export="/tank", state="attached")]
+        )
+        self.c.perform(dict(op="nfs-detach", id="media"))
+        self.c.ensure_dashboard()
+        self.assertEqual(self.mounted(), [])
+        self.assertEqual(self.volumes, {})
+        with self.assertRaises(ValueError):
+            self.c.perform(dict(op="nfs-detach", id="media"))
+
+    def test_unreachable_share_does_not_keep_the_dashboard_down(self):
+        self.attach()
+        self.broken.add("allmachine_nfs-media")
+        self.c.ensure_dashboard()
+        self.assertEqual(len(self.running()), 1)
+        self.assertEqual(self.mounted(), [])
+        self.assertEqual(
+            self.c.perform({"op": "abilities"})["shares"][0]["state"], "unreachable"
+        )
+        # It stays as it is instead of restarting the dashboard in a loop.
+        same = self.running()[0]["Id"]
+        self.c.ensure_dashboard()
+        self.assertEqual(self.running()[0]["Id"], same)
+        # The share is still recorded, and the next storage change retries it.
+        self.assertIn("allmachine_nfs-media", self.volumes)
+        self.broken.clear()
+        self.attach("second")
+        self.c.ensure_dashboard()
+        self.assertEqual(
+            self.mounted(), ["/storage/extra/nas/media", "/storage/extra/nas/second"]
+        )
+
+    def test_extra_fields_and_other_operations_are_refused(self):
+        with self.assertRaises(ValueError):
+            self.attach(options="exec")
+        for server in ("nas.lan,nolock", "a b"):
+            with self.assertRaises(ValueError):
+                self.c.perform(dict(op="nfs-attach", id="x", server=server, export="/t"))
+        self.assertEqual(self.volumes, {})
+
+
 class EntryPoint(unittest.TestCase):
     def test_started_container_picks_its_part(self):
         def role(socket, config, **env):

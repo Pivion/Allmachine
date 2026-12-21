@@ -47,13 +47,6 @@ services:
   allmachine:                # the dashboard
     build:
       context: .
-      args:
-        # Optional. "clean" (default) is a plain Ubuntu desktop. "bundled"
-        # also downloads Codex, Claude Desktop and Hermes while building.
-        DESKTOP_PROFILE: ${DESKTOP_PROFILE:-clean}
-        # Optional. Extra Ubuntu packages for every cloud desktop,
-        # separated by spaces. Default: none.
-        APT_PACKAGES: ${APT_PACKAGES:-}
     image: allmachine:local
     restart: unless-stopped
     init: true

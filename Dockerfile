@@ -1,21 +1,5 @@
-ARG DESKTOP_PROFILE=clean
 FROM ghcr.io/selkies-project/selkies/desktop@sha256:71fc0a6836c60675ddb6d326e865de866178b5dd4964efc9229e59ab26278c41 AS base
 USER root
-FROM base AS bundled
-RUN set -eu; \
-    curl -fsSL --retry 3 https://downloads.claude.ai/claude-desktop/key.asc -o /usr/share/keyrings/claude-desktop-archive-keyring.asc; \
-    gpg --batch --show-keys --with-colons /usr/share/keyrings/claude-desktop-archive-keyring.asc | grep -q '^fpr:::::::::31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE:'; \
-    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' > /etc/apt/sources.list.d/claude-desktop.list; \
-    mkdir /tmp/app-sources; cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/claude-desktop.list /tmp/app-sources/; \
-    apt-get -o Dir::Etc::sourceparts=/tmp/app-sources -o Acquire::Retries=3 update; \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y claude-desktop build-essential pkg-config libsecret-1-0; \
-    apt-get clean
-RUN set -eu; \
-    curl --proto '=https' -fLsS --retry 3 https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb -o /tmp/chatgpt_amd64.deb; \
-    test "$(dpkg-deb -f /tmp/chatgpt_amd64.deb Package)" = chatgpt; \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y /tmp/chatgpt_amd64.deb; \
-    dpkg-query -W chatgpt claude-desktop; \
-    apt-get clean; rm -f /tmp/chatgpt_amd64.deb
 FROM base AS clean
 RUN mkdir /tmp/app-sources && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/app-sources/ && \
     apt-get -o Dir::Etc::sourceparts=/tmp/app-sources -o Acquire::Retries=3 update
@@ -28,7 +12,7 @@ RUN apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-g
     libgnutls28-dev nettle-dev libgmp-dev
 COPY deploy/container/wayland/ ./
 RUN sh build.sh
-FROM ${DESKTOP_PROFILE} AS runtime
+FROM clean AS runtime
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt sshfs; \
     apt-get clean; \
@@ -57,16 +41,6 @@ RUN set -eu; \
     tar xOf /tmp/fit.tgz package/lib/addon-fit.js > xterm/addon-fit.js; \
     tar xOf /tmp/fit.tgz package/LICENSE > xterm/addon-fit.LICENSE; \
     chmod -R a+rX xterm; rm /tmp/xterm.tgz /tmp/fit.tgz
-ARG DESKTOP_PROFILE
-ARG APT_PACKAGES=""
-ENV DESKTOP_PROFILE=$DESKTOP_PROFILE APT_PACKAGES=$APT_PACKAGES
-RUN set -eu; \
-    if [ -n "$APT_PACKAGES" ]; then \
-    python3 -c 'import os,re; names=os.environ["APT_PACKAGES"].split(); assert names and all(re.fullmatch("[a-z0-9][a-z0-9+.-]*",n) and not n.endswith("-") for n in names)' && \
-    mkdir /tmp/ubuntu-only && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu-only/ && \
-    apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only -o Acquire::Retries=3 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/ubuntu-only install -y --no-install-recommends $APT_PACKAGES && apt-get clean; \
-    fi
 COPY --from=wayland-helper /helper/wayland-helper.zip ./wayland-helper.zip
 COPY allmachine ./allmachine
 COPY deploy/container ./container

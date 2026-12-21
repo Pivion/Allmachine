@@ -1070,9 +1070,9 @@ class DesktopIntegration(unittest.TestCase):
                 "UPDATE preferences SET value=? WHERE name='desktops'",
                 (json.dumps({"main": old}),),
             )
-        apps = Desktops(self.path, self.gpu, bundled=True).items["main"]["options"][
-            "apps"
-        ]
-        self.assertIn("chatgpt", apps)
-        self.assertIn("claude-desktop", apps)
-        self.assertNotIn("hermes", apps)
+        apps = Desktops(self.path, self.gpu).items["main"]["options"]["apps"]
+        # Agents are chosen per desktop now. An old record gets the base
+        # desktop apps and none of the agents it never asked for.
+        self.assertIn("firefox", apps)
+        for agent in ("chatgpt", "claude-desktop", "hermes"):
+            self.assertNotIn(agent, apps)

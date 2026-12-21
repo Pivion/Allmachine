@@ -1,7 +1,6 @@
 """Application choices are package IDs. The catalog never contains shell commands."""
 
 import json
-import os
 import re
 import subprocess
 
@@ -160,16 +159,13 @@ def ubuntu_package(key):
 
 
 class Catalog:
-    def __init__(self, path, bundled):
+    def __init__(self, path):
         self.path = path
-        self.base = BASE | (BUNDLED if bundled else set())
+        # Agents and other vendor apps are choices per desktop, never part of
+        # the image: every installation runs the same one.
+        self.base = set(BASE)
         installed = self.installed = installed_packages()
         self.pinned = installed & (set(NAMES) - BASE - BUNDLED)
-        self.pinned.update(
-            k
-            for k in os.environ.get("APT_PACKAGES", "").split()
-            if valid_package(k) and k in installed and k not in BASE | BUNDLED
-        )
         from .accounts import transaction
 
         with transaction(path) as db:

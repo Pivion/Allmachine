@@ -14,7 +14,6 @@ from starlette.exceptions import HTTPException
 from .accounts import transaction
 from .common import label
 
-
 # Written into a folder when it is chosen as a project location. Allmachine
 # does not ask where a mapped folder comes from: a disk, a NAS mount, anything
 # the host maps in. This file is how it knows the folder is still the one that

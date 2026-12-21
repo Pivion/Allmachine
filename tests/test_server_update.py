@@ -236,7 +236,7 @@ class Installing(unittest.TestCase):
             "docker tag allmachine:before-update-99.0.0 allmachine:local", self.calls
         )
 
-    def test_refuses_forged_older_and_customised(self):
+    def test_refuses_forged_and_older_releases(self):
         body, _ = signed()
         with patch.dict(os.environ, dict(UPDATE_SIGNATURE=base64.b64encode(bytes(64)).decode())):
             with self.assertRaises(ValueError):
@@ -251,9 +251,5 @@ class Installing(unittest.TestCase):
         ):
             with self.assertRaises(SystemExit):
                 self_deploy.update()
-        (self.work / ".env").write_text("DESKTOP_PROFILE=bundled\n")
-        with self.assertRaises(SystemExit):
-            self_deploy.update()
-        self.assertIn("builds its own image", self.status()["step"])
         self.assertEqual(self.calls, [])
         self.assertEqual((self.work / "compose.yaml").read_text(), "old\n")

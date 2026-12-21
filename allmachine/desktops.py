@@ -31,11 +31,11 @@ def manager(request):
 
 
 class Desktops:
-    def __init__(self, path, graphics, call=manager, bundled=False):
+    def __init__(self, path, graphics, call=manager):
         self.path = path
         self.call = call
         self.nodes = graphics.nodes
-        self.catalog = Catalog(path, bundled)
+        self.catalog = Catalog(path)
         self.progress = None
         self.last_error = ""
         self.lock = threading.Lock()
@@ -66,7 +66,7 @@ class Desktops:
             )
         for item in self.items.values():
             if "apps" not in item["options"]:
-                item["options"].setdefault("hermes", bundled)
+                item["options"].setdefault("hermes", False)
             item["options"] = self.catalog.options(item["options"])
         self.save(self.items)
 

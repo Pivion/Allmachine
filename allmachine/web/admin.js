@@ -317,8 +317,7 @@ function ipv4(value){
 }
 handleForm("#hostForm",v=>{
   if(!ipv4(v.bind_address)||v.lan_ip&&(!ipv4(v.lan_ip)||! /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v.lan_ip))||v.lan_port===8790)throw new Error("Check the IPv4 addresses and use a separate HTTPS port.");
-  if(v.apt_packages && v.apt_packages.split(/ +/).some(n=>!/^[a-z0-9][a-z0-9+.-]*$/.test(n)||n.endsWith("-")))throw new Error("Enter Ubuntu package names separated by spaces.");
-  downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\nLAN_HTTPS_PORT="+v.lan_port+"\nPROJECT_GID="+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\nDESKTOP_PROFILE="+v.desktop_profile+"\nAPT_PACKAGES="+v.apt_packages+"\n");
+  downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\nLAN_HTTPS_PORT="+v.lan_port+"\nPROJECT_GID="+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\n");
 });
 handleForm("#bindForm",v=>{
   if(!/^\/[a-zA-Z0-9._ -]+(?:\/[a-zA-Z0-9._ -]+)*$/.test(v.path)||v.path.split("/").some(part=>part===".."||part==="."))throw new Error("Choose a specific absolute project directory.");

@@ -94,7 +94,7 @@ function desktopEditor(item){
     }
   };
   gpu.onchange();
-  $("#desktopFormNote").textContent=item?"Changing resources, applications or workspace access recreates this desktop. Files in its home are kept.":"Uses the installed "+adminData.container.desktop_profile+" image. Its home is persistent. A running desktop resumes after a host restart.";
+  $("#desktopFormNote").textContent=item?"Changing resources, applications or workspace access recreates this desktop. Files in its home are kept.":"Its home is persistent. A running desktop resumes after a host restart.";
   desktopDialog.showModal();
   desktopField("name").focus();
 }

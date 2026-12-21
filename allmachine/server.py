@@ -339,13 +339,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     queue.details = dict(
         version=running_version(),
         client_version=VERSION,
-        profile=config.get("desktop_profile", "clean"),
-        packages=config.get("apt_packages", "").split(),
     )
     managed = (
-        ManagedDesktops(
-            db_path, graphics, bundled=config.get("desktop_profile") == "bundled"
-        )
+        ManagedDesktops(db_path, graphics)
         if config.get("managed_desktops")
         else None
     )
@@ -390,10 +386,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             raise HTTPException(400, str(exc)) from exc
         return releases.describe(host_abilities(), customized)
 
-    customized = (
-        config.get("desktop_profile", "clean") not in ("", "clean")
-        or bool(config.get("apt_packages", "").split())
-    )
+    # Every installation runs the same image, so a published one always fits.
+    customized = False
     stream = (
         Desktop(accounts, sites, config.get("desktop_key", ""), managed)
         if managed or config.get("desktop_key")
@@ -810,8 +804,6 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin and graphics
                         else None,
                         container=dict(
-                            desktop_profile=config.get("desktop_profile", "clean"),
-                            apt_packages=config.get("apt_packages", ""),
                             project_gid=config.get("project_gid", 1000),
                             bind_address=config.get("bind_address", "127.0.0.1"),
                             lan_ip=config.get("lan_ip") or "",

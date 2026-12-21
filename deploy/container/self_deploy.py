@@ -143,19 +143,6 @@ def replace(workdir, owner, backup, tag, build):
     report("Deployed", state="succeeded", finished=int(time.time()))
 
 
-def settings(workdir):
-    """The host's .env as a dictionary, for the two values that shape the image."""
-    values = {}
-    try:
-        for line in (workdir / ".env").read_text().splitlines():
-            key, sep, value = line.partition("=")
-            if sep and not key.lstrip().startswith("#"):
-                values[key.strip()] = value.strip().strip("\"'")
-    except OSError:
-        pass
-    return values
-
-
 def update():
     """Install a published release: a signed manifest naming one image by digest."""
     from allmachine import selfupdate
@@ -175,14 +162,6 @@ def update():
         # A signed but older release is still not a way to go backwards.
         report(
             "Version " + version + " is not newer than the running one.",
-            state="failed",
-            finished=int(time.time()),
-        )
-        raise SystemExit(4)
-    host = settings(workdir)
-    if host.get("DESKTOP_PROFILE", "clean") not in ("", "clean") or host.get("APT_PACKAGES"):
-        report(
-            "This installation builds its own image (DESKTOP_PROFILE or APT_PACKAGES). Update it from source.",
             state="failed",
             finished=int(time.time()),
         )

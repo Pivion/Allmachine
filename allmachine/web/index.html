@@ -141,9 +141,7 @@
       <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
       <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
       <label>Bind address without LAN<input name="bind_address" required></label>
-      <label>Default image profile<select name="desktop_profile"><option value="clean">Clean desktop · no agents</option><option value="bundled">Codex, Claude Code and Hermes</option></select></label>
-      <label>Additional Ubuntu packages<input name="apt_packages" placeholder="git cmake ninja-build"></label>
-      <small class="wide">Use space-separated package names. Configure individual cloud desktops under Home → Cloud desktops → Recreate. Rebuilding keeps home folders and their user applications. Merge these lines into your .env beside compose.yaml, then run docker compose up -d --build. Changing the LAN IP generates a new certificate.</small>
+      <small class="wide">Merge these lines into your .env beside compose.yaml, then run docker compose up -d. Changing the LAN IP generates a new certificate. Apps are chosen per cloud desktop under Home → Cloud desktops.</small>
       <button class="primary">Download settings</button>
     </form>
     <h3>Attach a host folder</h3>

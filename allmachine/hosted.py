@@ -69,8 +69,6 @@ def main():
             **json.loads(os.environ["GRAPHICS"]),
             restart=lambda: os.kill(os.getpid(), signal.SIGTERM),
         ),
-        desktop_profile=os.environ.get("DESKTOP_PROFILE", "clean"),
-        apt_packages=os.environ.get("APT_PACKAGES", ""),
         lan_ip=lan_ip,
         lan_cert=public_cert,
         lan_port=int(os.environ.get("LAN_HTTPS_PORT", "8791")),

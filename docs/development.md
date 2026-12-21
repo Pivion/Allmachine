@@ -7,13 +7,13 @@ This guide is for people changing the code. [AGENTS.md](../AGENTS.md) has the sa
 - [The demo](#the-demo)
 - [Where things live](#where-things-live)
 - [Dashboard conventions](#dashboard-conventions)
-- [Launcher conventions](#launcher-conventions)
+- [Client conventions](#launcher-conventions)
 - [Releasing](#releasing)
 - [Deploying](#deploying)
 
 ## Set up
 
-Use Linux with Python 3.11 or newer. PySide6 enables the launcher tests; without it they are skipped.
+Use Linux with Python 3.11 or newer. PySide6 enables the client tests; without it they are skipped.
 
 ```sh
 python3 -m venv .venv
@@ -48,7 +48,7 @@ What the suite covers:
 | `tests/test_agent.py` | The desktop tool and worker jobs |
 | `tests/test_desktops.py` | Desktop settings and the manager protocol |
 | `tests/test_integrations.py` | Enrollment, the headless CLI and its updates |
-| `tests/test_linux_client.py` | The Qt launcher, the graphical CLI, pause and prompt behaviour |
+| `tests/test_linux_client.py` | The Qt client, the graphical CLI, pause and prompt behaviour |
 | `tests/test_shares.py`, `tests/test_workspace.py` | Folder sharing and storage |
 | `tests/test_setup.py` | First-run setup |
 
@@ -74,9 +74,9 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 | `allmachine/server.py`, `hosted.py` | Authenticated API, job queue, HTTP and LAN HTTPS listeners |
 | `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js` |
 | `allmachine/desktops.py`, `deploy/container/manager.py` | Desktop settings and the only service with the Docker socket |
-| `allmachine/linux.py`, `client.py` | Qt launcher and its connections |
+| `allmachine/linux.py`, `client.py` | Qt client and its connections |
 | `allmachine/headless.py`, `console_menu.py`, `desktop_cli.py` | The `allmachine` command for headless and graphical installs |
-| `allmachine/updates.py`, `download.py` | Version, change log, update verification and the launcher packages |
+| `allmachine/updates.py`, `download.py` | Version, change log, update verification and the client packages |
 | `allmachine/storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` | Server and client folders |
 | `allmachine/agent.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
 | `deploy/container/` | Scripts that run inside the containers |
@@ -90,19 +90,19 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 - **`settings()` reloads data, `openSettings()` shows the Settings view.** Home page actions call `settings("message")` so they stay on the home page.
 - **Plain DOM and CSS.** There is no build step and no framework. Support the light and dark themes in `style.css`.
 
-## Launcher conventions
+## Client conventions
 
 - **Never block the Qt thread.** Run slow work through `self.background(job, ok, fail)`.
 - **Stop services before disruptive actions with `pause_for()`.** It pauses the worker, remote desktop and terminal, asks, and resumes on cancel or failure. Prompts that paused something expire after `PROMPT_SECONDS`.
 - **Errors are sentences with a next step.** Raise `ValueError` or `OSError` with text the user can act on; connection failures go through `client.network_failure()`.
-- **The graphical and headless launchers share most features.** When you add a setting or command, add it to both parsers in `headless.parser()` and test both.
-- **Keep the update contract.** Installed launchers accept exactly the files in `updates.MODULES`. `download.py` folds extra modules into those files; do not add a seventh file.
+- **The graphical and headless clients share most features.** When you add a setting or command, add it to both parsers in `headless.parser()` and test both.
+- **Keep the update contract.** Installed clients accept exactly the files in `updates.MODULES`. `download.py` folds extra modules into those files; do not add a seventh file.
 - **Keep consent local.** Remote access defaults to off, and enabling it asks on the machine itself.
 
 ## Releasing
 
-1. Bump `VERSION` in `allmachine/updates.py` for any launcher change. A dashboard-only change does not need a bump.
-2. Add an entry at the top of `CHANGES` in the same file. The launcher's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
+1. Bump `VERSION` in `allmachine/updates.py` for any client change. A dashboard-only change does not need a bump.
+2. Add an entry at the top of `CHANGES` in the same file. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
 3. Run the checks above.
 4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes.
 

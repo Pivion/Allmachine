@@ -1,4 +1,4 @@
-"""Versioned Linux launcher updates from the configured HTTPS server."""
+"""Versioned Linux client updates from the configured HTTPS server."""
 
 import hashlib
 import io
@@ -15,9 +15,19 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.10"
-# Newest first. Shown in the launcher's Updates page and by allmachine update.
+VERSION = "0.6.11"
+# Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.6.11",
+        (
+            "Headless servers say when their service stops at logout and how to keep it running.",
+            "The Linux launcher is now called the client everywhere.",
+            "A registered PC is online whenever its client runs; nothing to enable.",
+            "One switch, Allow agent commands, replaces Enable worker plus a second checkbox.",
+            "Usage reporting moved to Preferences. Clients are shown as Wayland, Xorg or headless.",
+        ),
+    ),
     (
         "0.6.10",
         (
@@ -28,7 +38,7 @@ CHANGES = (
     (
         "0.6.9",
         (
-            "Updates page in the launcher with this change log.",
+            "Updates page in the client with this change log.",
             "Dashboard home shows desktops, machines, projects and every job.",
             "Machines and desktops are managed from their cards on the dashboard home page.",
         ),
@@ -57,7 +67,7 @@ CHANGES = (
     (
         "0.6.5",
         (
-            "allmachine command included with the graphical launcher.",
+            "allmachine command included with the graphical client.",
             "Live update status in the dashboard.",
             "Local choice to allow sudo in headless terminals.",
         ),
@@ -102,7 +112,7 @@ def version(value):
     if not isinstance(value, str) or not re.fullmatch(
         r"\d{1,8}\.\d{1,8}\.\d{1,8}", value
     ):
-        raise ValueError("Invalid launcher version.")
+        raise ValueError("Invalid client version.")
     return tuple(map(int, value.split(".")))
 
 
@@ -152,7 +162,7 @@ def describe(entries, installed=VERSION):
 
 def install(origin, info, base):
     if version(info["version"]) <= version(VERSION):
-        raise ValueError("A newer launcher is required.")
+        raise ValueError("A newer client is required.")
     data = read(origin, "launcher-update", MAX_SIZE)
     if hashlib.sha256(data).hexdigest() != info["sha256"]:
         raise ValueError("The server package changed. Check for updates again.")
@@ -194,7 +204,7 @@ def update_bar(root, frame, config):
     incoming = SimpleQueue()
     row = ttk.Frame(frame)
     row.pack(fill="x", pady=(12, 0))
-    caption = ttk.Label(row, text="Launcher " + VERSION)
+    caption = ttk.Label(row, text="Client " + VERSION)
     caption.pack(side="left")
     button = ttk.Button(row, text="Check for updates")
     button.pack(side="right")
@@ -225,7 +235,7 @@ def update_bar(root, frame, config):
                 root.destroy()
                 os.execv(sys.executable, [sys.executable, str(base / "run.py")])
             elif state == "error":
-                caption.configure(text="Launcher " + VERSION)
+                caption.configure(text="Client " + VERSION)
                 if not automatic:
                     messagebox.showwarning(
                         "Allmachine",
@@ -233,7 +243,7 @@ def update_bar(root, frame, config):
                         + value,
                     )
             elif value:
-                caption.configure(text="Launcher " + VERSION)
+                caption.configure(text="Client " + VERSION)
                 button.configure(
                     text="Update to " + value["version"], command=lambda: start(value)
                 )

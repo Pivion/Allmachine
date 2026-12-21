@@ -423,7 +423,7 @@ class AgentTests(unittest.TestCase):
                 with self.assertRaises(WebSocketDisconnect):
                     host.receive_bytes()
                 # Complete the host close handshake before TestClient cancels
-                # its ASGI task on context exit, as a real launcher would.
+                # its ASGI task on context exit, as a real client would.
                 host.close(1000)
                 for _ in range(100):
                     if "client" not in self.q.screens:

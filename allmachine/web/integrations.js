@@ -40,7 +40,7 @@ function integrationControls(){
   $("#copyInstall").hidden=!secure;
   $("#copyInstall").textContent=editing?"Save configuration":"Copy install command";
   $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":editing?
-    "The launcher applies changes on its next check. Disabling access can close an active session.":
+    "The client applies changes on its next check. Disabling access can close an active session.":
     (cli?(setup?"Starts a systemd user service where available. ":"")+"Use allmachine config-menu over SSH to manage this server.":
     "Run the command in a terminal on the Linux desktop. Find Allmachine in the application menu.");
 }
@@ -61,8 +61,6 @@ for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
 }
 $("#configureInstall").onchange=integrationControls;
 integrationForm.oninput=clearInstaller;
-installField("worker").onchange=()=>{if(!installField("worker").checked)installField("commands").checked=false;};
-installField("commands").onchange=()=>{if(installField("commands").checked)installField("worker").checked=true;};
 integrationForm.onsubmit=async event=>{
   event.preventDefault();
   const serial=++installSerial;
@@ -74,7 +72,7 @@ integrationForm.onsubmit=async event=>{
     if(editingDevice){
       await request("device-config",{machine:editingDevice.id,op:"configure",settings:services});
       integrationDialog.close();
-      await settings("Saved. Waiting for the launcher to apply changes.");
+      await settings("Saved. Waiting for the client to apply changes.");
       return;
     }
     const setup=$("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates}}:undefined;
@@ -100,8 +98,8 @@ function machineFolders(machine,data){
   const desktop=$("#allowDesktop");
   const recent=data && Date.now()/1000-data.seen<90;
   $("#folderMachine").textContent=machine.name+" · Folders";
-  $("#folderUser").textContent=data?"Signed in as "+data.user+" · Last seen "+new Date(data.seen*1000).toLocaleTimeString():"Waiting for a connected launcher";
-  note.textContent=!data?"Enable Remote configuration and sign in with folder access in the updated launcher. On a headless server, run allmachine login.":!recent?"Reconnect the launcher and refresh to add folders.": "Changes apply on the next launcher check. Refresh to see the latest status.";
+  $("#folderUser").textContent=data?"Signed in as "+data.user+" · Last seen "+new Date(data.seen*1000).toLocaleTimeString():"Waiting for a connected client";
+  note.textContent=!data?"Enable Remote configuration and sign in with folder access in the updated client. On a headless server, run allmachine login.":!recent?"Reconnect the client and refresh to add folders.": "Changes apply on the next client check. Refresh to see the latest status.";
   if(data?.requests.some(r=>r.status==="Install tools"))note.textContent="Install missing tools locally under Folders, or run allmachine tools --mount --publish on a headless client.";
   $("#closeFolders").onclick=()=>dialog.close();
   async function send(change){

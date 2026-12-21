@@ -616,6 +616,42 @@ class IntegrationTests(unittest.TestCase):
             0o600,
         )
 
+    def test_session_type_names_how_the_client_runs(self):
+        from allmachine import worker
+
+        for env, expected in [
+            (dict(WAYLAND_DISPLAY="wayland-1", DISPLAY=":1"), "wayland"),
+            (dict(XDG_SESSION_TYPE="wayland"), "wayland"),
+            (dict(DISPLAY=":0"), "x11"),
+            ({}, "headless"),
+        ]:
+            with patch.dict(os.environ, env, clear=True):
+                self.assertEqual(worker.session_type(), expected)
+                self.assertEqual(worker.system_details()["session"], expected)
+
+    def test_service_that_stops_at_logout_is_reported(self):
+        def loginctl(answer):
+            return patch.object(
+                headless.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=answer + "\n"),
+            )
+
+        with loginctl("no"):
+            self.assertIs(headless.stays_after_logout(), False)
+            with patch("sys.stderr", io.StringIO()) as err:
+                headless.linger_note()
+            self.assertIn("loginctl enable-linger", err.getvalue())
+        with loginctl("yes"):
+            self.assertIs(headless.stays_after_logout(), True)
+            with patch("sys.stderr", io.StringIO()) as err:
+                headless.linger_note()
+            self.assertEqual(err.getvalue(), "")
+        with loginctl(""):
+            self.assertIsNone(headless.stays_after_logout())
+        with patch.object(headless.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(headless.stays_after_logout())
+
     def test_cli_update_pins_server_and_keeps_settings(self):
         import hashlib
 
@@ -680,7 +716,7 @@ class IntegrationTests(unittest.TestCase):
                     session.receive_bytes()
                 with self.assertRaises(WebSocketDisconnect):
                     host.receive_bytes()
-                # Reply to the close frame as the launcher does. Exiting the
+                # Reply to the close frame as the client does. Exiting the
                 # test context before the relay unregisters cancels its task.
                 host.close(1000)
                 for _ in range(100):

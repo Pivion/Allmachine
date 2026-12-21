@@ -111,18 +111,19 @@ DEVICE_GRANTS = ("remote_config", "remote_updates")
 
 def device_settings(values, kind, *, install=False, grants=None):
     if kind not in ("client", "cli") or not isinstance(values, dict):
-        raise ValueError("Choose a Linux launcher.")
+        raise ValueError("Choose a Linux client.")
     flags = DEVICE_SWITCHES + (DEVICE_GRANTS if install else ())
     if set(values) != {*flags, "timeout"} or any(
         type(values[k]) is not bool for k in flags
     ):
-        raise ValueError("Check the launcher options.")
+        raise ValueError("Check the client options.")
     if type(values["timeout"]) is not int or not 0 <= values["timeout"] <= 86400:
         raise ValueError("Choose a command time limit from 0 to 86400 seconds.")
     if kind == "cli" and values["desktop"]:
         raise ValueError("Headless servers do not support remote desktop.")
-    if values["commands"] and not values["worker"]:
-        raise ValueError("Enable the worker to allow agent commands.")
+    # A registered client is always present while it runs. The old switch stays
+    # in the settings for older clients and is always on.
+    values = dict(values, worker=True)
     if grants is not None and grants.get("remote_config") is not True:
         raise ValueError("This exceeds the permissions approved on the machine.")
     return dict(values)

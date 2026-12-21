@@ -61,7 +61,7 @@ def launcher_source(name):
             b"\nCOMMAND_ARCHIVE = " + repr(desktop_command()).encode("ascii") + b"\n"
         )
     if name == "__init__.py":
-        # Previously installed launchers accept exactly six filenames. Keep their
+        # Previously installed clients accept exactly six filenames. Keep their
         # update contract, with lazy imports for the optional SFTP subprocess.
         data += (
             b"\nif __name__ == '__main__':\n"
@@ -223,31 +223,31 @@ TigerVNC helper just for your user. On COSMIC, run Install VNC tools again
 after upgrading from 0.5.5 or earlier. When COSMIC asks, select one display
 and choose Always allow to remember it or Allow once for a single connection.
 Enable remote desktop allows dashboard access now and on future sign-ins
-with this account. Disable it in the launcher or tray to keep it off.
+with this account. Disable it in the client or tray to keep it off.
 Use Run checks and the activity log to diagnose problems.
 
-In Worker, check Enable worker to start monitoring, or uncheck it to stop.
-When enabled while signed in, the worker resumes on this account’s next
-sign-in. Allow agent commands lets anyone on the server desktop run any
-command as your Linux user, including outside project folders. Only grant
-this on a trusted server. Sign in for automatic project mounts.
+A registered PC shows as online in the dashboard whenever this client is
+running. In Agent commands, Allow agent commands lets anyone on the server
+desktop run any command as your Linux user, including outside project
+folders. Only grant this on a trusted server. Sign in for automatic
+project mounts. Preferences → Client controls whether usage is reported.
 Set Command time limit to 0 for no limit. In the HTTPS dashboard,
 use Active jobs → Cancel job to stop a command. Right-click the tray
 icon to control the worker and remote desktop independently.
 
-The launcher waits for active work and pauses affected services before
+The client waits for active work and pauses affected services before
 asking you to confirm actions such as installing an update. A remote
 viewer will disconnect before the prompt appears on this PC. Canceling
 resumes previously active services.
 
-The launcher renews its session while connected if the server allows it.
+The client renews its session while connected if the server allows it.
 If your session expires, open Login and sign in again. The worker can keep
 running while you reconnect. Renewal does not require saving a password.
 
-The launcher checks the original HTTPS server for newer versions. Open
+The client checks the original HTTPS server for newer versions. Open
 Updates to see the change log, check and install. Turn startup checks
 off in Preferences. Your settings are preserved.
-Set System, Light or Dark under Preferences → Launcher → Appearance.
+Set System, Light or Dark under Preferences → Client → Appearance.
 The standalone run-worker.py still accepts a reviewed local worker.toml.
 This archive contains no user passwords, enrollment tokens or worker keys.
 """,
@@ -334,7 +334,7 @@ install_allmachine() {{
     fi
     lock="$HOME/.config/allmachine/launcher.lock"
     if [ "{kind}" = client ] && [ -f "$lock" ]; then
-        # The lock file outlives a launcher that crashed or was killed.
+        # The lock file outlives a client that crashed or was killed.
         pid=$(head -n 1 "$lock" 2>/dev/null || true)
         case "$pid" in ''|*[!0-9]*) pid= ;; esac
         if [ -n "$pid" ] && tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'allmachine/run.py'; then

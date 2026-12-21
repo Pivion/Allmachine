@@ -88,7 +88,7 @@ class Desktops:
         )
 
     def default_url(self, user):
-        # The original desktop can be removed. Older launcher links then use
+        # The original desktop can be removed. Older client links then use
         # the first remaining desktop accessible to the signed-in user.
         return next(
             ("/" + prefix(key) + "/" for key in self.items if self.allowed(key, user)),

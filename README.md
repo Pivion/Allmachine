@@ -23,7 +23,7 @@ Open `https://192.168.1.20:8791` with your own server IP. Verify the local certi
 2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
 3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. **Guide for any agent** shows the instructions for using the workspace.
 4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
-5. Open **Integrations**, choose **Linux desktop** or **Headless server** and copy the install command. To provision a new machine, choose **Register and start this machine during installation**. Run the command as the intended Linux user and approve any requested access. For an existing installation use the built-in updater. [Launcher setup and permissions](deploy/README.md#install-from-integrations) covers the download options.
+5. Open **Integrations**, choose **Linux desktop** or **Headless server** and copy the install command. To provision a new machine, choose **Register and start this machine during installation**. Run the command as the intended Linux user and approve any requested access. For an existing installation use the built-in updater. [Client setup and permissions](deploy/README.md#install-from-integrations) covers the download options.
 
 ## Managed desktops
 
@@ -43,7 +43,7 @@ To refresh the applications selected for a desktop, open **Home → Desktops →
 
 ## Linux desktop client
 
-![Allmachine launcher on Linux](docs/images/launcher-worker.png)
+![Allmachine client on Linux](docs/images/client-agent-commands.png)
 
 | Section | What you can do |
 | --- | --- |
@@ -52,11 +52,11 @@ To refresh the applications selected for a desktop, open **Home → Desktops →
 | Machines | Register this PC, import a registration, or check resource usage. |
 | Remote terminal | Enable or disable an interactive browser shell. Access defaults to dashboard admins. |
 | Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
-| Worker | Report machine status and optionally allow agents to run commands. |
+| Agent commands | Allow agents to run commands on this PC and set their time limit. |
 | Preferences | Set the server address, route, usage mode, appearance, editor and tray behavior. |
-| Updates | Read the change log, check for a newer launcher and install it. |
+| Updates | Read the change log, check for a newer client and install it. |
 
-Choose **System**, **Light** or **Dark** in the dashboard header or **Preferences → Launcher → Appearance** on Linux. Each browser site and Linux installation remembers its own choice. System follows the device theme.
+Choose **System**, **Light** or **Dark** in the dashboard header or **Preferences → Client → Appearance** on Linux. Each browser site and Linux installation remembers its own choice. System follows the device theme.
 
 The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
 
@@ -64,13 +64,13 @@ Allmachine serves NAS, server-local and opted-in Linux machine folders through a
 
 ### Command line on desktop and headless Linux
 
-Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. Use `allmachine start`, `allmachine restart` or `allmachine quit` to control the launcher. On a graphical installation these also work over SSH while the account is logged in on the PC’s screen. Add `--force` to end a launcher that is busy or waiting for an answer on its screen, and `--yes` to skip the confirmation. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
+Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. Use `allmachine start`, `allmachine restart` or `allmachine quit` to control the client. On a graphical installation these also work over SSH while the account is logged in on the PC’s screen. Add `--force` to end a client that is busy or waiting for an answer on its screen, and `--yes` to skip the confirmation. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
 
-In **Home → Machines**, requesting an update checks for a newer launcher. Save files first. The launcher waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
+In **Home → Machines**, requesting an update checks for a newer client. Save files first. The client waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
 
 ### Headless servers
 
-Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the launcher or `allmachine run` to run it in the foreground. Both launchers offer worker commands, shared folders and a remote terminal. The graphical launcher also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
+Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the client or `allmachine run` to run it in the foreground. Both clients offer worker commands, shared folders and a remote terminal. The graphical client also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
 
 Headless terminals block privilege elevation by default. To use the Linux account's existing sudo rules, enable **Allow sudo in terminal** locally with `allmachine config-menu`. This is a separate choice from enabling the terminal. [Terminal permissions](deploy/README.md#open-a-browser-terminal) covers its effects.
 
@@ -78,28 +78,29 @@ Headless terminals block privilege elevation by default. To use the Linux accoun
 
 ### Stay signed in and manage folders
 
-On the graphical launcher leave **Keep me signed in after updates and restarts** selected. On a headless client run `allmachine login` once. The launcher can then reconnect after a restart. Revoke a saved sign-in from **Settings → My account**. The default offline limit is 30 days.
+On the graphical client leave **Keep me signed in after updates and restarts** selected. On a headless client run `allmachine login` once. The client can then reconnect after a restart. Revoke a saved sign-in from **Settings → My account**. The default offline limit is 30 days.
 
 With **Remote configuration** enabled on the machine, use **Home → Machines → Folders** to connect it to shared storage. To share in the other direction, approve a dedicated parent on the source machine under **Folders → Approved parents** or run `allmachine approve-root ~/Projects`. Admins can then request an existing subfolder such as `Games/Prototype`. Enabling edits for everyone on the shared desktop requires separate approval. See [managed folders](deploy/README.md#manage-folders-from-the-dashboard).
 
 ### Share a folder from this PC
 
-Register the source PC in **Machines**. Open **Folders → Add local folder** and choose **Share folder**. Accounts with folder access can connect and edit the files while the source launcher stays signed in. **Keep private** and **Stop sharing** leave the folder on this PC. Existing local folders stay private until you share them.
+Register the source PC in **Machines**. Open **Folders → Add local folder** and choose **Share folder**. Accounts with folder access can connect and edit the files while the source client stays signed in. **Keep private** and **Stop sharing** leave the folder on this PC. Existing local folders stay private until you share them.
 
 The dashboard lists the storage location under each project. To make a machine folder available to everyone on the shared desktop, [enable desktop mounts](deploy/README.md#mount-on-the-shared-agent-desktop) and check **Also mount on the shared agent desktop** when sharing. The desktop mount option is off by default.
 
 ## Using another machine
 
-In the Linux app, open **Machines** and register the computer. The sidebar shows whether **Worker** and **Remote desktop** are running. These features are independent and off by default.
+In the Linux app, open **Machines** and register the computer. The sidebar shows whether **Agent commands**, **Remote terminal** and **Remote desktop** are on. These features are independent and off by default.
 
-- In **Worker**, check **Enable worker** to start monitoring. Uncheck it to stop. If you enable it while signed in, it resumes on your next sign-in with that account. **Allow agent commands** is a separate permission. It allows arbitrary commands as your Linux user, including access to files outside project folders. Grant it only if you trust everyone and every app with access to the shared desktop.
-- In **Remote desktop**, choose **Run checks** and **Install VNC tools** as needed. On Pop!_OS COSMIC, reinstall the helper when upgrading from 0.5.5 or earlier. Select **Enable remote desktop** to allow authorized dashboard users to control this session. The choice applies to future sign-ins with this account on this PC. Choose **Always allow** in COSMIC to remember one display. Disable access from the launcher or tray.
+- A registered computer shows as online in the dashboard whenever its client is running. Nothing needs to be enabled for that. Usage figures and system details can be switched off under **Preferences → Client**.
+- In **Agent commands**, **Allow agent commands** lets agents run arbitrary commands as your Linux user, including access to files outside project folders. Grant it only if you trust everyone and every app with access to the shared desktop.
+- In **Remote desktop**, choose **Run checks** and **Install VNC tools** as needed. On Pop!_OS COSMIC, reinstall the helper when upgrading from 0.5.5 or earlier. Select **Enable remote desktop** to allow authorized dashboard users to control this session. The choice applies to future sign-ins with this account on this PC. Choose **Always allow** in COSMIC to remember one display. Disable access from the client or tray.
 
 Right-click the Allmachine tray icon to enable or disable the worker and remote desktop independently. While the worker is running, the menu also controls agent command access.
 
-To run a long preview, set **Worker → Command time limit** to **0** for **No limit**. In the HTTPS dashboard, **Active jobs → Cancel job** cancels a queued job or asks the worker to stop a running command. You need desktop and agent command access.
+To run a long preview, set **Agent commands → Command time limit** to **0** for **No limit**. In the HTTPS dashboard, **Active jobs → Cancel job** cancels a queued job or asks the worker to stop a running command. You need desktop and agent command access.
 
-The launcher pauses affected services before asking you to confirm an update, sign-out or other action that requires them to stop. Active commands can finish first. Canceling resumes the services that were running. **If you’re controlling this PC remotely, the viewer disconnects before the confirmation appears on the PC.**
+The client pauses affected services before asking you to confirm an update, sign-out or other action that requires them to stop. Active commands can finish first. Canceling resumes the services that were running. **If you’re controlling this PC remotely, the viewer disconnects before the confirmation appears on the PC.**
 
 Select the machine in the dashboard and choose **Use with agent desktop**. The server agent can create a project, launch it on that computer, inspect the output and switch to a different work machine. The client mounts the required shared location on demand when signed in with folder access.
 
@@ -115,7 +116,7 @@ Agents can run `allmachine guide` for instructions, `allmachine context` for a l
 | Operator | Viewer access, shared desktop, agent commands and job output |
 | Admin | Operator access, folder mounts, storage selection and user management |
 
-An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. The Linux launcher renews its session every 15 minutes while connected. Turn this off in **Settings → General → Keep Linux launchers signed in while connected**. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
+An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. The Linux client renews its session every 15 minutes while connected. Turn this off in **Settings → General → Keep Linux clients signed in while connected**. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
 
 Closing a browser tab keeps the desktop running. Replacing the dashboard disconnects viewers and PC mounts briefly. Running desktops stay up. Restarting a desktop closes its programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
 
@@ -132,6 +133,6 @@ python3 -m venv .venv
 ./demo --port 8791
 ```
 
-The [development guide](docs/development.md) covers the checks, the code layout, dashboard and launcher conventions, and releasing.
+The [development guide](docs/development.md) covers the checks, the code layout, dashboard and client conventions, and releasing.
 
 The bundled profile includes Codex and Claude by default. The dashboard can install optional vendor applications on individual desktops, including Hermes in the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).

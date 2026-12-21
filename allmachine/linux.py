@@ -161,7 +161,7 @@ def app_icon():
 
 
 def install_command():
-    """Publish only our own launcher link, even when upgrading an older installation."""
+    """Publish only our own client link, even when upgrading an older installation."""
     import tempfile
 
     base = Path(__file__).resolve().parents[1]
@@ -228,7 +228,7 @@ def listen_local(window, server):
                 window.pending.put((execute, command))
                 if not ready.wait(30):
                     ready.set()
-                    result = {"error": "The launcher is busy. Try again."}
+                    result = {"error": "The client is busy. Try again."}
                 connection.sendall(json.dumps(result).encode())
             except (OSError, ValueError, RecursionError):
                 continue
@@ -241,7 +241,7 @@ def start_control(window):
     if path.exists():
         info = path.lstat()
         if info.st_uid != os.getuid() or not stat.S_ISSOCK(info.st_mode):
-            raise ValueError("Unexpected local launcher socket path.")
+            raise ValueError("Unexpected local client socket path.")
         path.unlink()
     server = socket.socket(socket.AF_UNIX)
     server.bind(str(path))
@@ -277,6 +277,7 @@ class Window(W.QWidget if W else object):
         self.generation = 0
         self.pausing = False
         self.auto_pending = False
+        self.presence_retry = 0
         # Migrate only explicit auto-start opt-ins for this registration.
         if self.cfg.pop("auto_worker", False):
             if self.machine.get("server") == self.cfg["server"] and self.cfg.get(
@@ -343,13 +344,13 @@ class Window(W.QWidget if W else object):
             ("Machines", self.machines_page),
             ("Remote desktop", self.remote_page),
             ("Remote terminal", self.terminal_page),
-            ("Worker", self.worker_page),
+            ("Agent commands", self.worker_page),
             ("Preferences", self.preferences_page),
             ("Updates", self.updates_page),
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
-            if name in ("Worker", "Remote desktop", "Remote terminal"):
+            if name in ("Agent commands", "Remote desktop", "Remote terminal"):
                 badge = W.QLabel(tab)
                 badge.setFixedSize(36, 21)
                 badge.setAlignment(C.Qt.AlignCenter)
@@ -377,7 +378,7 @@ class Window(W.QWidget if W else object):
         self.desktop = button("Agent desktop  ↗", self.open_desktop)
         nav.addWidget(self.web)
         nav.addWidget(self.desktop)
-        nav.addWidget(text("  Launcher " + updates.VERSION, "subtle"))
+        nav.addWidget(text("  Client " + updates.VERSION, "subtle"))
         box.addWidget(sidebar)
         right = W.QVBoxLayout()
         right.setSpacing(0)
@@ -766,12 +767,9 @@ class Window(W.QWidget if W else object):
             self.refresh_places()
             self.refresh_controls()
             self.go(
-                ("Worker" if self.machine else "Machines")
+                ("Agent commands" if self.machine else "Machines")
                 if mode == "worker"
                 else "Folders"
-            )
-            self.auto_pending = (
-                not self.running() and mode != "browser" and self.worker_permitted()
             )
             self.report(
                 warning or "Signed in. Choose a folder or open the agent desktop.",
@@ -779,7 +777,7 @@ class Window(W.QWidget if W else object):
             )
             self.sync()
             self.auto_mount()
-            self.maybe_start()
+            self.ensure_presence()
             self.resume_desktop()
             self.resume_terminal()
             self.resume_publications()
@@ -821,7 +819,7 @@ class Window(W.QWidget if W else object):
     def confirm_within(self, prompt, consequence):
         """Ask a question that gives up after PROMPT_SECONDS.
 
-        Nobody may be at the screen, and a launcher left waiting stays busy
+        Nobody may be at the screen, and a client left waiting stays busy
         for the local CLI. Returns whether it was accepted and whether it
         expired unanswered.
         """
@@ -1424,7 +1422,7 @@ class Window(W.QWidget if W else object):
 
     def own_share(self, item):
         """A folder this PC shares itself. It is never offered or mounted
-        here, whether or not this launcher is publishing it right now."""
+        here, whether or not this client is publishing it right now."""
         return (
             bool(self.portal)
             and self.machine.get("server") == self.portal.url
@@ -1975,7 +1973,7 @@ class Window(W.QWidget if W else object):
                     f"Connected to {name}, but could not create a shortcut. {exc}", True
                 )
             self.refresh_places()
-            self.maybe_start()
+            self.ensure_presence()
 
         def failed(exc):
             if self.tunnels.get(name) is tunnel:
@@ -2074,13 +2072,13 @@ class Window(W.QWidget if W else object):
             return dict(canceled=None)
         if waiting:
             raise ValueError(
-                "The launcher is waiting for an answer on its screen. Run allmachine cancel to dismiss the question."
+                "The client is waiting for an answer on its screen. Run allmachine cancel to dismiss the question."
             )
         if self.installing:
-            raise ValueError("The launcher is installing an update. Try again shortly.")
+            raise ValueError("The client is installing an update. Try again shortly.")
         if self.closing or self.pausing or self.setting_up or self.registering:
             raise ValueError(
-                "The launcher is finishing another action. Try again shortly, or run allmachine cancel."
+                "The client is finishing another action. Try again shortly, or run allmachine cancel."
             )
         if op == "configure":
             if (
@@ -2134,7 +2132,7 @@ class Window(W.QWidget if W else object):
                 self.path.parent, self.cfg["server"], request["user"], self.machine
             )
             if not record:
-                raise ValueError("Missing sign-in for this launcher.")
+                raise ValueError("Missing sign-in for this client.")
             self.username.setText(record["user"])
             self.stay.setChecked(True)
             self.cli_mounts = request.get("mount", [])
@@ -2254,9 +2252,10 @@ class Window(W.QWidget if W else object):
             self.save_local(item, adding)
             self.start_publication(item)
             return
-        raise ValueError("Unknown desktop launcher command.")
+        raise ValueError("Unknown desktop client command.")
 
     def monitor(self):
+        self.ensure_presence()
         data = self.sampler.read()
         for key, (bar, caption) in self.bars.items():
             bar.setValue(data.get(key, 0))
@@ -2411,29 +2410,25 @@ class Window(W.QWidget if W else object):
 
     def worker_page(self, p):
         self.worker_link = button("Register in Machines", lambda: self.go("Machines"))
-        self.worker_btn = checkbox("Enable worker")
-        self.worker_btn.clicked.connect(self.toggle_worker)
-        p.addLayout(row(self.worker_btn, None, self.worker_link))
-        self.worker_state = text("Disabled", "notice")
-        p.addWidget(self.worker_state)
-        p.addWidget(
-            text(
-                "Report this PC’s status to the dashboard. If you enable the worker while signed in, it resumes when you sign back in to this account. Remote desktop works independently.",
-                "subtle",
-            )
-        )
-        p.addWidget(text("Agent access", "section"))
         self.agent_work = checkbox(
             "Allow agent commands", self.cfg.get("agent_work", False)
         )
-        p.addWidget(self.agent_work)
+        self.agent_work.clicked.connect(self.change_work)
+        p.addLayout(row(self.agent_work, None, self.worker_link))
+        self.worker_state = text("Offline", "notice")
+        p.addWidget(self.worker_state)
         p.addWidget(
             text(
-                "With this permission, anyone on the server desktop can run any command as your Linux user while the worker is on. Shared folders mount on demand.",
+                "With this permission, anyone on the server desktop can run any command as your Linux user, including outside project folders. Shared folders mount on demand. Grant it only if you trust everyone and every app with access to that desktop.",
                 "subtle",
             )
         )
-        self.agent_work.clicked.connect(self.change_work)
+        p.addWidget(
+            text(
+                "A registered PC shows as online in the dashboard whenever this client is running. That does not need this permission.",
+                "subtle",
+            )
+        )
         self.timeout = W.QSpinBox()
         self.timeout.setRange(0, 86400)
         self.timeout.setSpecialValueText("No limit")
@@ -2451,19 +2446,12 @@ class Window(W.QWidget if W else object):
                 None,
             )
         )
-        p.addWidget(text("Monitoring", "section"))
-        self.metrics = checkbox(
-            "Report system details, CPU, memory and disk usage",
-            self.cfg["worker_metrics"],
-        )
-        p.addWidget(self.metrics)
         p.addWidget(
             text(
-                "Changing these settings restarts the worker after the current command finishes. Uncheck Enable worker to stop it and keep it off.",
+                "Changing the time limit reconnects after the current command finishes.",
                 "subtle",
             )
         )
-        self.metrics.clicked.connect(self.change_worker_options)
         self.timeout.editingFinished.connect(self.change_worker_options)
         p.addStretch()
 
@@ -2651,7 +2639,7 @@ class Window(W.QWidget if W else object):
         )
         p.addWidget(
             text(
-                "Updates are a separate permission. Only newer launcher releases from your registered server can be applied.",
+                "Updates are a separate permission. Only newer client releases from your registered server can be applied.",
                 "subtle",
             )
         )
@@ -2696,9 +2684,9 @@ class Window(W.QWidget if W else object):
             self.load_management()
             return
         settings = dict(
-            worker=self.worker_btn.isChecked(),
+            worker=True,
             metrics=self.metrics.isChecked(),
-            commands=self.agent_work.isChecked() and self.worker_btn.isChecked(),
+            commands=self.agent_work.isChecked(),
             timeout=self.timeout.value(),
             desktop=self.screen_btn.isChecked(),
             terminal=self.terminal_btn.isChecked(),
@@ -2732,8 +2720,7 @@ class Window(W.QWidget if W else object):
             self.failed(exc)
 
     def start_services(self):
-        if self.machine_service("worker") and not self.running():
-            self.start_worker()
+        self.ensure_presence()
         if self.machine_service("desktop"):
             self.resume_desktop()
         if self.machine_service("terminal"):
@@ -3020,7 +3007,7 @@ class Window(W.QWidget if W else object):
             resume()
             if error:
                 self.log_desktop(
-                    "VNC installation failed. Check the launcher message for details."
+                    "VNC installation failed. Check the client message for details."
                 )
                 self.failed(error)
                 return
@@ -3207,7 +3194,7 @@ class Window(W.QWidget if W else object):
         if enabled:
             prompt = (
                 "Allow agent commands?",
-                "Anyone on the shared server desktop can run any command as your Linux account while the worker is on. This includes reading, changing or deleting files outside projects. Allow this on this PC?",
+                "Anyone on the shared server desktop can run any command as your Linux account while this client is running. This includes reading, changing or deleting files outside projects. Allow this on this PC?",
             )
 
         def change(resume):
@@ -3243,7 +3230,7 @@ class Window(W.QWidget if W else object):
                 + str(self.profile.get("persistent_days", 30))
                 + " days offline."
                 if self.profile.get("persistent_days") and self.portal.saved
-                else "Your sign-in renews while this launcher stays connected."
+                else "Your sign-in renews while this client stays connected."
                 if self.profile.get("renew_launcher")
                 else "This server uses a fixed sign-in timeout. Sign in again when it expires."
             )
@@ -3256,7 +3243,7 @@ class Window(W.QWidget if W else object):
         self.import_btn.setEnabled(
             not active and not registered and not self.registering
         )
-        self.indicate("Worker", active)
+        self.indicate("Agent commands", active and self.agent_work.isChecked())
         self.indicate("Remote desktop", self.sharing())
         available = not self.setting_up and not self.installing
         self.folder_tools.setEnabled(available)
@@ -3328,25 +3315,20 @@ class Window(W.QWidget if W else object):
             if registered
             else "Sign in as an admin or import a private worker file from Home → Machines."
         )
-        saved = self.service_enabled("worker")
         stopping = active and self.stop_event.is_set()
-        self.worker_btn.setChecked(saved or (active and not stopping))
-        self.worker_btn.setEnabled(
-            not stopping and (active or saved or (valid and available))
-        )
         self.worker_link.setVisible(not valid)
-        if not active and saved:
-            if self.pausing or self.installing:
-                paused = "Paused temporarily"
-            elif self.worker_permitted():
-                paused = "Paused · To retry, uncheck and enable the worker again."
-            else:
-                paused = "Paused · Sign in with the account that enabled the worker."
-            self.worker_state.setText(paused)
-        elif not active and self.worker_state.text().startswith("Paused"):
-            self.worker_state.setText("Disabled")
+        if not active:
+            self.worker_state.setText(
+                "Paused temporarily"
+                if self.pausing or self.installing
+                else "Offline · Register this PC in Machines."
+                if not valid
+                else "Offline · Browser access only is selected in Preferences."
+                if self.cfg.get("mode") == "browser"
+                else "Connecting…"
+            )
         for field in (self.agent_work, self.timeout, self.metrics):
-            field.setEnabled(available and not stopping)
+            field.setEnabled(valid and available and not stopping)
         self.install_btn.setEnabled(available and not self.checking)
         self.install_btn.setToolTip(
             "Pauses the worker and remote connections before confirmation."
@@ -3458,7 +3440,8 @@ class Window(W.QWidget if W else object):
         if self.machine.get("managed"):
             prefs = self.machine["managed"]["settings"]
             prefs.update(
-                commands=prefs["worker"] and self.agent_work.isChecked(),
+                worker=True,
+                commands=self.agent_work.isChecked(),
                 timeout=self.timeout.value(),
                 metrics=self.metrics.isChecked(),
             )
@@ -3470,22 +3453,20 @@ class Window(W.QWidget if W else object):
         self.save()
 
     def worker_permitted(self):
-        if self.machine_service("worker"):
-            return True
-        return bool(
-            self.portal
-            and self.machine.get("server") == self.portal.url
-            and self.machine.get("worker_user")
-            and self.machine["worker_user"].casefold()
-            == self.profile["me"]["name"].casefold()
-        )
+        """Presence needs only a registration with the selected server."""
+        return bool(self.machine and self.machine.get("server") == self.cfg["server"])
 
-    def maybe_start(self):
+    def ensure_presence(self):
+        """Keep this registered PC online in the dashboard while the client runs.
+
+        Agent commands are a separate permission; without it the connection
+        only reports that the PC is there.
+        """
         if (
-            self.auto_pending
-            and self.worker_permitted()
+            self.worker_permitted()
+            and self.cfg.get("mode") != "browser"
             and not self.running()
-            and not self.pausing
+            and time.monotonic() >= self.presence_retry
         ):
             self.start_worker()
 
@@ -3563,16 +3544,7 @@ class Window(W.QWidget if W else object):
             self.worker_state.setText("Stopping after the active command finishes…")
             self.refresh_controls()
 
-    def toggle_worker(self, enabled):
-        if enabled:
-            self.start_worker(remember=True)
-        else:
-            self.stop_worker()
-            if self.service_enabled("worker"):
-                self.service_preference("worker_user", False)
-        self.refresh_controls()
-
-    def start_worker(self, *, remember=False):
+    def start_worker(self):
         if (
             self.running()
             or self.pausing
@@ -3594,28 +3566,6 @@ class Window(W.QWidget if W else object):
         except OSError as exc:
             self.failed(exc)
             return
-        if self.agent_work.isChecked() and self.work_shares() and client.requirements():
-            generation, key = self.generation, self.machine["token"]
-            self.worker_state.setText(
-                "Paused · Set up folder access before running agent commands."
-            )
-
-            def retry():
-                if (
-                    self.generation == generation
-                    and self.machine.get("token") == key
-                    and (remember or self.worker_permitted())
-                ):
-                    self.start_worker(remember=remember)
-
-            self.setup_connection(retry)
-            return
-        if remember and (
-            self.machine.get("managed")
-            or (self.portal and self.portal.url == self.machine["server"])
-        ):
-            if not self.service_preference("worker_user", True):
-                return
         self.save_worker_choices()
         cfg = dict(
             url=self.machine["server"],
@@ -3642,10 +3592,9 @@ class Window(W.QWidget if W else object):
         def finished(_):
             if self.stop_event is not stop:
                 return
-            if stop.is_set():
-                self.worker_state.setText("Disabled")
-            elif self.service_enabled("worker"):
-                self.service_preference("worker_user", False)
+            if not stop.is_set():
+                # It ended by itself, for example a revoked key. Do not retry at once.
+                self.presence_retry = time.monotonic() + 30
             self.refresh_controls()
 
         def work():
@@ -3663,7 +3612,7 @@ class Window(W.QWidget if W else object):
         p.addWidget(tabs)
         for title, setup in (
             ("Connection", self.connection_settings),
-            ("Launcher", self.launcher_settings),
+            ("Client", self.launcher_settings),
             ("Folder shortcuts", self.shortcut_settings),
             ("Machine", self.management_page),
         ):
@@ -3687,7 +3636,7 @@ class Window(W.QWidget if W else object):
         p.addLayout(row(self.update_btn, self.install_btn, None))
         p.addWidget(
             text(
-                "Updates come from the server this launcher was installed from. Installing restarts the launcher and briefly disconnects shared folders, the worker and remote access.",
+                "Updates come from the server this client was installed from. Installing restarts the client and briefly disconnects shared folders, the worker and remote access.",
                 "subtle",
             )
         )
@@ -3746,10 +3695,23 @@ class Window(W.QWidget if W else object):
             self.cfg.get("tray", True),
         )
         self.startup_check = checkbox(
-            "Check for launcher updates on startup", self.cfg["check_updates"]
+            "Check for client updates on startup", self.cfg["check_updates"]
         )
         p.addWidget(self.to_tray)
         p.addWidget(self.startup_check)
+        p.addWidget(text("Dashboard status", "section"))
+        self.metrics = checkbox(
+            "Report system details, CPU, memory and disk usage",
+            self.cfg["worker_metrics"],
+        )
+        self.metrics.clicked.connect(self.change_worker_options)
+        p.addWidget(self.metrics)
+        p.addWidget(
+            text(
+                "Shown on this PC’s card in the dashboard. Applies at once; the PC still shows as online when this is off.",
+                "subtle",
+            )
+        )
         p.addStretch()
 
     def shortcut_settings(self, p):
@@ -3892,7 +3854,7 @@ class Window(W.QWidget if W else object):
                 self.update_text.setText(
                     "Version " + info["version"] + " available. " + self.update_origin()
                 )
-                self.report("Launcher " + info["version"] + " available in Updates.")
+                self.report("Client " + info["version"] + " available in Updates.")
             else:
                 self.update_text.setText("Up to date · " + updates.VERSION)
 
@@ -3925,7 +3887,7 @@ class Window(W.QWidget if W else object):
             terminal=True,
             prompt=(
                 "Install update",
-                f"Install launcher {info['version']} from {origin} and restart? Close open files first. Shared folders will disconnect.",
+                f"Install client {info['version']} from {origin} and restart? Close open files first. Shared folders will disconnect.",
             ),
         )
 
@@ -3963,12 +3925,10 @@ class Window(W.QWidget if W else object):
         ]:
             self.menu.addAction(name).triggered.connect(fn)
         self.menu.addSeparator()
-        self.tray_worker = self.menu.addAction("Enable worker")
         self.tray_commands = self.menu.addAction("Allow agent commands")
         self.tray_terminal = self.menu.addAction("Enable remote terminal")
         self.tray_terminal.triggered.connect(self.terminal_btn.click)
         self.tray_screen = self.menu.addAction("Enable remote desktop")
-        self.tray_worker.triggered.connect(self.worker_btn.click)
         self.tray_commands.triggered.connect(self.agent_work.click)
         self.tray_screen.triggered.connect(self.screen_btn.click)
         self.menu.addSeparator()
@@ -3983,7 +3943,13 @@ class Window(W.QWidget if W else object):
                 else None
             )
         )
-        if W.QSystemTrayIcon.isSystemTrayAvailable():
+        # The tray is a D-Bus service, not part of the window system: without this
+        # check an offscreen run, such as the test suite, still adds an icon to
+        # the tray of whoever is logged in.
+        if (
+            W.QSystemTrayIcon.isSystemTrayAvailable()
+            and G.QGuiApplication.platformName() != "offscreen"
+        ):
             self.tray.show()
         else:
             self.to_tray.setChecked(False)
@@ -3994,7 +3960,6 @@ class Window(W.QWidget if W else object):
 
     def refresh_tray(self):
         for action, toggle, on, off in [
-            (self.tray_worker, self.worker_btn, "Enable worker", "Disable worker"),
             (
                 self.tray_terminal,
                 self.terminal_btn,
@@ -4018,7 +3983,7 @@ class Window(W.QWidget if W else object):
             action.setEnabled(
                 toggle.isEnabled() and not self.pausing and not self.installing
             )
-        self.tray_commands.setVisible(self.worker_btn.isChecked() and self.running())
+        self.tray_commands.setVisible(self.worker_permitted())
 
     def restore(self):
         self.showNormal()
@@ -4075,7 +4040,7 @@ class Window(W.QWidget if W else object):
         )
 
     def terminate(self):
-        """Leave now, without prompts. Used when the local CLI ends the launcher."""
+        """Leave now, without prompts. Used when the local CLI ends the client."""
         if self.closing:
             return
         self.closing = True
@@ -4104,7 +4069,7 @@ def run():
 
         messagebox.showinfo(
             "Allmachine",
-            "Install PySide6 (Qt for Python) or run sh install.sh from the latest dashboard download to enable the full client. Opening the basic launcher.",
+            "Install PySide6 (Qt for Python) or run sh install.sh from the latest dashboard download to enable the full client. Opening the basic client.",
         )
         cfg = client.settings(folder / "preferences.json", site)
         cfg.setdefault("kind", "browser")

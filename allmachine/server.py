@@ -133,12 +133,12 @@ class Queue:
                         metrics=self.metrics.get(key, {})
                         if now - seen < self.sites.general["offline_seconds"]
                         else {},
-                        # Launcher version and platform for the home page card.
+                        # Client version and platform for the home page card.
                         # Local paths stay out of the dashboard state.
                         system={
                             k: v
                             for k, v in self.systems.get(key, {}).items()
-                            if k in ("os", "architecture", "version", "cpus")
+                            if k in ("os", "architecture", "version", "cpus", "session")
                         }
                         if now - seen < self.sites.general["offline_seconds"]
                         else {},
@@ -163,7 +163,7 @@ class Queue:
         machine = body.get("machine")
         if not label(machine) or (self.storage.roots and machine == "vm"):
             raise HTTPException(401, "Unknown worker")
-        # Keep the project map compatible with older launchers, ignoring their action lists.
+        # Keep the project map compatible with older clients, ignoring their action lists.
         offered = body.get("projects")
         if not isinstance(offered, dict) or any(
             not label(p) or not isinstance(ts, list) for p, ts in offered.items()
@@ -205,6 +205,8 @@ class Queue:
                 }
                 if type(details.get("cpus")) is int and 0 < details["cpus"] < 100000:
                     system["cpus"] = details["cpus"]
+                if details.get("session") in ("wayland", "x11", "headless"):
+                    system["session"] = details["session"]
                 if mounted and label(body.get("folder")):
                     system["folder"] = body["folder"]
                 self.systems[machine] = system
@@ -732,7 +734,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             )
         if action in ("resume-launcher", "forget-launcher") and not demo:
             if not site.secure:
-                raise HTTPException(403, "Use HTTPS to restore a launcher session.")
+                raise HTTPException(403, "Use HTTPS to restore a client session.")
             if action == "forget-launcher":
                 await run_in_threadpool(
                     accounts.forget_secret, body.get("secret"), site.origin
@@ -791,7 +793,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 raise HTTPException(403, "Use an authorized HTTPS dashboard.")
             kind = body.get("kind")
             if kind not in ("client", "cli"):
-                raise HTTPException(400, "Choose a launcher.")
+                raise HTTPException(400, "Choose a client.")
             now = time.monotonic()
             for code, ticket in list(installers.items()):
                 if ticket[0] <= now:
@@ -847,7 +849,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 or not sites.permits("client_access", user)
                 or not sid.startswith(LAUNCHER_PREFIX)
             ):
-                raise HTTPException(403, "Only an authorized HTTPS launcher can renew.")
+                raise HTTPException(403, "Only an authorized HTTPS client can renew.")
             if not sites.general["renew_launchers"]:
                 return JSONResponse({"disabled": True})
             lifetime = sites.general["session_hours"] * 3600

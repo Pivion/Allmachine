@@ -395,7 +395,7 @@ class LauncherTest(unittest.TestCase):
             base = Path(root) / "Allmachine"
             config = (base / "site.json").read_bytes()
             target = base / "allmachine" / "client.py"
-            target.write_text("# Old launcher")
+            target.write_text("# Old client")
             with (
                 patch.object(updates, "VERSION", "0.1.0"),
                 patch.object(
@@ -407,7 +407,7 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(updates.check(URL), info)
                 with self.assertRaises(ValueError):
                     updates.install(URL, info, base)
-                self.assertEqual(target.read_text(), "# Old launcher")
+                self.assertEqual(target.read_text(), "# Old client")
                 updates.install(URL, info, base)
                 self.assertIn("def launch", target.read_text())
                 self.assertEqual((base / "site.json").read_bytes(), config)

@@ -22,7 +22,7 @@ KEY = CONFIG / "machine.json"
 
 
 def request(op, **body):
-    """The launcher is the sole writer of the live GUI state."""
+    """The client is the sole writer of the live GUI state."""
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(45)
         sock.connect(str(CONFIG / "desktop.sock"))
@@ -82,7 +82,7 @@ def session_environment():
 
     A shell over SSH has no display. Borrow the display settings from the
     earliest process of this account that has them, such as the session
-    manager, so the launcher can open on the PC's own screen.
+    manager, so the client can open on the PC's own screen.
     """
     if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
         return None
@@ -107,10 +107,10 @@ def session_environment():
 
 
 def app_scope():
-    """Command prefix that runs the launcher as the desktop application.
+    """Command prefix that runs the client as the desktop application.
 
     Desktop portals remember screen-sharing approval per application and
-    read the application from the systemd scope name. A launcher started
+    read the application from the systemd scope name. A client started
     from a shell would otherwise be anonymous and prompt on the PC's screen
     for every remote desktop connection.
     """
@@ -130,7 +130,7 @@ def app_scope():
 
 
 def launch(env=None, wait=20):
-    """Start the launcher and wait until it answers the local CLI."""
+    """Start the client and wait until it answers the local CLI."""
     if env is None:
         env = session_environment()
     command = [command_path(), str(BASE / "run.py")]
@@ -158,18 +158,18 @@ def launch(env=None, wait=20):
             time.sleep(0.2)
         else:
             raise ValueError(
-                "The launcher did not answer after starting. Check allmachine status."
+                "The client did not answer after starting. Check allmachine status."
             )
     raise ValueError(
-        "The launcher could not start. Check that this account is logged in on the PC’s screen."
+        "The client could not start. Check that this account is logged in on the PC’s screen."
     )
 
 
 def launcher_process():
-    """The running launcher's process ID and environment, or None.
+    """The running client's process ID and environment, or None.
 
     The lock file can outlive its process, so confirm that the ID still
-    belongs to this account's launcher before anything signals it.
+    belongs to this account's client before anything signals it.
     """
     try:
         pid = int((CONFIG / "launcher.lock").read_text().split()[0])
@@ -185,7 +185,7 @@ def launcher_process():
 
 
 def end_launcher(pid, wait=10):
-    """Ask the launcher to exit, then end it if it does not."""
+    """Ask the client to exit, then end it if it does not."""
 
     def gone():
         try:
@@ -210,7 +210,7 @@ def end_launcher(pid, wait=10):
             if gone():
                 return
             time.sleep(0.1)
-    raise ValueError("The launcher did not stop.")
+    raise ValueError("The client did not stop.")
 
 
 def confirmed(yes=False):
@@ -232,7 +232,7 @@ def await_launcher(running, wait=30):
 
 
 def lifecycle(action, force=False, yes=False):
-    """Start, restart or quit the graphical launcher from a shell."""
+    """Start, restart or quit the graphical client from a shell."""
     restart = action == "restart"
     found = launcher_process()
     if action == "start" or not found:
@@ -263,13 +263,13 @@ def lifecycle(action, force=False, yes=False):
             f"{exc} To end it now, run allmachine {action} --force."
         ) from None
     if restart:
-        # The launcher replaces itself in place once its services have stopped.
+        # The client replaces itself in place once its services have stopped.
         print("Restart requested.")
     elif await_launcher(False):
         print("Stopped.")
     else:
         print(
-            "Quit requested. The launcher is still finishing its work. Use allmachine quit --force to end it now."
+            "Quit requested. The client is still finishing its work. Use allmachine quit --force to end it now."
         )
 
 
@@ -277,10 +277,10 @@ def read_status():
     try:
         return request("status")
     except (FileNotFoundError, ConnectionRefusedError):
-        # A lock file left by a launcher that crashed or was killed is not busy.
+        # A lock file left by a client that crashed or was killed is not busy.
         if launcher_process():
             raise ValueError(
-                "The graphical launcher is starting or busy. Retry in a moment."
+                "The graphical client is starting or busy. Retry in a moment."
             ) from None
         return dict(running=False)
 
@@ -316,7 +316,7 @@ def configure(machine, status, changes=None):
                 "Dashboard admins can later enable any service, including a shell, desktop sharing and agent commands."
             )
         if "remote_updates" in enabled:
-            print("Admins can request new launcher code from your configured server.")
+            print("Admins can request new client code from your configured server.")
         if set(enabled) & {"terminal", "desktop", "commands"}:
             print(
                 "Authorized users may control your Linux account and access files outside projects."
@@ -343,12 +343,12 @@ def configure(machine, status, changes=None):
             worker_metrics=values["metrics"],
         )
         client.private_json(PREFS, prefs)
-    print("Saved for the graphical launcher.")
+    print("Saved for the graphical client.")
 
 
 def change_folders(args, machine, profile, running):
     if not running:
-        raise ValueError("Start the graphical launcher with allmachine run first.")
+        raise ValueError("Start the graphical client with allmachine run first.")
     if args.action == "unmount":
         request("unmount", name=args.name)
         return
@@ -380,7 +380,7 @@ def change_folders(args, machine, profile, running):
             machine=machine["machine"],
             user=profile["signed_in_as"],
         )
-    print("Folder choices sent to the graphical launcher.")
+    print("Folder choices sent to the graphical client.")
 
 
 def dispatch(args):
@@ -433,7 +433,7 @@ def dispatch(args):
     ):
         op = args.operation if action == "service" else "start"
         if action == "run" and active:
-            # The running launcher watches for this marker and shows its window.
+            # The running client watches for this marker and shows its window.
             (CONFIG / "show-window").touch()
             return
         return lifecycle("quit" if op == "stop" else op)
@@ -449,7 +449,7 @@ def dispatch(args):
             return
         if (
             input(
-                "Restart the launcher and disconnect folders, viewers and terminals? Type yes to update: "
+                "Restart the client and disconnect folders, viewers and terminals? Type yes to update: "
             )
             .strip()
             .lower()
@@ -458,7 +458,7 @@ def dispatch(args):
             return
         if active:
             request("update")
-            print("Update requested. Check the launcher for progress.")
+            print("Update requested. Check the client for progress.")
         else:
             updates.install(origin, info, BASE)
             subprocess.run(
@@ -470,19 +470,19 @@ def dispatch(args):
                 cwd=BASE,
                 check=True,
             )
-            print("Updated the graphical launcher.")
+            print("Updated the graphical client.")
         return
     if action in ("register", "import"):
         if active:
             raise ValueError(
-                "Use Machines in the running launcher, or stop it before registering from a terminal."
+                "Use Machines in the running client, or stop it before registering from a terminal."
             )
         if action == "register" and not args.server:
             args.server = prefs["server"]
         headless.dispatch(args)
         machine = headless.key()
         machine["managed"]["kind"] = "client"
-        machine["managed"]["settings"]["worker"] = False
+        machine["managed"]["settings"]["worker"] = True
         client.private_json(KEY, machine)
         prefs.update(
             server=machine["server"],
@@ -539,7 +539,7 @@ def dispatch(args):
     if action == "logout" and active:
         if (
             input(
-                "Disconnect the launcher’s folders and sign out? Type yes to continue: "
+                "Disconnect the client’s folders and sign out? Type yes to continue: "
             )
             .strip()
             .lower()
@@ -576,7 +576,7 @@ def dispatch(args):
         return headless.folder_command(machine, args)
     if action in ("run", "unpublish"):
         return change_folders(args, machine, status, active)
-    raise ValueError("Unsupported graphical launcher command.")
+    raise ValueError("Unsupported graphical client command.")
 
 
 def main():

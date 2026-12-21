@@ -129,7 +129,7 @@ async function settings(message=""){
     $("#savedSessions").replaceChildren(...(sessions.length?sessions.map(item=>{
       const row=el("div",undefined,"member");
       const details=el("div",undefined,"entryInfo");
-      details.append(el("strong",item.name+" · "+item.device+" · "+(item.kind==="cli"?"Headless":"Desktop")),
+      details.append(el("strong",item.name+" · "+item.device+" · "+clientType(item.kind,current.machines.find(m=>m.id===item.device||m.name===item.device))),
         el("small",item.origin+" · Last used "+new Date(item.last_used*1000).toLocaleString()),
         el("small","Expires "+new Date(item.expires*1000).toLocaleString()));
       row.append(details,actionButton("Revoke",async()=>{
@@ -138,7 +138,7 @@ async function settings(message=""){
         await settings("Saved sign-in revoked.");
       },"remove"));
       return row;
-    }):[el("small",location.protocol==="https:"?"No saved launcher sign-ins.":"Open the HTTPS dashboard to manage launcher sign-ins.")]));
+    }):[el("small",location.protocol==="https:"?"No saved client sign-ins.":"Open the HTTPS dashboard to manage client sign-ins.")]));
     $("#members").replaceChildren(...data.users.map(u=>{
       const row=el("div",undefined,"member");
       row.append(el("strong",u.name));

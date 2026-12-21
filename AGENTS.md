@@ -15,14 +15,14 @@ Allmachine gives people browser access to Linux desktops, shared project folders
 - `allmachine/desktops.py` stores desktop settings. `deploy/container/manager.py` is the only service with the Docker socket. It accepts a small allowlist of operations over a private Unix socket. It derives the image, project, mounts and allowed render devices from the installation. Keep arbitrary Docker options, raw engine endpoints, commands, host paths and image names out of dashboard input.
 - `allmachine/applications.py` defines the package catalog. `deploy/container/app_setup.py` applies choices inside a new desktop before Selkies starts. Keep admin-added packages restricted to exact Ubuntu package names. Desktop removal keeps a restorable home by default. Only a separate, explicitly confirmed permanent action may delete a verified home volume. Never test deletion against user desktops.
 - `deploy/container/desktop.py` runs one Selkies session. `allmachine/stream.py` authorizes HTTP and WebSocket traffic for each desktop. The default route is `/desktop/`. Each additional desktop uses its own URL, home volume and local relay. Desktop access grants access to the applications and credentials in that home.
-- `allmachine/web/` contains the browser UI. `allmachine/linux.py` and `client.py` implement the Qt launcher and its connections. `download.py` and `updates.py` build and verify the six-file launcher package. Preserve update compatibility. For launcher changes bump the release version and test upgrading a temporary copy.
+- `allmachine/web/` contains the browser UI. `allmachine/linux.py` and `client.py` implement the Qt client and its connections. `download.py` and `updates.py` build and verify the six-file client package. Preserve update compatibility. For client changes bump the release version and test upgrading a temporary copy.
 - `devices.py` owns one-use enrollment and the restricted device settings channel. `headless.py` and `console_menu.py` implement the Linux CLI. Keep locally granted configuration and update permissions independent. Test both package types with a temporary home. `terminal_host.py` runs Terminado on an inherited socket, behind a separately authorized dashboard channel.
 - `storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` and `deploy/container/mounts.py` handle server and client folders. Preserve explicit PC consent, the separate desktop grant, path confinement, session revocation and direct writes. A local directory must never silently replace a failed NAS mount.
 - `allmachine/agent.py`, `deploy/container/agent.py` and `allmachine/worker.py` connect the desktop tool to worker jobs. `remote.py` serves the separate, opt-in client desktop viewer. Work and desktop access remain independent.
 
 ## Verify the change
 
-From the checkout on Linux, use Python 3.11 or newer. A system or virtual environment with PySide6 enables launcher tests. Some tests use localhost sockets and OpenSSL.
+From the checkout on Linux, use Python 3.11 or newer. A system or virtual environment with PySide6 enables client tests. Some tests use localhost sockets and OpenSSL.
 
 ```sh
 python3 -m venv .venv

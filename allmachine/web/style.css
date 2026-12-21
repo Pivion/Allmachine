@@ -346,6 +346,7 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .card-head strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .controls{flex-wrap:nowrap;gap:8px}
 .card .controls>*{flex:1;min-width:0;text-align:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card>.controls>a,.card>.controls>button{padding-inline:6px}
 .card.offline{opacity:1}
 .card.offline .card-head strong,.card.offline .line{opacity:.7}
 .menu-wrap{position:relative;flex:none}

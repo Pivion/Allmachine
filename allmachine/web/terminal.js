@@ -22,7 +22,7 @@ function attach(){
   }
   term.onResize(({rows,cols})=>send(["set_size",rows,cols]));
   term.onData(data=>{
-    // Keep individual messages below the launcher's transport limit.
+    // Keep individual messages below the client's transport limit.
     for(let i=0;i<data.length;){
       let end=Math.min(data.length,i+8000);
       if(end<data.length && /[\ud800-\udbff]/.test(data[end-1]))end--;
@@ -43,7 +43,7 @@ function attach(){
     else if(type==="disconnect")socket.close();
   };
   socket.onclose=()=>{
-    statusLine.textContent=active?"Disconnected":"Unavailable · Check launcher access and try again";
+    statusLine.textContent=active?"Disconnected":"Unavailable · Check client access and try again";
     active=false;
     resize.disconnect();
     term.dispose();

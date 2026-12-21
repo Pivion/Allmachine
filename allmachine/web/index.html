@@ -78,7 +78,7 @@
       <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
       <label>Shared agent desktop<select name="desktop_access"></select></label>
       <label>Agent command access<select name="command_access"></select></label>
-      <label>Download launchers<select name="client_access"></select></label>
+      <label>Download clients<select name="client_access"></select></label>
       <label>Mount folders through Allmachine<select name="share_access"></select></label>
       <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
@@ -87,11 +87,11 @@
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
       <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
       <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
-      <label class="wide check"><input name="renew_launchers" type="checkbox">Allow launcher sign-in renewal and saved sessions</label>
+      <label class="wide check"><input name="renew_launchers" type="checkbox">Allow client sign-in renewal and saved sessions</label>
       <label>Keep saved sign-ins while offline (days)<input name="launcher_days" type="number" min="1" max="365" required></label>
-      <small class="wide">Launchers renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
-      <label class="wide check"><input name="updates" type="checkbox">Offer Linux launcher updates from this server</label>
-      <small class="wide">The update feed contains only public launcher code. Desktop users share the same windows and signed-in agents.</small>
+      <small class="wide">Clients renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
+      <label class="wide check"><input name="updates" type="checkbox">Offer Linux client updates from this server</label>
+      <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
       <button class="primary">Save general settings</button>
     </form>
   </section>
@@ -162,7 +162,7 @@
       <label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
       <button>Change password</button>
     </form>
-    <h3>Saved launcher sign-ins</h3>
+    <h3>Saved client sign-ins</h3>
     <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and worker permissions stay separate.</p>
     <div id="savedSessions"></div>
   </section>
@@ -229,9 +229,9 @@
     <h2 id="integrationsTitle">Integrations</h2>
     <button id="closeIntegration">Close</button>
   </div>
-  <div class="launcher-choice" role="group" aria-label="Launcher type">
-    <button data-kind="client"><strong>Linux desktop</strong><small>Graphical launcher, terminal and desktop sharing</small></button>
-    <button data-kind="cli"><strong>Headless server</strong><small>Terminal, folders and worker · No graphical desktop</small></button>
+  <div class="launcher-choice" role="group" aria-label="Client type">
+    <button data-kind="client"><strong>Wayland or Xorg</strong><small>Graphical client, terminal and desktop sharing</small></button>
+    <button data-kind="cli"><strong>Headless</strong><small>Terminal, folders and agent commands · No graphical desktop</small></button>
   </div>
   <form id="integrationForm">
     <div class="settingHead" id="integrationDownload">
@@ -246,7 +246,7 @@
       </div>
       <h3>Services</h3>
       <div class="install-grid">
-        <label class="check"><input name="worker" type="checkbox" checked>Enable worker</label>
+        <input name="worker" type="checkbox" checked hidden>
         <label class="check"><input name="metrics" type="checkbox" checked>Report resource usage</label>
         <label class="check"><input name="commands" type="checkbox">Allow agent commands</label>
         <label class="check"><input name="terminal" type="checkbox">Remote terminal</label>
@@ -395,7 +395,7 @@
     <section>
       <h2>Machines</h2>
       <div id="machines" class="cards"></div>
-      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Machines in its launcher.</p>
+      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Machines in its client.</p>
       <div id="machineEditor" hidden>
         <h3 id="workerTitle">Edit machine</h3>
       <form id="workerForm" class="fields">

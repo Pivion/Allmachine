@@ -1,4 +1,4 @@
-"""One-time launcher enrollment and an allowlisted, pull-only settings channel."""
+"""One-time client enrollment and an allowlisted, pull-only settings channel."""
 
 import json
 import re
@@ -218,7 +218,7 @@ class Devices:
                     if not offer or time.time() - data["seen"] > 90:
                         raise HTTPException(
                             409,
-                            "Check that the launcher is connected and refresh the folder list.",
+                            "Check that the client is connected and refresh the folder list.",
                         )
                     path = body.get("path", "")
                     allow = body.get("desktop", False)
@@ -319,7 +319,7 @@ class Devices:
                     raise HTTPException(400, "Invalid version.")
                 if kind != info["kind"]:
                     raise HTTPException(
-                        409, "This key is in use with another launcher type."
+                        409, "This key is in use with another client type."
                     )
                 if not permissions["remote_config"]:
                     info.pop("folders", None)
@@ -367,6 +367,6 @@ class Devices:
                     raise HTTPException(400, str(exc)) from exc
                 info["revision"] += 1
             else:
-                raise HTTPException(400, "Unknown launcher operation.")
+                raise HTTPException(400, "Unknown client operation.")
             self.save(db, key, info)
         return dict(saved=True)

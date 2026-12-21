@@ -114,9 +114,9 @@ def validate_general(data):
     ):
         raise HTTPException(400, "Choose whether to enable agent commands.")
     if type(data["renew_launchers"]) is not bool:
-        raise HTTPException(400, "Choose whether to renew Linux launcher sessions.")
+        raise HTTPException(400, "Choose whether to renew Linux client sessions.")
     if type(data["updates"]) is not bool:
-        raise HTTPException(400, "Choose whether to offer launcher updates.")
+        raise HTTPException(400, "Choose whether to offer client updates.")
     if data["client_address"] not in ("current", "primary"):
         raise HTTPException(400, "Choose a valid client address.")
     return data

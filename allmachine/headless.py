@@ -156,6 +156,36 @@ def setup_unit():
     systemctl("daemon-reload")
 
 
+LINGER_HINT = (
+    "This service stops when you log out of this machine and starts again at your "
+    "next login. To keep it running with nobody logged in, run: loginctl enable-linger"
+)
+
+
+def stays_after_logout():
+    """Whether systemd keeps this account's services running with nobody logged in.
+
+    Without lingering, the user manager and this service stop when the last
+    session ends, so the machine goes offline until someone logs in again.
+    Returns None when it cannot be determined.
+    """
+    try:
+        answer = subprocess.run(
+            ["loginctl", "show-user", str(os.getuid()), "--property=Linger", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {"yes": True, "no": False}.get(answer)
+
+
+def linger_note():
+    if stays_after_logout() is False:
+        print(LINGER_HINT, file=sys.stderr)
+
+
 def autostart(enabled):
     if enabled and not UNIT.exists():
         setup_unit()
@@ -219,6 +249,7 @@ def install(profile):
         print(
             "Started the user service. Use allmachine config-menu or allmachine status."
         )
+        linger_note()
     except (FileNotFoundError, subprocess.CalledProcessError):
         print(
             "A systemd user session is unavailable. Starting in the foreground. Boot startup needs a service manager.",
@@ -341,7 +372,7 @@ def configure(machine, changes=None):
                 "Dashboard admins can later turn on all services, including remote terminal and agent commands."
             )
         if "remote_updates" in requests:
-            print("Admins can install new launcher versions from this server.")
+            print("Admins can install new client versions from this server.")
         if "terminal" in requests or "commands" in requests:
             print(
                 "Remote users will be able to run arbitrary commands as your Linux account."
@@ -362,7 +393,7 @@ def configure(machine, changes=None):
         set_terminal_sudo(machine, terminal_sudo)
     else:
         client.private_json(KEY, machine)
-    print("Saved. A running launcher will pick up the changes.")
+    print("Saved. A running client will pick up the changes.")
 
 
 def install_tools(*, terminal=False, mount=False, publish=False):
@@ -454,13 +485,13 @@ def folder_command(machine, args):
                 remember_mounts(prefs, profile, args.mount, machine)
                 if not portal.remember(CONFIG, profile, "cli", machine):
                     raise ValueError(
-                        "Persistent launcher sign-in is disabled in the dashboard."
+                        "Persistent client sign-in is disabled in the dashboard."
                     )
                 client.private_json(CONFIG / "folders.json", prefs)
                 print(
                     "Saved the sign-in for",
                     profile["me"]["name"],
-                    "· No password stored. A running launcher will reconnect automatically.",
+                    "· No password stored. A running client will reconnect automatically.",
                 )
                 if (
                     UNIT.is_file()
@@ -498,7 +529,7 @@ def folder_command(machine, args):
                 str(Path(args.path).expanduser().absolute()), None
             )
         client.private_json(CONFIG / "folders.json", prefs)
-        print("Saved. The launcher will apply this change on the next poll.")
+        print("Saved. The client will apply this change on the next poll.")
         return
     if action == "approve-root":
         path = args.path.expanduser().absolute()
@@ -764,7 +795,8 @@ class Runtime:
             print(service.capitalize(), message, flush=True)
 
     def apply(self):
-        settings = options(self.machine)
+        # Presence is always on while the service runs; only commands are optional.
+        settings = dict(options(self.machine), worker=True)
         work = (
             settings["worker"],
             settings["commands"],
@@ -887,7 +919,7 @@ class Runtime:
                 BadZipFile,
             ) as exc:
                 self.update_feedback = (request, "failed")
-                raise ValueError("Launcher update failed. " + str(exc)) from exc
+                raise ValueError("Client update failed. " + str(exc)) from exc
         else:
             self.update_feedback = None
         if new != old:
@@ -959,9 +991,9 @@ def run(machine, args):
 def parser(*, graphical=False):
     top = argparse.ArgumentParser(
         prog="allmachine",
-        description="Allmachine graphical launcher controls"
+        description="Allmachine graphical client controls"
         if graphical
-        else "Allmachine headless Linux launcher",
+        else "Allmachine headless Linux client",
     )
     top.add_argument("--version", action="version", version=updates.VERSION)
     sub = top.add_subparsers(dest="action", required=True)
@@ -985,12 +1017,11 @@ def parser(*, graphical=False):
     p.add_argument("--certificate", type=Path)
     sub.add_parser("config-menu", help="Edit local settings with the arrow keys")
     p = sub.add_parser(
-        "set", help="Change one local setting without the menu, for example: set worker on"
+        "set", help="Change one local setting without the menu, for example: set commands on"
     )
     p.add_argument(
         "setting",
         choices=[
-            "worker",
             "commands",
             "metrics",
             "timeout",
@@ -1004,7 +1035,7 @@ def parser(*, graphical=False):
     p.add_argument("value", help="on or off, or seconds for timeout")
     if graphical:
         sub.add_parser(
-            "cancel", help="Dismiss a question or pending action in the launcher"
+            "cancel", help="Dismiss a question or pending action in the client"
         )
     if not graphical:
         sub.add_parser(
@@ -1034,26 +1065,26 @@ def parser(*, graphical=False):
     )
     sub.add_parser(
         "start",
-        help="Start the launcher on this PC’s desktop, also over SSH"
+        help="Start the client on this PC’s desktop, also over SSH"
         if graphical
-        else "Start the launcher service",
+        else "Start the client service",
     )
     for name, text in (
-        ("restart", "Restart the launcher"),
-        ("quit", "Stop the launcher"),
+        ("restart", "Restart the client"),
+        ("quit", "Stop the client"),
     ):
         p = sub.add_parser(name, help=text)
         if graphical:
             p.add_argument(
                 "--force",
                 action="store_true",
-                help="End a launcher that is busy or not answering",
+                help="End a client that is busy or not answering",
             )
             p.add_argument(
                 "-y", "--yes", action="store_true", help="Do not ask to confirm"
             )
     p = sub.add_parser(
-        "update", help="Update the installed launcher from the configured server"
+        "update", help="Update the installed client from the configured server"
     )
     p.add_argument("--check", action="store_true")
     p = sub.add_parser(
@@ -1083,7 +1114,7 @@ def parser(*, graphical=False):
     p.add_argument("--user")
     p = sub.add_parser(
         "run",
-        help="Open the GUI or connect folders in the running launcher"
+        help="Open the GUI or connect folders in the running client"
         if graphical
         else "Run enabled services until Ctrl+C",
     )
@@ -1201,7 +1232,12 @@ def dispatch(args):
             state = json.loads(path.read_text())
             if time.time() - state["time"] < 45:
                 report["running"] = state
+        lasting = stays_after_logout()
+        if lasting is not None:
+            report["stays_running_after_logout"] = lasting
         print(json.dumps(report, indent=2))
+        if lasting is False:
+            print(LINGER_HINT, file=sys.stderr)
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
     if action in (
@@ -1217,16 +1253,18 @@ def dispatch(args):
         return folder_command(machine, args)
     if action == "update":
         if upgrade(machine, args.check):
-            print("Restart the launcher to use the update.")
+            print("Restart the client to use the update.")
     if action == "run":
         return run(machine, args)
     if action in ("start", "restart", "quit"):
         if not UNIT.is_file():
             raise ValueError(
-                "No user service is installed. Run allmachine service install, or stop a foreground launcher with Ctrl+C."
+                "No user service is installed. Run allmachine service install, or stop a foreground client with Ctrl+C."
             )
         systemctl("stop" if action == "quit" else action, UNIT.name)
         print(dict(start="Started.", restart="Restarted.", quit="Stopped.")[action])
+        if action != "quit":
+            linger_note()
         return
     if action == "service":
         op = args.operation
@@ -1240,7 +1278,10 @@ def dispatch(args):
                 UNIT.unlink()
                 systemctl("daemon-reload")
         else:
-            return systemctl(op, UNIT.name, check=False).returncode
+            code = systemctl(op, UNIT.name, check=False).returncode
+            if op in ("start", "restart") and not code:
+                linger_note()
+            return code
 
 
 def main():

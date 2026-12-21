@@ -275,7 +275,7 @@ function draw() {
     }
     if(demo)return "Ready · Local process";
     if(m.id==="vm")return current.storage?"Online · Storage connected":"Online · Choose project storage";
-    return m.work?"Online · Agents can run commands":"Online · Monitoring only";
+    return m.work?"Online · Agents can run commands":"Online · Agent commands off";
   }
   // Usage figures change constantly, so they are updated in place below.
   sync($("#machines"),machines,m=>m.id,m=>JSON.stringify([{...m,metrics:null},sharing(m),current.storage,admin,demo,
@@ -294,7 +294,7 @@ function draw() {
       shared?"sharing "+shared+(shared===1?" folder":" folders"):"",
     ].filter(Boolean).join(" · ")));
     card.append(line("","usage"));
-    card.append(line(m.system?.version?"Launcher "+m.system.version+(m.system.os?" · "+m.system.os:""):m.id==="vm"?"Allmachine server":"Launcher not reporting"));
+    card.append(line(m.system?.version?(m.id==="vm"?"Server ":"Client ")+m.system.version+(m.id!=="vm"&&m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):m.id==="vm"?"Allmachine server":"Client not reporting"));
     const actions=el("div",undefined,"controls");
     if(m.id==="vm"&&!current.storage&&!demo&&admin)actions.append(actionButton("Add project storage",()=>openSettings("storagePane"),"primary"));
     else{

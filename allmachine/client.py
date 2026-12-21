@@ -1,4 +1,4 @@
-"""Local project launcher, separate from the optional background worker."""
+"""Local project client, separate from the optional background worker."""
 
 import hashlib
 import http.cookiejar
@@ -263,7 +263,7 @@ def saved_login(config, server, user=None, machine=None):
             or info.st_mode & 0o077
             or info.st_size > 4096
         ):
-            raise ValueError("Check permissions on the saved launcher sign-in.")
+            raise ValueError("Check permissions on the saved client sign-in.")
         record = json.load(f)
     if not isinstance(record, dict) or record.get("server") != address(server):
         return None
@@ -272,7 +272,7 @@ def saved_login(config, server, user=None, machine=None):
         or not isinstance(record.get("secret"), str)
         or len(record["secret"]) != 64
     ):
-        raise ValueError("Invalid launcher sign-in. Forget it and sign in again.")
+        raise ValueError("Invalid client sign-in. Forget it and sign in again.")
     if user and record["user"] != user.lower():
         return None
     if record.get("machine") and (machine or {}).get("machine") != record["machine"]:
@@ -347,7 +347,7 @@ class Portal:
             return self._request("client-info")
 
     def _request(self, endpoint, data=None):
-        # The launcher's normal status poll drives renewal. Do not retry
+        # The client's normal status poll drives renewal. Do not retry
         # rejected credentials or sign in again with a stored password.
         if (
             endpoint == "client-info"
@@ -943,7 +943,7 @@ def managed_publication(config, machine, user, roots, request):
 
 
 def folder_plan(config, machine, portal, profile, status):
-    """Validate both sides of each request again on every launcher poll."""
+    """Validate both sides of each request again on every client poll."""
     if (
         not folder_control(machine)
         or machine.get("server") != portal.url
@@ -1250,7 +1250,7 @@ def mount_info(path):
 
 
 class MountLinks:
-    """Shortcuts for this launcher's verified mounts, managed on the UI thread."""
+    """Shortcuts for this client's verified mounts, managed on the UI thread."""
 
     def __init__(self, config_dir, home, folder=None):
         default = home / DEFAULT_LINK_FOLDER
@@ -1533,7 +1533,7 @@ def provision(path, kind, target, prepare=None):
         raise ValueError("Install and run Allmachine as an unprivileged user.")
     if target.exists() or target.is_symlink():
         raise ValueError(
-            "This launcher already has a registration. Remove it locally before enrolling again."
+            "This client already has a registration. Remove it locally before enrolling again."
         )
     data = json.loads(Path(path).read_text())
     server = address(data.pop("server"))
@@ -1569,7 +1569,7 @@ def provision(path, kind, target, prepare=None):
         )
     if use["remote_updates"]:
         print(
-            "The dashboard can install new launcher versions from this server.",
+            "The dashboard can install new client versions from this server.",
             flush=True,
         )
     if use["remote_config"]:
@@ -1665,7 +1665,7 @@ def desktop_options(machine):
     managed = machine.get("managed", {})
     current = managed.get("settings", {})
     values = dict(
-        worker=False,
+        worker=True,
         commands=False,
         terminal=False,
         desktop=False,
@@ -1711,9 +1711,9 @@ def prepare_graphical_tools(server, required):
 
 
 def launcher_running(config, base):
-    """Whether the graphical launcher's lock still names its live process.
+    """Whether the graphical client's lock still names its live process.
 
-    The lock file stays behind when the launcher crashes or is killed.
+    The lock file stays behind when the client crashes or is killed.
     """
     try:
         pid = int((config / "launcher.lock").read_text().split()[0])
@@ -1731,7 +1731,7 @@ def setup_gui(path):
     config = home / ".config/allmachine"
     if launcher_running(config, base):
         raise ValueError(
-            "Quit the current launcher with allmachine quit before enrolling this computer."
+            "Quit the current client with allmachine quit before enrolling this computer."
         )
     machine = provision(
         path, "client", config / "machine.json", prepare=prepare_graphical_tools
@@ -2048,13 +2048,13 @@ def check_vnc(binary):
 def install_cosmic_vnc(origin):
     if not origin or not origin.startswith("https://"):
         raise ValueError(
-            "Install the launcher from your HTTPS dashboard to get the COSMIC helper."
+            "Install the client from your HTTPS dashboard to get the COSMIC helper."
         )
     manifest = json.loads(updates.read(origin, "launcher-version", 4096))
     helper = manifest.get("wayland_helper")
     if not isinstance(helper, dict) or helper.get("version") != updates.COSMIC_HELPER:
         raise ValueError(
-            "Check for launcher updates. The server must offer the matching COSMIC helper."
+            "Check for client updates. The server must offer the matching COSMIC helper."
         )
     if helper.get("architecture") != platform.machine():
         raise ValueError(f"This server has no COSMIC helper for {platform.machine()}.")
@@ -2213,7 +2213,7 @@ def screen_failure(lines, code):
             b"invalid chunk size",
         )
     ):
-        return "PipeWire and TigerVNC could not agree on a video format. Check for launcher updates and run Install VNC tools."
+        return "PipeWire and TigerVNC could not agree on a video format. Check for client updates and run Install VNC tools."
     if b"only one stream" in log:
         return "TigerVNC needs a single screen. Share again and choose one display."
     if b"denied" in log or b"cancelled" in log or b"canceled" in log:

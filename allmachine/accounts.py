@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException
 
 SESSION_SECONDS = 12 * 3600
 # A dot is outside token_urlsafe's alphabet. The full value (including the
-# marker) is hashed so a browser cookie cannot be converted into a launcher one.
+# marker) is hashed so a browser cookie cannot be converted into a client one.
 LAUNCHER_PREFIX = "launcher."
 RESTORED_PREFIX = LAUNCHER_PREFIX + "restored."
 ROLES = ("viewer", "operator", "admin")
@@ -132,10 +132,10 @@ class Accounts:
         from .common import label
 
         if not token.startswith(LAUNCHER_PREFIX) or token.startswith(RESTORED_PREFIX):
-            raise HTTPException(403, "Sign in to the launcher first.")
+            raise HTTPException(403, "Sign in to the client first.")
         kind, device = body.get("kind"), body.get("device")
         if kind not in ("cli", "desktop") or not label(device):
-            raise HTTPException(400, "Invalid launcher identity.")
+            raise HTTPException(400, "Invalid client identity.")
         machine = body.get("machine")
         with transaction(self.path) as db:
             if machine is not None:
@@ -246,7 +246,7 @@ class Accounts:
 
     def renew_launcher(self, token, lifetime, days=30):
         if not token.startswith(LAUNCHER_PREFIX):
-            raise HTTPException(403, "Only a Linux launcher session can renew.")
+            raise HTTPException(403, "Only a Linux client session can renew.")
         with transaction(self.path) as db:
             now = time.time()
             # Preserve the ID used by live folder tunnels. Never re-create a

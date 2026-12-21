@@ -35,7 +35,17 @@ def system_details():
         architecture=platform.machine(),
         cpus=os.cpu_count() or 1,
         version=VERSION,
+        session=session_type(),
     )
+
+
+def session_type():
+    """How this client runs: in a Wayland or Xorg session, or with no display."""
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "headless"
 
 
 class Resources:
@@ -295,9 +305,9 @@ def serve(config, *, demo=False, stop=None, notify=None):
                 stop.wait(0.5 if demo else 5)
             continue
         publish(
-            "Work enabled · agent commands allowed"
+            "Online · Agents can run commands"
             if config.get("work_session")
-            else "Connected · monitoring only"
+            else "Online · Agent commands off"
             if not config.get("root")
             else ("Connected" if mounted else "Storage unavailable")
         )

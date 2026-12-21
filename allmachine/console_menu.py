@@ -1,17 +1,12 @@
-"""Local headless launcher settings. Run within an SSH or Linux terminal."""
+"""Local headless client settings. Run within an SSH or Linux terminal."""
 
 import curses
 
 OPTIONS = (
     (
-        "worker",
-        "Enable worker",
-        "Report status to the dashboard. Turning this off stops new work.",
-    ),
-    (
         "metrics",
         "Report resource usage",
-        "Include CPU, memory, disk and operating system details.",
+        "Include CPU, memory, disk and operating system details. The machine shows as online either way.",
     ),
     (
         "commands",
@@ -32,7 +27,7 @@ OPTIONS = (
     (
         "autostart",
         "Automatic startup",
-        "Start the user service when your systemd user manager starts.",
+        "Start the user service with your systemd user manager. Run loginctl enable-linger to keep it running after you log out.",
     ),
     (
         "remote_config",
@@ -42,7 +37,7 @@ OPTIONS = (
     (
         "remote_updates",
         "Remote updates",
-        "Admins can install launcher updates from your configured server.",
+        "Admins can install client updates from your configured server.",
     ),
     ("save", "Save changes", "Apply these settings to this machine."),
     ("cancel", "Cancel", "Keep the existing settings."),
@@ -149,10 +144,6 @@ def menu(screen, machine, values):
                         digits += chr(n)
                 continue
             values[key] = not values[key]
-            if key == "commands" and values[key]:
-                values["worker"] = True
-            if key == "worker" and not values[key]:
-                values["commands"] = False
 
 
 def edit(machine, values):

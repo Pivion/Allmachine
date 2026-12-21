@@ -754,10 +754,10 @@ class LifecycleCommandTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "starting or busy"):
             self.cli.read_status()
         child.kill()
-        self.assertEqual(headless.setting_change("worker", "On"), dict(worker=True))
+        self.assertEqual(headless.setting_change("commands", "On"), dict(commands=True))
         self.assertEqual(headless.setting_change("timeout", "0"), dict(timeout=0))
         with self.assertRaises(ValueError):
-            headless.setting_change("worker", "maybe")
+            headless.setting_change("commands", "maybe")
         args = headless.parser(graphical=True).parse_args(["set", "desktop", "on"])
         self.assertEqual((args.setting, args.value), ("desktop", "on"))
         self.assertEqual(headless.parser(graphical=True).parse_args(["cancel"]).action, "cancel")
@@ -766,7 +766,7 @@ class LifecycleCommandTests(unittest.TestCase):
         self.start()
         with (
             patch.object(
-                self.cli, "request", side_effect=ValueError("The launcher is busy.")
+                self.cli, "request", side_effect=ValueError("The client is busy.")
             ),
             patch("builtins.input", return_value="yes"),
         ):
@@ -851,7 +851,8 @@ class ServiceControlsTest(unittest.TestCase):
 
     def both(self):
         w = self.win
-        w.worker_btn.click()
+        # A registered client is present by itself; only desktop sharing is a switch.
+        w.ensure_presence()
         w.screen_btn.click()
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
@@ -1126,44 +1127,45 @@ class ServiceControlsTest(unittest.TestCase):
     def test_tray_toggle_actions_share_consent_and_status(self):
         w = self.win
         w.hide()
-        self.assertEqual(w.tray_worker.text(), "Enable worker")
+        w.refresh_tray()
         self.assertEqual(w.tray_screen.text(), "Enable remote desktop")
-        self.assertFalse(w.tray_commands.isVisible())
+        self.assertEqual(w.tray_commands.text(), "Allow agent commands")
+        self.assertTrue(w.tray_commands.isVisible())
         self.accept = False
         w.tray_screen.trigger()
         self.assertFalse(w.screen_btn.isChecked())
         self.assertFalse(w.sharing())
         self.accept = True
-        w.tray_worker.trigger()
+        # Presence needs no switch: a registered client connects by itself.
+        w.ensure_presence()
         self.wait(lambda: w.running() and self.jobs)
-        self.assertTrue(w.tray_commands.isVisible())
+        self.assertFalse(self.jobs[0]["agent_work"])
         w.tray_commands.trigger()
         self.wait(lambda: len(self.jobs) == 2)
         self.assertTrue(self.jobs[-1]["agent_work"])
         w.tray_screen.trigger()
         self.wait(lambda: w.sharing())
+        w.refresh_tray()
         self.assertEqual(w.tray_screen.text(), "Disable remote desktop")
-        self.assertEqual(w.tray_worker.text(), "Disable worker")
         self.assertEqual(w.tray_commands.text(), "Disable agent commands")
         self.assertTrue(w.screen_btn.isChecked())
-        w.tray_worker.trigger()
-        self.wait(lambda: not w.running() and w.tray_worker.isEnabled())
+        w.tray_commands.trigger()
+        self.wait(lambda: len(self.jobs) == 3 and w.running())
+        self.assertFalse(self.jobs[-1]["agent_work"])
         self.assertTrue(w.sharing())
-        self.assertFalse(w.worker_btn.isChecked())
         w.tray_screen.trigger()
         self.wait(lambda: not w.sharing())
-        self.assertEqual(w.tray_worker.text(), "Enable worker")
+        self.assertTrue(w.running())
         self.assertEqual(w.tray_screen.text(), "Enable remote desktop")
         self.assertNotIn("worker_user", w.machine)
         self.assertNotIn("desktop_user", w.machine)
 
-    def test_enable_and_reconfigure_worker_independently(self):
+    def test_presence_and_agent_commands_are_independent(self):
         w = self.win
         self.both()
         screen = w.screen
-        self.assertTrue(w.worker_btn.isChecked())
         self.assertFalse(self.jobs[0]["agent_work"])
-        self.assertEqual(json.loads(w.key_path.read_text())["worker_user"], "alice")
+        self.assertNotIn("worker_user", json.loads(w.key_path.read_text()))
         self.accept = False
         w.agent_work.click()
         self.wait(lambda: len(self.jobs) == 2)
@@ -1182,14 +1184,37 @@ class ServiceControlsTest(unittest.TestCase):
         self.wait(lambda: len(self.jobs) == 5)
         self.assertEqual(self.jobs[-1]["timeout"], 111)
         w.agent_work.click()
-        self.wait(lambda: len(self.jobs) == 6)
+        self.wait(lambda: len(self.jobs) == 6 and w.running())
         self.assertFalse(self.jobs[-1]["agent_work"])
-        w.worker_btn.click()
-        self.wait(lambda: not w.running() and w.worker_btn.isEnabled())
-        self.assertFalse(w.worker_btn.isChecked())
-        self.assertNotIn("worker_user", json.loads(w.key_path.read_text()))
+        # Turning the permission off keeps the PC online in the dashboard.
+        self.assertTrue(w.running())
+        self.assertEqual(w.indicators["Agent commands"].text(), "Off")
         self.assertIs(screen, w.screen)
         self.assertFalse(screen.stop_event.is_set())
+
+    def test_presence_restarts_by_itself_but_not_in_browser_mode(self):
+        w = self.win
+        self.assertTrue(w.worker_permitted())
+        w.cfg["mode"] = "browser"
+        w.ensure_presence()
+        self.assertFalse(w.running())
+        w.cfg["mode"] = "worker"
+        w.monitor()
+        self.wait(lambda: w.running() and len(self.jobs) == 1)
+        w.monitor()
+        self.assertEqual(len(self.jobs), 1)
+        # A connection that ends by itself is not retried at once.
+        self.proceed.set()
+        w.stop_event.set()
+        self.wait(lambda: not w.running())
+        w.presence_retry = time.monotonic() + 30
+        w.monitor()
+        self.assertFalse(w.running())
+        w.presence_retry = 0
+        w.set_machine("https://other.example.org", "pc", "PC", "x" * 36)
+        self.assertFalse(w.worker_permitted())
+        w.ensure_presence()
+        self.assertFalse(w.running())
 
     def test_no_command_limit_can_be_saved_while_running(self):
         w = self.win
@@ -1217,7 +1242,6 @@ class ServiceControlsTest(unittest.TestCase):
         self.proceed.set()
         self.wait(lambda: w.running() and w.sharing() and len(self.jobs) == 2)
         self.assertEqual(self.questions, [("Install update", False, False)])
-        self.assertTrue(w.worker_btn.isChecked())
         self.assertTrue(w.screen_btn.isChecked())
         self.assertFalse(w.installing)
         self.assertIsNot(old, w.screen)
@@ -1261,7 +1285,7 @@ class ServiceControlsTest(unittest.TestCase):
 
     def test_install_failure_resumes_only_previous_services(self):
         w = self.win
-        w.worker_btn.click()
+        w.ensure_presence()
         self.wait(lambda: len(self.jobs) == 1)
         with patch.object(
             linux.updates, "install", side_effect=ValueError("Invalid update")
@@ -1281,22 +1305,21 @@ class ServiceControlsTest(unittest.TestCase):
         w.sign_out()
         self.wait(lambda: w.portal is None)
         self.assertEqual(self.questions, [("Sign out", False, False)])
-        self.assertTrue(w.worker_btn.isChecked())
         self.assertTrue(w.screen_btn.isChecked())
         w.portal = client.Portal(self.url)
         w.profile = dict(
             me=dict(name="bob", role="admin"), can_share=True, locations=[]
         )
-        self.assertFalse(w.worker_permitted())
+        # Presence belongs to the registration, not to whoever is signed in.
+        self.assertTrue(w.worker_permitted())
         w.profile["me"]["name"] = "alice"
-        w.auto_pending = w.worker_permitted()
-        w.maybe_start()
+        w.ensure_presence()
         w.resume_desktop()
         self.wait(lambda: w.running() and w.sharing())
         w.clear_key.click()
         self.wait(lambda: not w.machine)
         self.assertFalse(w.key_path.exists())
-        self.assertFalse(w.worker_btn.isChecked())
+        self.assertFalse(w.worker_permitted())
         self.assertFalse(w.screen_btn.isChecked())
         self.assertEqual(self.questions[-1], ("Forget registration", False, False))
 
@@ -1348,35 +1371,27 @@ class ServiceControlsTest(unittest.TestCase):
         self.assertEqual(self.questions, [("Install VNC tools?", True, False)])
         self.assertIs(w.worker, worker)
 
-    def test_legacy_auto_worker_requires_the_same_user_and_server(self):
-        for opt_in, server, expected in [
-            (False, self.url, False),
-            (True, self.url, True),
-            (True, "https://other.example.org", False),
+    def test_presence_requires_registration_with_the_selected_server(self):
+        for server, expected in [
+            (self.url, True),
+            ("https://other.example.org", False),
         ]:
-            with (
-                self.subTest(opt_in=opt_in, server=server),
-                tempfile.TemporaryDirectory() as tmp,
-            ):
+            with self.subTest(server=server), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 client.private_json(
                     root / "preferences.json",
-                    dict(
-                        auto_worker=opt_in,
-                        check_updates=False,
-                        username="alice",
-                        server=server,
-                    ),
+                    dict(check_updates=False, username="alice", server=server),
                 )
                 client.private_json(root / "machine.json", self.win.machine)
                 w = linux.Window(root, root, dict(url=self.url))
-                w.portal = self.win.portal
-                w.profile = self.win.profile
+                w.heartbeat.stop()
                 self.assertEqual(w.worker_permitted(), expected)
-                self.assertEqual(w.worker_btn.isChecked(), expected)
-                self.assertFalse(w.running())
-                w.profile = dict(me=dict(name="other"))
-                self.assertFalse(w.worker_permitted())
+                # It connects on its own at startup, signed in or not.
+                self.assertEqual(w.running(), expected)
+                self.assertNotIn("worker_user", w.machine)
+                w.stop_event.set()
+                if w.worker:
+                    w.worker.join(3)
                 w.closing = True
                 w.close()
 
@@ -1686,11 +1701,16 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertEqual(win.stack.currentIndex(), win.pages["Login"])
                     for name, widgets in {
                         "Login": [win.password, win.login],
-                        "Preferences": [win.server, win.mode, win.cert_button],
+                        "Preferences": [
+                            win.server,
+                            win.mode,
+                            win.cert_button,
+                            win.metrics,
+                        ],
                         "Updates": [win.update_btn, win.install_btn, win.change_log],
                         "Machines": [win.register_btn, win.import_btn, win.clear_key],
                         "Remote desktop": [win.screen_btn, win.vnc_btn, win.screen_log],
-                        "Worker": [win.worker_btn, win.agent_work],
+                        "Agent commands": [win.agent_work, win.timeout],
                         "Folders": [win.folder_tools, win.locations],
                     }.items():
                         for widget in widgets:
@@ -1755,7 +1775,6 @@ class NativeWorkflowTest(unittest.TestCase):
                         win.go("Remote desktop")
                         win.check_btn.click()
                         self.assertIn("TigerVNC ready", win.screen_log.toPlainText())
-                        self.assertFalse(win.running())
                         with patch("allmachine.linux.choose", return_value=False):
                             win.screen_btn.click()
                         self.assertFalse(win.screen_btn.isChecked())
@@ -1765,7 +1784,9 @@ class NativeWorkflowTest(unittest.TestCase):
                             lambda: "Waiting for viewer" in win.screen_log.toPlainText()
                         )
                         self.assertEqual(win.indicators["Remote desktop"].text(), "On")
-                        self.assertEqual(win.indicators["Worker"].text(), "Off")
+                        self.assertEqual(
+                            win.indicators["Agent commands"].text(), "Off"
+                        )
                         self.assertTrue(win.screen_log.isReadOnly())
                         self.assertIn(
                             "desktop_user", json.loads(win.key_path.read_text())
@@ -1791,7 +1812,6 @@ class NativeWorkflowTest(unittest.TestCase):
                         )
                         self.assertFalse(win.screen_btn.isChecked())
                         self.assertFalse(win.sharing())
-                        self.assertFalse(win.running())
                     win.go("Folders")
                     folder = str(root / "allmachine-test")
                     source = "allmachine-test"
@@ -1819,7 +1839,9 @@ class NativeWorkflowTest(unittest.TestCase):
                         self.assertEqual(shortcut.readlink(), Path(folder))
                         self.assertEqual(win.connections["Shared"]["root"], folder)
                         win.forget()
-                        self.assertFalse(shortcut.is_symlink())
+                        # The connection to the dashboard pauses first, so this
+                        # is no longer immediate.
+                        wait(lambda: not shortcut.is_symlink())
                         self.assertFalse(win.cfg["shares"])
                         mounted = []
                         identity = win.locations.currentData()["share"]
@@ -1834,8 +1856,8 @@ class NativeWorkflowTest(unittest.TestCase):
                     wait(lambda: win.files.count())
                     self.assertIn(str(shortcut), win.source_text.text())
                     win.cfg["tasks"] = {"Example": {"Check": ["false"]}}
-                    win.go("Worker")
-                    win.worker_btn.click()
+                    win.go("Agent commands")
+                    win.ensure_presence()
 
                     def live():
                         return next(
@@ -1847,7 +1869,12 @@ class NativeWorkflowTest(unittest.TestCase):
                     wait(lambda: live()["online"])
                     self.assertTrue(live()["monitoring"])
                     self.assertFalse(live()["work"])
-                    self.assertEqual(win.indicators["Worker"].text(), "On")
+                    # Online without the agent-command permission.
+                    self.assertEqual(win.indicators["Agent commands"].text(), "Off")
+                    # Depends on where the tests run, so only the vocabulary is fixed.
+                    self.assertIn(
+                        live()["system"]["session"], ("wayland", "x11", "headless")
+                    )
                     self.assertEqual(win.indicators["Remote desktop"].text(), "Off")
                     self.assertTrue(win.update_btn.isEnabled())
                     with patch(
@@ -1880,7 +1907,7 @@ class NativeWorkflowTest(unittest.TestCase):
                             win.change_log.toPlainText(),
                         )
                     self.assertIn("memory", live()["metrics"])
-                    # The home page card shows the launcher version and platform.
+                    # The home page card shows the client version and platform.
                     self.assertEqual(
                         live()["system"]["version"], linux.updates.VERSION
                     )
@@ -1915,11 +1942,9 @@ class NativeWorkflowTest(unittest.TestCase):
                     win.login.click()
                     wait(lambda: win.portal)
                     self.assertTrue(win.running())
-                    win.worker_btn.click()
-                    wait(lambda: not win.running())
-                    self.assertFalse(live()["online"])
-                    win.sign_out()
-                    self.assertIsNone(win.portal)
+                    with patch("allmachine.linux.choose", return_value=True):
+                        win.sign_out()
+                        wait(lambda: win.portal is None)
                     self.assertFalse(shortcut.is_symlink())
             finally:
                 win.stop_event.set()

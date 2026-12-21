@@ -149,7 +149,7 @@ $("#applyStorage").onclick=async()=>{
     await changeLocation(editingLocation?"edit":"add",editingLocation,{...choice($("#changeStorage")),name:$("#locationName").value.trim()});
   }catch(e){failure(e);}finally{button.disabled=false;}
 };
-// Machines are added from Integrations or their launcher. The dashboard only
+// Machines are added from Integrations or their client. The dashboard only
 // edits the name and screen link of one that is already registered.
 function editWorker(machine){
   $("#workerForm").reset();
@@ -171,8 +171,13 @@ async function workerAction(data){
     $("#workerDialog").showModal();
   }
 }
+// Clients are told apart by how they run, not by package: Wayland, Xorg or headless.
+function clientType(kind,machine){
+  if(kind==="cli")return "Headless";
+  return ({wayland:"Wayland",x11:"Xorg"})[machine?.system?.session]||"Wayland/Xorg";
+}
 function launcherSummary(device,machine){
-  let summary=(device.kind==="cli"?"Headless":"Desktop")+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for launcher":"Local settings"));
+  let summary=clientType(device.kind,machine)+" · "+(device.version||(device.grants.remote_config||device.grants.remote_updates?"Waiting for client":"Local settings"));
   if(device.revision>device.applied)summary+=" · Changes pending";
   if(device.update<=device.checked){
     if(device.checked && device.version===current.client_version)summary+=" · Up to date";
@@ -185,17 +190,17 @@ function launcherSummary(device,machine){
     folders:"Waiting for folders to disconnect",
     temporary:"Waiting for the temporary folder session to end",
     settings:"Applying settings first",
-    failed:"Update failed. Retrying automatically. Check the launcher log",
+    failed:"Update failed. Retrying automatically. Check the client log",
     checking:"Checking for updates",
     installing:"Installing update"
   };
-  let message=waits[device.update_status]||"Waiting for the next launcher check";
+  let message=waits[device.update_status]||"Waiting for the next client check";
   if(!adminData.configuration.general.updates)message="Updates disabled on the server";
-  else if(!device.seen || Date.now()/1000-device.seen>65)message="Waiting for launcher to reconnect";
+  else if(!device.seen || Date.now()/1000-device.seen>65)message="Waiting for client to reconnect";
   else if(machine.terminal==="busy")message=waits.terminal;
   else if(machine.remote==="busy")message=waits.viewer;
   else if(!device.update_status && device.kind==="client" && /^0\.6\.[34]$/.test(device.version))
-    message="Older launcher · Disconnect folders and viewers, or update locally in Preferences";
+    message="Older client · Disconnect folders and viewers, or update locally in Preferences";
   return summary+" · "+message;
 }
 let checkingDevices=false;
@@ -235,7 +240,7 @@ function machineAdminControls(m){
     }
     if(device.grants.remote_updates && adminData.configuration.general.updates){
       const update=actionButton("Request update",async()=>{
-        if(!await ask("Update the launcher on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the launcher and briefly disconnects mounted and shared folders. Older launchers may need a local update.","Request update"))return;
+        if(!await ask("Update the client on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the client and briefly disconnects mounted and shared folders. Older clients may need a local update.","Request update"))return;
         await request("device-config",{machine:m.id,op:"update",restart_folders:true});
         await settings("Update requested for "+m.name+".");
       });

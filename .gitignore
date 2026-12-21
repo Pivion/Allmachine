@@ -23,3 +23,5 @@ allmachine/BUILD
 # Working note of what is left to do. Not documentation.
 tasklist.md
 migration-plan.md
+.migrate.sh
+.rehearsal.sh

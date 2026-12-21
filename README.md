@@ -1,130 +1,194 @@
 # Allmachine
 
-Open a shared development desktop from a browser. Keep your project folders on a NAS or on the Docker host. Switch between your laptop and desktop without syncing files.
+**Your own cloud workspace, on a server you control.** Allmachine turns one Linux box into a home base for your projects, your computers and your AI agents: full Linux desktops that open in a browser tab, project folders that every machine shares without syncing, and a way to hand work to whichever computer is best for it.
 
-One Compose project runs the dashboard, an isolated Docker manager and independent [Selkies](https://docs.selkies.io/latest/start/) desktops from the same image. Fresh installs start with a clean Ubuntu desktop. Choose your own applications. The built-in Allmachine tool and [agent guide](deploy/container/allmachine/SKILL.md) work with any agent that can run local commands. The optional bundled profile includes Codex in ChatGPT, Claude Code in Claude Desktop and Hermes Desktop.
+![The Allmachine dashboard: the server, cloud desktops, registered machines and projects on one page](docs/images/dashboard-home.jpg)
 
-![Allmachine dashboard: desktops, machines, projects and jobs on one page](docs/images/dashboard-home.jpg)
+## What you get
 
-Documentation: [usage guide](docs/usage.md) · [development guide](docs/development.md) · [deployment guide](deploy/README.md)
+- **Cloud desktops.** Complete Ubuntu desktops that run on your server and stream to any browser, each with its own home, apps and sign-ins. Close the tab and everything keeps running. Create as many as you need, with CPU, memory and GPU limits per desktop.
+- **One set of project folders.** Keep projects on the server or a NAS. Every cloud desktop and every registered computer opens the same folders, at home over the LAN and away over HTTPS, with no VPN and nothing to sync.
+- **Your computers as work machines.** Register a laptop, a workstation or a headless build server with the small Linux client. Then build, test or render on it from anywhere, open its terminal in the browser, or view its screen.
+- **A good home for AI agents.** Run Claude Code, Codex or any other agent inside a cloud desktop. It gets the same projects, a tool for running commands on your other machines, and a guide that tells it how. A game can be edited on the server and launched on the PC with the graphics card.
+- **Yours to run.** One Docker Compose project, no account with anyone, no telemetry. Free software under the AGPL.
+
+## Is it for you?
+
+Allmachine suits people who work across several Linux computers and want one place to continue from: developers who move between a laptop and a desktop, people who run long agent sessions and want them to survive a closed lid, and small trusted teams who share a workspace.
+
+It is not a multi-tenant hosting platform. People who can open the same cloud desktop share its windows and signed-in accounts, and the server holds a Docker socket. Run it for yourself or for people you trust.
 
 ## Quick start
 
-Use a Linux x86-64 Docker host with Engine API 1.47 or newer and the Compose plugin. The manager requires a trusted local Docker socket. Review the [desktop security model](deploy/README.md#managed-desktops) before installation. In a checkout on the server, run the installer once with the server’s private IPv4 address. This builds one image locally. The first build downloads the desktop and application packages.
+You need a Linux x86-64 host with Docker (Engine API 1.47 or newer) and the Compose plugin. In a checkout on that host, run the installer with the server's private IPv4 address:
 
 ```sh
 ./install 192.168.1.20
 docker compose logs allmachine | grep 'Allmachine setup token' | tail -1
 ```
 
-Open `https://192.168.1.20:8791` with your own server IP. Verify the local certificate fingerprint against the installer output. To run on the Docker host alone, use `./install` without an address and open [the loopback dashboard](http://127.0.0.1:8790). For existing deployments use `docker compose up -d --build` with the existing settings.
+The first run builds the image and downloads the desktop, which takes a while. Then open `https://192.168.1.20:8791` with your own address and check the certificate fingerprint against the installer's output. To try it on the Docker host alone, run `./install` with no address and open <http://127.0.0.1:8790>.
 
-1. Enter the one-time token, username and password to create the administrator. The token rotates if you restart before setup. Storage can wait.
-2. In **Settings → Storage**, choose a local volume or an attached NAS share. Click **Browse folders**, open the project parent, then **Use this folder → Add location**. Add as many locations as you need and choose a default. Each direct child folder represents one project.
-3. **Open desktop** launches the shared Selkies desktop. **Projects** opens your default location. **All storage folders** opens the full list. **Guide for any agent** shows the instructions for using the workspace.
-4. For a public URL, enter the HTTPS hostname in **Settings → Web access**. Route your proxy to the dashboard with WebSockets enabled. **Open over LAN** connects to the private server directly. **Settings → This browser** lets you prefer that route and download the LAN certificate.
-5. Open **Integrations**, choose **Linux desktop** or **Headless server** and copy the install command. To provision a new machine, choose **Register and start this machine during installation**. Run the command as the intended Linux user and approve any requested access. For an existing installation use the built-in updater. [Client setup and permissions](deploy/README.md#install-from-integrations) covers the download options.
+1. **Create the administrator** with the one-time setup token.
+2. **Add storage** under **Settings → Storage**: a local volume or a NAS share. Each folder directly inside it is one project.
+3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
+4. **Add your computers.** Open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
+5. **Go public if you want.** Enter your HTTPS hostname under **Settings → Web access** and point a reverse proxy with WebSockets at the dashboard.
 
-## Managed desktops
+The [deployment guide](deploy/README.md) covers NAS permissions, HTTPS, GPUs, backups and upgrades. Read its [security model](deploy/README.md#managed-desktops) before exposing a server.
 
-Choose **Home → Cloud desktops → New cloud desktop**. Assign a name, access level, CPU and RAM limits, GPU options and workspace access. New desktops start with their own persistent home, administrator access and no project mounts. The default agent desktop keeps its shared workspace. The selector beside Projects switches between desktops.
+## Configuration
 
-Use **Choose apps** when creating a desktop. **App catalog → Add application** adds a named Ubuntu package to the choices for this installation. To change applications later, choose **Recreate** on that desktop. Recreating closes its windows and rebuilds the system layer while preserving the home volume and shared folders.
+The installer writes these settings to `.env` beside `compose.yaml`, and Compose passes them to the two services. Every variable has a default, so a bare `docker compose up -d` gives a working dashboard on the Docker host itself. This is the service definition with each variable explained:
 
-**Delete** keeps the home by default. Choose **Restore** under **Saved homes** to start a new container with the same files and application choices. Permanent deletion requires typing the desktop name. See [desktop and app management](deploy/README.md#desktop-applications-and-ubuntu-packages) for storage and package details.
+```yaml
+name: allmachine
+services:
+  allmachine:                # the dashboard
+    build:
+      context: .
+      args:
+        # Optional. "clean" (default) is a plain Ubuntu desktop. "bundled"
+        # also downloads Codex, Claude Desktop and Hermes while building.
+        DESKTOP_PROFILE: ${DESKTOP_PROFILE:-clean}
+        # Optional. Extra Ubuntu packages for every cloud desktop,
+        # separated by spaces. Default: none.
+        APT_PACKAGES: ${APT_PACKAGES:-}
+    image: allmachine:local
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # Optional. The address people open. Set it to your HTTPS hostname
+      # for access from outside. Default: http://127.0.0.1:8790
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
+      # Optional. The server's private IPv4 address. Setting it turns on
+      # direct HTTPS over the LAN with a local certificate. Default: off.
+      LAN_IP: ${LAN_IP:-}
+      # Optional. Port for that LAN HTTPS listener. Default: 8791
+      LAN_HTTPS_PORT: ${LAN_HTTPS_PORT:-8791}
+      # Optional. Where the plain HTTP port listens when LAN_IP is not
+      # set. Default: 127.0.0.1, reachable from the host only.
+      BIND_ADDRESS: ${BIND_ADDRESS:-127.0.0.1}
+      # Optional. Group ID that owns your project folders, so cloud
+      # desktops can write to them. Default: 1000
+      PROJECT_GID: ${PROJECT_GID:-1000}
+    ports:
+      - "${LAN_IP:-${BIND_ADDRESS:-127.0.0.1}}:8790:8790"
+      - "${LAN_IP:-127.0.0.1}:${LAN_HTTPS_PORT:-8791}:8791"
+    volumes:
+      - dashboard-data:/var/lib/allmachine        # accounts, settings, job history
+      - projects:/storage/local                   # projects kept on the server
+      - workspace:/opt/allmachine/workspace
+      - control:/run/allmachine-control:ro
+      - desktop-bus:/run/allmachine-desktops:ro
 
-Use **Copy agent prompt** and paste it into a desktop agent. The read-only `allmachine brief` command prints the guide and live environment. For development on Allmachine itself see [AGENTS.md](AGENTS.md).
+  manager:                   # the only service with the Docker socket
+    image: allmachine:local
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    entrypoint: ["/usr/bin/python3", "-m", "container.manager"]
+    environment:
+      # Optional. Lets administrators install published, signed releases
+      # from the dashboard. Set to 1 to allow. Default: off.
+      SELF_UPDATE: ${SELF_UPDATE:-}
+      # Optional, for developing Allmachine itself. A source checkout, as
+      # the dashboard sees it inside its storage, that a cloud desktop at
+      # the Development level may redeploy from. Default: off.
+      SELF_DEPLOY_SOURCE: ${SELF_DEPLOY_SOURCE:-}
+      # Optional. Where the host's docker program and its plugins are, for
+      # the two settings above. The defaults suit Docker's own packages.
+      SELF_DEPLOY_DOCKER: ${SELF_DEPLOY_DOCKER:-/usr/bin/docker}
+      SELF_DEPLOY_PLUGINS: ${SELF_DEPLOY_PLUGINS:-/usr/libexec/docker/cli-plugins}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - control:/run/allmachine-control
+      - desktop-bus:/run/allmachine-desktops
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/allmachine-control/manager.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
 
-## GPU acceleration
+volumes:
+  dashboard-data:
+  projects:
+  workspace:
+  control:
+  desktop-bus:
+```
 
-Open **Settings → Graphics** to select a mapped GPU and control desktop rendering and video encoding independently. New installations can run on the CPU. [Attach a GPU](deploy/README.md#gpu-acceleration) to enable acceleration for the shared server desktop.
+A typical `.env` for a home server reachable from outside has three lines:
 
-To refresh the applications selected for a desktop, open **Home → Cloud desktops → Update apps**. Save your work first. This rebuilds just that desktop, keeps its home and checks the selected packages for updates. [Desktop updates](deploy/README.md#desktop-applications-and-ubuntu-packages) explains what changes.
+```sh
+LAN_IP=192.168.1.20
+PUBLIC_URL=https://allmachine.example.com
+PROJECT_GID=1000
+```
 
-## Linux desktop client
+To attach a NAS share, a GPU or a reverse-proxy network, add a `compose.override.yaml` as the [deployment guide](deploy/README.md) describes, and leave `compose.yaml` as shipped so upgrades can replace it. The two `SELF_` switches hand real power to whoever can use them; read [updating the server](deploy/README.md#updating-the-server-from-the-dashboard) before turning either on.
 
-![Allmachine client on Linux](docs/images/client-agent-commands.png)
+## A closer look
 
-| Section | What you can do |
+### Cloud desktops
+
+Each card on the home page is one desktop. Open it in a new tab, or use its menu to manage it: resources, who may open it, its apps and its workspace access.
+
+![A cloud desktop card with its menu open](docs/images/dashboard-card-menu.png)
+
+- **Apps your way.** Pick from a catalog when you create a desktop, or switch on the **Software** app and install anything from Ubuntu's repositories from inside it. What you install comes back when the desktop is recreated.
+- **Homes that last.** Deleting a desktop keeps its home so you can restore it later. Removing it for good takes a separate, typed confirmation.
+- **Optional self-management.** An administrator can let one desktop manage Allmachine itself with `allmachine admin`, at a level they choose. Useful when an agent looks after the installation.
+
+### Registered machines
+
+The Linux client runs on each computer you add, with a window on desktops and a command line everywhere, including headless servers.
+
+![The Allmachine client on a Linux desktop](docs/images/client-agent-commands.png)
+
+Everything a machine offers is a separate switch on that machine, and everything is off until you turn it on: agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
+
+### Staying up to date
+
+**What's new** lists what changed in each server and client version. Clients update themselves from your server. The server can update itself from published, signed releases on a stable or an edge channel, once the host allows it.
+
+![The What's new dialog listing server and client changes](docs/images/dashboard-whats-new.png)
+
+## Security, plainly
+
+- **A shared desktop is a shared session.** Everyone who can open a cloud desktop can use its signed-in apps and read its files. Give access to people, not to roles you have not thought about.
+- **Agent commands are real commands.** Allowing them on a machine lets agents run anything as your user there. It is off by default and switched on per machine.
+- **One service holds the Docker socket.** The manager is isolated from the network and accepts a short list of operations. The dashboard never passes it commands, paths or image names.
+- **Nothing phones home.** Update checks, when you use them, fetch a signed manifest and nothing else.
+
+Roles are simple: viewers see status, operators use the shared desktop and agent commands, administrators manage storage, machines and users.
+
+## Documentation
+
+| Guide | For |
 | --- | --- |
-| Login | Keep a revocable sign-in across updates and restarts. Password storage in the Linux keyring is optional. |
-| Folders | Connect shared folders, add local folders, check connection tools and open projects. Mounted folders appear under `~/allmachine-mounts/`. |
-| Machines | Register this PC, import a registration, or check resource usage. |
-| Remote terminal | Enable or disable an interactive browser shell. Access defaults to dashboard admins. |
-| Remote desktop | Check and install VNC tools, enable access to this PC and view connection events. |
-| Agent commands | Allow agents to run commands on this PC and set their time limit. |
-| Preferences | Set the server address, route, usage mode, appearance, editor and tray behavior. |
-| Updates | Read the change log, check for a newer client and install it. |
+| [Usage](docs/usage.md) | Day-to-day use of the dashboard, cloud desktops, the client and its commands |
+| [Deployment](deploy/README.md) | Installing, storage, HTTPS, GPUs, permissions, upgrades and recovery |
+| [Development](docs/development.md) | Running the checks, the code layout, conventions and releasing |
+| [Publishing](deploy/release/README.md) | How releases are built, signed and published |
+| [AGENTS.md](AGENTS.md) | Orientation for an AI agent working on Allmachine itself |
 
-Choose **System**, **Light** or **Dark** in the dashboard header or **Preferences → Client → Appearance** on Linux. Each browser site and Linux installation remembers its own choice. System follows the device theme.
+## Project status
 
-The installer checks the tools on each computer and helps install missing packages. The desktop needs Python 3.11+, Qt for Python and FUSE support. A system package installation may request administrator approval.
-
-Allmachine serves NAS, server-local and opted-in Linux machine folders through an encrypted WebSocket. Sign in with the public HTTPS address to use automatic routing. The app prefers a verified LAN connection at home and uses the public address when away. Connect each folder once per computer. No NAS setup or separate VPN is required on the client. [Linux setup and remote access](deploy/README.md#linux-client-and-additional-machines) covers permissions and reconnecting.
-
-### Command line on desktop and headless Linux
-
-Both installers include `allmachine`. Use `allmachine status`, `allmachine config-menu`, `allmachine folders` and `allmachine update --check`. The desktop command uses the GUI registration and saved account, and the menu can control remote desktop. Changes reach the running GUI over a private local socket. Use `allmachine run` to open it. Use `allmachine start`, `allmachine restart` or `allmachine quit` to control the client. On a graphical installation these also work over SSH while the account is logged in on the PC’s screen. Add `--force` to end a client that is busy or waiting for an answer on its screen, and `--yes` to skip the confirmation. If the shell cannot find the command, use `~/.local/bin/allmachine`. An existing unrelated command is preserved and the desktop installer uses `allmachine-gui` instead.
-
-In **Home → Machines**, requesting an update checks for a newer client. Save files first. The client waits for running jobs, terminals and viewers. A confirmed update can briefly disconnect mounted and shared folders. The status refreshes automatically while the page is open.
-
-### Headless servers
-
-Run `allmachine config-menu` over SSH to navigate settings with the arrow keys. Use `allmachine status` to check the client or `allmachine run` to run it in the foreground. Both clients offer worker commands, shared folders and a remote terminal. The graphical client also supports remote desktop. [Headless commands](deploy/README.md#headless-linux-servers) include user service management, folder mounting, publishing and updates.
-
-Headless terminals block privilege elevation by default. To use the Linux account's existing sudo rules, enable **Allow sudo in terminal** locally with `allmachine config-menu`. This is a separate choice from enabling the terminal. [Terminal permissions](deploy/README.md#open-a-browser-terminal) covers its effects.
-
-**Remote configuration** grants admins permission to turn on any supported service, including terminal and agent access. **Remote updates** is a separate permission. Both default to off. Change these grants on the machine itself. Manage approved clients under **Home → Machines**.
-
-### Stay signed in and manage folders
-
-On the graphical client leave **Keep me signed in after updates and restarts** selected. On a headless client run `allmachine login` once. The client can then reconnect after a restart. Revoke a saved sign-in from **Settings → My account**. The default offline limit is 30 days.
-
-With **Remote configuration** enabled on the machine, use **Home → Machines → Folders** to connect it to shared storage. To share in the other direction, approve a dedicated parent on the source machine under **Folders → Approved parents** or run `allmachine approve-root ~/Projects`. Admins can then request an existing subfolder such as `Games/Prototype`. Enabling edits for everyone on the shared desktop requires separate approval. See [managed folders](deploy/README.md#manage-folders-from-the-dashboard).
-
-### Share a folder from this PC
-
-Register the source PC in **Machines**. Open **Folders → Add local folder** and choose **Share folder**. Accounts with folder access can connect and edit the files while the source client stays signed in. **Keep private** and **Stop sharing** leave the folder on this PC. Existing local folders stay private until you share them.
-
-The dashboard lists the storage location under each project. To make a machine folder available to everyone on the shared desktop, [enable desktop mounts](deploy/README.md#mount-on-the-shared-agent-desktop) and check **Also mount on the shared agent desktop** when sharing. The desktop mount option is off by default.
-
-## Using another machine
-
-In the Linux app, open **Machines** and register the computer. The sidebar shows whether **Agent commands**, **Remote terminal** and **Remote desktop** are on. These features are independent and off by default.
-
-- A registered computer shows as online in the dashboard whenever its client is running. Nothing needs to be enabled for that. Usage figures and system details can be switched off under **Preferences → Client**.
-- In **Agent commands**, **Allow agent commands** lets agents run arbitrary commands as your Linux user, including access to files outside project folders. Grant it only if you trust everyone and every app with access to the shared desktop.
-- In **Remote desktop**, choose **Run checks** and **Install VNC tools** as needed. On Pop!_OS COSMIC, reinstall the helper when upgrading from 0.5.5 or earlier. Select **Enable remote desktop** to allow authorized dashboard users to control this session. The choice applies to future sign-ins with this account on this PC. Choose **Always allow** in COSMIC to remember one display. Disable access from the client or tray.
-
-Right-click the Allmachine tray icon to enable or disable the worker and remote desktop independently. While the worker is running, the menu also controls agent command access.
-
-To run a long preview, set **Agent commands → Command time limit** to **0** for **No limit**. In the HTTPS dashboard, **Active jobs → Cancel job** cancels a queued job or asks the worker to stop a running command. You need desktop and agent command access.
-
-The client pauses affected services before asking you to confirm an update, sign-out or other action that requires them to stop. Active commands can finish first. Canceling resumes the services that were running. **If you’re controlling this PC remotely, the viewer disconnects before the confirmation appears on the PC.**
-
-Select the machine in the dashboard and choose **Use with agent desktop**. The server agent can create a project, launch it on that computer, inspect the output and switch to a different work machine. The client mounts the required shared location on demand when signed in with folder access.
-
-Agents can run `allmachine guide` for instructions, `allmachine context` for a live JSON snapshot or `allmachine list` for available work machines. See [running commands and sharing screens](deploy/README.md#run-a-worker).
-
-## Access and persistence
-
-**People with access to the same desktop share its session.** They can use the same signed-in agents, read files available to the desktop and control each other's windows. Grant access only to trusted people. Run separate instances with separate storage for independent workspaces.
-
-| Role | Access |
-| --- | --- |
-| Viewer | Project names, machine state, job status, own password and client download |
-| Operator | Viewer access, shared desktop, agent commands and job output |
-| Admin | Operator access, folder mounts, storage selection and user management |
-
-An admin can create users, change roles, reset passwords and remove accounts in **Settings**. Password changes end other sessions. Logging out of Allmachine leaves provider sessions in the shared desktop intact. By default browser sessions last up to 12 hours. The Linux client renews its session every 15 minutes while connected. Turn this off in **Settings → General → Keep Linux clients signed in while connected**. Admins can adjust session duration, desktop, agent command, folder and download permissions in **Settings → General**.
-
-Closing a browser tab keeps the desktop running. Replacing the dashboard disconnects viewers and PC mounts briefly. Running desktops stay up. Restarting a desktop closes its programs. Docker volumes retain the desktop home, dashboard accounts and history, and local projects. Back these up separately from NAS snapshots.
-
-See the [deployment guide](deploy/README.md) for NAS permissions, HTTPS, upgrades and adding another computer for builds and tests. Register other computers from **Integrations** or in **Machines** on the client, then manage them from their cards under **Home → Machines**.
+Allmachine is in active development and has not reached 1.0. It runs on Linux x86-64 hosts and registers Linux computers; the dashboard works in any modern browser, phones included. Expect things to move between versions, and keep backups of the Docker volumes.
 
 ## Development
 
-Use Python 3.11 or newer. The local demo runs temporary sample projects and workers on loopback. Account settings and the real desktop require the full container.
+Use Python 3.11 or newer. The local demo runs sample projects, machines and cloud desktop cards on loopback, without Docker:
 
 ```sh
 python3 -m venv .venv
@@ -133,6 +197,14 @@ python3 -m venv .venv
 ./demo --port 8791
 ```
 
-The [development guide](docs/development.md) covers the checks, the code layout, dashboard and client conventions, and releasing.
+The [development guide](docs/development.md) has the rest.
 
-The bundled profile includes Codex and Claude by default. The dashboard can install optional vendor applications on individual desktops, including Hermes in the persistent home. Versions can change between fresh builds. Check the upstream terms before redistributing a built image. The bundled [Chromium seccomp profile](deploy/chromium-seccomp.json) comes from [Microsoft Playwright](https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json) under the [Apache 2.0 license](deploy/PLAYWRIGHT-LICENSE).
+## License
+
+Copyright © 2026 Klaudijus Petrošius.
+
+Allmachine is free software: you can redistribute it and modify it under the terms of the [GNU Affero General Public License, version 3](LICENSE). It comes with no warranty.
+
+The Affero licence has one condition that matters for a server: if you run a modified Allmachine that other people use over a network, you must offer them the source of your version. The dashboard links to the source under **What’s new**; point `SOURCE_URL` in `allmachine/release.py` at your repository if you change the code.
+
+Software that Allmachine builds on keeps its own licences, and the optional bundled profile downloads vendor applications under their own terms. See [THIRD-PARTY.md](THIRD-PARTY.md).

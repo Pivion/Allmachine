@@ -7,6 +7,10 @@ change to an existing feature raises the last.
 """
 
 SERVER_VERSION = "0.10.1"
+# Where the source of this build can be obtained. The licence requires that
+# people who use a modified Allmachine over a network are offered its source:
+# if you run a changed version for others, point this at your own repository.
+SOURCE_URL = "https://github.com/Pivion/Allmachine"
 # Release channels and where each announces its latest release, as
 # release.json and release.json.sig. Stable is what most installations follow.
 # Edge is the newest build from the development branch: it gets features
@@ -20,7 +24,9 @@ UPDATE_IMAGE = "ghcr.io/pivion/allmachine"
 # Ed25519 public keys, as hex, that may sign a release. The private keys are
 # never in this repository. With none listed, updating from the dashboard is
 # unavailable: see deploy/release/README.md for publishing a release.
-UPDATE_KEYS = ()
+UPDATE_KEYS = (
+    "beecc3445c1b08adaf5413c2daa3fc2338bdea7d277fb659048a48f10e736169",  # release-2026
+)
 
 
 def running_version():

@@ -37,7 +37,7 @@ With SSHFS, FUSE and a private runtime directory, set `TEST_FUSE=1` for real mou
 
 ## Release and recovery
 
-Documentation policy: a stable release is published only after the guides and their pictures were reviewed for that version. `deploy/release/check_docs.py` checks links, anchors and pictures on every run of the tests, and `--release` requires `docs/review.json` to match the versions and pictures being released. Read the guides against the product, retake pictures that no longer match using the demo or a test installation, then run `--approve`. Never approve without reviewing.
+Documentation policy: a stable release is published only after the guides and their pictures were reviewed for that version. The edge channel has no documentation check. `deploy/release/check_docs.py` checks links, anchors and pictures on every run of the tests, and `--release` requires `docs/review.json` to match the versions and pictures being released. Read the guides against the product, retake pictures that no longer match using the demo or a test installation, then run `--approve`. Never approve without reviewing.
 
 Version policy: a new feature gets a 0.1 bump (`0.6.12` → `0.7.0`); a bug fix or a slight change to an existing feature gets a 0.0.1 bump (`0.7.0` → `0.7.1`). Changes released together take one bump, the larger of the two. The server and the client are versioned separately. `SERVER_VERSION` and `SERVER_CHANGES` in `allmachine/release.py` cover the dashboard, manager and desktop image. `VERSION` and `CHANGES` in `allmachine/updates.py` cover the client package; bump them only for client changes, since every client is then offered an update.
 

@@ -277,7 +277,8 @@ function draw() {
     const card=cardShell("monitor",d.name,d.status?[desktopStatus(d.status),d.status==="healthy"||d.status==="running"?"success":d.status==="unhealthy"?"failed":""]:null,"desktop:"+d.id,menu);
     card.append(line(d.workspace?"Shared workspace · projects and work machines":"Separate home · no project folders"));
     const actions=el("div",undefined,"controls");
-    if(stopped)actions.append(unavailable("Open desktop",admin?"Stopped. Start it from the menu.":"Stopped. Ask an administrator to start it."));
+    if(demo)actions.append(unavailable("Open desktop","The demo shows sample cloud desktops. A full installation opens them here."));
+    else if(stopped)actions.append(unavailable("Open desktop",admin?"Stopped. Start it from the menu.":"Stopped. Ask an administrator to start it."));
     else{
       const local=current.lan_desktop?new URL(d.url,current.lan_desktop).href:null;
       const here=local&&location.hostname===new URL(local).hostname;
@@ -445,6 +446,7 @@ $("#news").onclick=async()=>{
       el("h3","Client · "+news.client_version),
       el("p","Each registered PC shows its own client version on its card. Clients older than "+news.client_version+" can update to get these."),
       ...newsList(news.client));
+    $("#newsSource").href=news.source;
     $("#newsDialog").showModal();
     $("#newsBody").scrollTop=0;
     try{localStorage.setItem("allmachine.news",news.server_version);}catch{}

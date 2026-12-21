@@ -71,7 +71,7 @@ COPY --from=wayland-helper /helper/wayland-helper.zip ./wayland-helper.zip
 COPY allmachine ./allmachine
 COPY deploy/container ./container
 COPY deploy/chromium-seccomp.json ./chromium-seccomp.json
-COPY AGENTS.md ./AGENTS.md
+COPY AGENTS.md LICENSE THIRD-PARTY.md ./
 # A published release carries its own service definition for the updater.
 COPY compose.yaml ./compose.yaml
 RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \

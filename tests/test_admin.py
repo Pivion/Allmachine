@@ -279,6 +279,8 @@ class AdminTest(unittest.TestCase):
         news = self.c.get("/api/changes").json()
         self.assertEqual(news["server_version"], release.SERVER_VERSION)
         self.assertEqual(news["client_version"], updates.VERSION)
+        # The licence asks that network users are offered the source.
+        self.assertTrue(news["source"].startswith("https://"))
         self.assertEqual(news["server"][0]["version"], release.SERVER_VERSION)
         self.assertEqual(news["client"][0]["version"], updates.VERSION)
         self.assertTrue(news["server"][0]["notes"])
@@ -436,6 +438,24 @@ class LauncherTest(unittest.TestCase):
         self.assertRegex(release.SERVER_VERSION, r"^\d+\.\d+\.\d+$")
         self.assertEqual(release.SERVER_CHANGES[0][0], release.SERVER_VERSION)
         self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v, _ in release.SERVER_CHANGES))
+
+    def test_readme_compose_example_matches_the_shipped_file(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        readme = (root / "README.md").read_text()
+        start = readme.index("```yaml") + 7
+        example = readme[start : readme.index("```", start)]
+
+        def definition(text):
+            # Comments explain; everything else must be the real thing.
+            lines = (line.split("#")[0].rstrip() for line in text.splitlines())
+            return [line for line in lines if line.strip()]
+
+        self.assertEqual(
+            sorted(definition(example)),
+            sorted(definition((root / "compose.yaml").read_text())),
+        )
 
     def test_guides_have_no_broken_links_or_stray_pictures(self):
         import importlib.util

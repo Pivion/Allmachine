@@ -41,10 +41,11 @@ jobs:
             echo "edge=" >> "$GITHUB_OUTPUT"
           fi
       - name: Check the guides and their pictures
-        # Links, anchors and pictures are checked for both channels. Stable
-        # also needs docs/review.json to cover this exact version and these
-        # exact pictures: see deploy/release/README.md.
-        run: python deploy/release/check_docs.py ${{ github.ref_name == 'stable' && '--release' || '' }}
+        # Stable only. Edge publishes without any documentation check. Stable
+        # needs working links and pictures, and docs/review.json covering this
+        # exact version and these exact pictures: see deploy/release/README.md.
+        if: github.ref_name == 'stable'
+        run: python deploy/release/check_docs.py --release
       - name: Refuse to publish a stable version twice
         if: github.ref_name == 'stable'
         env:

@@ -5,6 +5,7 @@ This guide covers day-to-day use. For installing the server see the [README quic
 - [The dashboard](#the-dashboard)
 - [The Linux client](#the-linux-client)
 - [The allmachine command](#the-allmachine-command)
+- [Accounts, roles and sessions](#accounts-roles-and-sessions)
 - [Updating clients](#updating-clients)
 - [When something is stuck](#when-something-is-stuck)
 
@@ -12,13 +13,15 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 Sign in at your server's HTTPS address. The home page is one overview with four sections.
 
-![Dashboard home with desktop and machine cards](images/dashboard-home.jpg)
+![Dashboard home with the server panel, cloud desktops, machines and projects](images/dashboard-home.jpg)
 
 ### Cloud desktops
 
 Each card is one cloud desktop: a Linux desktop that runs on the server and opens in your browser. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out.
 
 The **⋯** button on a card opens its menu:
+
+![A cloud desktop card with its menu open](images/dashboard-card-menu.png)
 
 - **Default machine for agent commands** picks the computer agents in that desktop use when you ask for work on another machine without naming one. It is only a hint. It appears on desktops with workspace access, over HTTPS.
 - **Copy agent prompt** copies a starting prompt for an agent inside the desktop.
@@ -31,13 +34,14 @@ Administrators see **Server updates** in the panel at the top of the home page: 
 
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
+![The What’s new dialog listing server and client changes](images/dashboard-whats-new.png)
+
 Administrators see **App catalog** and **+ New cloud desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
 
 ### Machines
 
 Each card is a registered computer. The server itself is not listed here; the panel at the top of the page shows its name, status, version and usage. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg or headless).
 
-![Machine card with its management menu open](images/dashboard-machine-menu.jpg)
 
 - **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
@@ -53,7 +57,6 @@ Each direct child folder of a storage location is a project. A card shows where 
 
 **Active jobs** lists queued and running commands, with **Cancel job** for those you may cancel. **Jobs** lists the most recent finished commands from every machine and project, newest first, with no filter. Click a row to see its output tail.
 
-![Projects and the job list](images/dashboard-jobs.jpg)
 
 ### Settings
 
@@ -138,6 +141,24 @@ Settings for `set`: `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `
 | `allmachine update` | Install it. |
 
 Run any command with `--help` for its options.
+
+## Accounts, roles and sessions
+
+**People with access to the same cloud desktop share its session.** They can use the same signed-in apps and agents, read the files that desktop can reach and control each other's windows. Grant access only to people you trust, and use separate desktops, or separate installations, for work that must stay apart.
+
+| Role | Access |
+| --- | --- |
+| Viewer | Project names, machine state, job status, own password and the client download |
+| Operator | Viewer access, the shared cloud desktop, agent commands and job output |
+| Admin | Operator access, folder mounts, storage, cloud desktops, machines and users |
+
+An administrator creates users, changes roles, resets passwords and removes accounts in **Settings**. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
+
+Browser sessions last up to 12 hours by default. The Linux client renews its session every 15 minutes while connected; turn that off under **Settings → General → Keep Linux clients signed in while connected**. Session length and the desktop, agent command, folder and download permissions are all under **Settings → General**.
+
+A headless machine's browser terminal blocks `sudo` by default. To let it use the Linux account's existing sudo rules, turn on **Allow sudo in terminal** on that machine with `allmachine config-menu`. That is a separate choice from enabling the terminal, and it can only be made on the machine itself.
+
+Closing a browser tab keeps a cloud desktop running. Replacing the dashboard briefly disconnects viewers and PC folder mounts; running cloud desktops stay up. Restarting a cloud desktop closes its programs. The desktop homes, accounts, history and local projects live in Docker volumes: back those up separately from any NAS snapshots.
 
 ## Updating clients
 

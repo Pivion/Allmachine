@@ -30,7 +30,7 @@ LINK = re.compile(r"(!?)\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 
 
 def guides():
-    files = [ROOT / "README.md", ROOT / "AGENTS.md"]
+    files = sorted(ROOT.glob("*.md"))
     for folder in ("docs", "deploy"):
         files += sorted((ROOT / folder).rglob("*.md"))
     return [path for path in files if path.is_file()]

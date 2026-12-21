@@ -35,7 +35,7 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
-from .release import SERVER_CHANGES, running_version
+from .release import SERVER_CHANGES, SOURCE_URL, running_version
 from .remote import Desktops
 from .selfupdate import Updates
 from .shares import Shares
@@ -569,6 +569,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     dict(
                         server_version=running_version(),
                         client_version=VERSION,
+                        source=SOURCE_URL,
                         server=[
                             dict(version=number, notes=list(notes))
                             for number, notes in SERVER_CHANGES
@@ -720,6 +721,24 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         has_manager=bool(managed and admin),
                         desktops=managed.visible(user)
                         if managed and sites.permits("desktop_access", user)
+                        # The demo shows what the section looks like. Nothing runs.
+                        else [
+                            dict(
+                                id="main",
+                                name="Agent desktop",
+                                url="/desktop/",
+                                status="healthy",
+                                workspace=True,
+                            ),
+                            dict(
+                                id="d" + "0" * 16,
+                                name="Design studio",
+                                url="/desktop-d" + "0" * 16 + "/",
+                                status="exited",
+                                workspace=False,
+                            ),
+                        ]
+                        if demo
                         else [],
                         can_download=sites.permits("client_access", user),
                         client_version=VERSION,

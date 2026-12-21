@@ -36,9 +36,9 @@ To replace a key, list the new public key beside the old one, publish a release 
 
 ## Documentation review before a stable release
 
-Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. `deploy/release/check_docs.py` does two things:
+Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. Edge has no documentation check at all: it publishes whatever is on the `edge` branch. `deploy/release/check_docs.py` does two things:
 
-- **Every time, on both channels and in the test suite:** every relative link in `README.md`, `AGENTS.md`, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
+- **In the test suite and for stable:** every relative link in `README.md`, `AGENTS.md`, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
 - **For stable only (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
 
 A program cannot tell whether a paragraph or a screenshot still matches the product, so the record is a statement that a person or an agent checked. Before a stable release:

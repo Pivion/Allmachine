@@ -160,6 +160,7 @@ def specification(project, image, server, key, params, home, bus, profile):
         DESKTOP_APPS=json.dumps(params["apps"]),
         DESKTOP_PACKAGES=json.dumps(params["packages"]),
         DESKTOP_SOFTWARE="1" if params["software"] else "0",
+        DESKTOP_CONTROL=params["control"],
         ENABLE_HERMES="1" if "hermes" in params["apps"] else "0",
         GRAPHICS=json.dumps({k: params[k] for k in ("node", "render", "encode")}),
     )
@@ -260,6 +261,7 @@ class Controller:
                 "install.tmp",
                 "packages.json",
                 "packages.json.tmp",
+                "control.sock",
             ):
                 (directory / child).unlink(missing_ok=True)
             try:

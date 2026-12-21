@@ -117,7 +117,53 @@ class Accounts:
             return [
                 dict(row)
                 for row in db.execute("SELECT name,role FROM users ORDER BY name")
+                # Service accounts of cloud desktops are managed on the desktop's card.
+                if ":" not in row["name"]
             ]
+
+    def service_session(self, name, lifetime):
+        """A session for a cloud desktop's service account, created on first use.
+
+        The name contains a colon, which no sign-in form accepts, and the
+        stored password is random and never shown: the account can only be
+        used through a session issued here.
+        """
+        if ":" not in name:
+            raise ValueError("Not a service account.")
+        sid = secrets.token_urlsafe(32)
+        with transaction(self.path) as db:
+            if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+                db.execute(
+                    "INSERT INTO users VALUES (?,?,?,?)",
+                    (name, "admin", secrets.token_bytes(16), secrets.token_bytes(32)),
+                )
+            db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+            db.execute(
+                "INSERT INTO sessions VALUES (?,?,?)",
+                (digest(sid), name, time.time() + lifetime),
+            )
+        return sid
+
+    def drop_service(self, name):
+        """Remove a service account and end all of its sessions."""
+        if ":" not in name:
+            raise ValueError("Not a service account.")
+        with transaction(self.path) as db:
+            db.execute("DELETE FROM sessions WHERE name=?", (name,))
+            db.execute("DELETE FROM launcher_logins WHERE name=?", (name,))
+            db.execute("DELETE FROM users WHERE name=?", (name,))
+
+    def drop_services(self, prefix):
+        if ":" not in prefix:
+            raise ValueError("Not a service prefix.")
+        with transaction(self.path) as db:
+            names = [
+                row[0]
+                for row in db.execute("SELECT name FROM users")
+                if row[0].startswith(prefix)
+            ]
+        for name in names:
+            self.drop_service(name)
 
     def logout(self, token):
         with transaction(self.path) as db:

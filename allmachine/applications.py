@@ -203,6 +203,7 @@ class Catalog:
         # Desktops saved before in-desktop installs existed have neither key.
         data["packages"] = validate_user_packages(data.get("packages", []))
         data.setdefault("software", False)
+        data.setdefault("control", "off")
         return data
 
     def describe(self):

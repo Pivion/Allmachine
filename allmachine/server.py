@@ -12,13 +12,20 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
 from .accounts import LAUNCHER_PREFIX, RESTORED_PREFIX, Accounts, digest, transaction
 from .common import label, web_url
+from .control import Control
 from .desktops import Desktops as ManagedDesktops
 from .devices import Devices
 from .download import (
@@ -343,6 +350,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     )
     if managed:
         managed.start()
+    # Filled in once the application exists; the API reaches it through here.
+    control = {}
     stream = (
         Desktop(accounts, sites, config.get("desktop_key", ""), managed)
         if managed or config.get("desktop_key")
@@ -404,6 +413,32 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 install_script(kind, payload, enrollment),
                 media_type="text/x-shellscript",
             )
+        if action == "control-login" and request.method == "GET" and control:
+            # A cloud desktop with the Development control level asked for a
+            # web session. The single-use ticket came over that desktop's own
+            # channel; nothing typed by a person is accepted here.
+            lifetime = sites.general["session_hours"] * 3600
+            token = (
+                await run_in_threadpool(
+                    control["channel"].redeem,
+                    request.query_params.get("ticket", ""),
+                    lifetime,
+                )
+                if site.origin == sites.network["primary"]
+                else None
+            )
+            if not token:
+                raise HTTPException(403, "This sign-in link has expired or was used.")
+            response = RedirectResponse("/", status_code=303)
+            response.set_cookie(
+                site.cookie,
+                token,
+                max_age=lifetime,
+                httponly=True,
+                secure=site.secure,
+                samesite="strict",
+            )
+            return response
         if action == "bootstrap" and request.method == "GET":
             return JSONResponse(
                 dict(
@@ -697,6 +732,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         if admin and site.secure
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
+                        control_log=await run_in_threadpool(
+                            control["channel"].recent
+                        )
+                        if admin and control
+                        else [],
                         graphics=(
                             managed.graphics() if managed else graphics.describe()
                         )
@@ -1046,6 +1086,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
 
     app.state.queue = queue
+    if managed and not demo:
+        control["channel"] = app.state.control = Control(
+            app, accounts, sites, managed
+        )
 
     async def headers(request, call_next):
         request.state.site = sites.resolve(request)

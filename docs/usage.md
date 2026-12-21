@@ -25,6 +25,8 @@ The **⋯** button on a card opens its menu:
 - Administrators also get **Start**, **Restart**, **Stop**, **Edit**, **Update apps**, **Recreate** and **Delete**, and **Apply image update** when the desktop runs an older image.
 - Where an administrator has allowed it (**Edit → Allow installing Ubuntu packages from inside this desktop**), the desktop has a **Software** app: search apps and Ubuntu's packages, then install, remove or update them without recreating the desktop. The dashboard shows the same list, and what you install is reinstalled whenever the desktop is recreated. In a terminal use `allmachine software search blender`, `allmachine software install blender`, `remove`, `update` and `list`.
 
+Where an administrator has chosen a level under **Edit → Allmachine control from inside this desktop**, that cloud desktop can manage Allmachine with `allmachine admin`: `allmachine admin status` gives an overview, `allmachine admin level` says what is allowed, and `allmachine admin desktop restart NAME` acts on a cloud desktop. The Development level adds `allmachine admin web`, which prints a single-use link that signs the desktop's browser in to the dashboard. See the [deployment guide](../deploy/README.md#allmachine-control-from-a-cloud-desktop) for the levels.
+
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
 Administrators see **App catalog** and **+ New cloud desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.

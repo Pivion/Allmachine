@@ -27,6 +27,10 @@ def main():
         # Ubuntu packages for this desktop: search, install, remove, update.
         tool = "/usr/local/bin/allmachine-software"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["admin"]:
+        # Manage Allmachine itself, where an administrator allowed this desktop to.
+        tool = "/usr/local/bin/allmachine-admin"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     parser = argparse.ArgumentParser(
         prog="allmachine",
         description="List work machines, run a command or check a job.",
@@ -40,6 +44,9 @@ def main():
     commands.add_parser("context")
     commands.add_parser(
         "software", help="Search, install, remove or update Ubuntu packages here"
+    )
+    commands.add_parser(
+        "admin", help="Manage Allmachine from this desktop, if it was allowed to"
     )
     commands.add_parser("stop").add_argument("id", type=int)
     status = commands.add_parser("status")

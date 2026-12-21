@@ -11,6 +11,9 @@ BRIDGE = Path("/run/allmachine-desktop")
 MOUNTS = "/opt/allmachine/machine-folders"
 WORKSPACE = "/opt/allmachine/workspace"
 LIMIT = 12
+# How far a cloud desktop may manage Allmachine itself. Each level includes
+# the ones before it; development adds a real web session on the dashboard.
+CONTROL_LEVELS = ("off", "read", "desktops", "machines", "admin", "development")
 
 
 def valid_id(key):
@@ -31,6 +34,7 @@ def check_limits(data):
         "apps",
         "packages",
         "software",
+        "control",
         "node",
         "render",
         "encode",
@@ -46,6 +50,8 @@ def check_limits(data):
         raise ValueError("Invalid desktop switches.")
     validate_packages(data["apps"])
     validate_user_packages(data["packages"])
+    if data["control"] not in CONTROL_LEVELS:
+        raise ValueError("Invalid Allmachine control level.")
     node = data["node"]
     if not isinstance(node, str) or not re.fullmatch(
         r"(?:/dev/dri/renderD[0-9]{3})?", node

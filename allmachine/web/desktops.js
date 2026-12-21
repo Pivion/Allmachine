@@ -64,7 +64,7 @@ function desktopAdminControls(d){
   const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
   recreate.disabled=remove.disabled=unavailable;
   buttons.push(updateApps,recreate,remove);
-  return {info,apps:appSummary([...item.options.apps,...item.options.packages])+(item.options.software?" · Software app on":""),buttons};
+  return {info,apps:appSummary([...item.options.apps,...item.options.packages])+(item.options.software?" · Software app on":"")+(item.options.control&&item.options.control!=="off"?" · Control: "+({read:"read only",desktops:"cloud desktops",machines:"desktops and machines",admin:"full",development:"development"})[item.options.control]:""),buttons};
 }
 function desktopEditor(item){
   editingDesktop=item;
@@ -76,7 +76,11 @@ function desktopEditor(item){
   $("#desktopFormError").hidden=true;
   const gpu=desktopField("node");
   gpu.replaceChildren(new Option("Software only",""),...model.nodes.map(x=>new Option(x,x)));
-  loadValues("#desktopForm",item?{name:item.name,access:item.access,...item.options}:{name:"",access:"admin",cores:2,memory:4,node:"",render:false,encode:false,workspace:false,software:false});
+  loadValues("#desktopForm",item?{name:item.name,access:item.access,...item.options}:{name:"",access:"admin",cores:2,memory:4,node:"",render:false,encode:false,workspace:false,software:false,control:"off"});
+  // What this desktop last changed through its control channel.
+  const acts=(adminData.control_log||[]).filter(entry=>item&&entry.desktop===item.id).slice(0,5);
+  $("#controlLog").hidden=!acts.length;
+  $("#controlLog").textContent=acts.length?"Recent changes from this desktop: "+acts.map(entry=>new Date(entry.time*1000).toLocaleString()+" "+entry.action+(entry.status===200?"":" (refused "+entry.status+")")).join(" · "):"";
   desktopField("access").disabled=main;
   desktopField("workspace").disabled=main;
   // One list: catalog apps and packages added inside the desktop.

@@ -6,9 +6,17 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.7.3"
+SERVER_VERSION = "0.8.0"
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.8.0",
+        (
+            "A cloud desktop can be allowed to manage Allmachine with allmachine admin, up to a level chosen under Edit: read only, cloud desktops, machines or full administration.",
+            "The Development level also lets the desktop sign a browser in to the dashboard with a single-use link.",
+            "Changes made from a cloud desktop are recorded and shown under Edit on its card.",
+        ),
+    ),
     (
         "0.7.3",
         (

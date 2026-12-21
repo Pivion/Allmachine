@@ -32,6 +32,9 @@ async def serve(app, tls):
         lifespan="off",
     )
     broker = await agent.listen(app.state.queue)
+    if getattr(app.state, "control", None):
+        # Keep a reference: the loop holds tasks only weakly.
+        app.state.control_task = asyncio.create_task(app.state.control.run())
     servers = [Listener(uvicorn.Config(app, port=8790, **options))]
     if tls:
         servers.append(Listener(uvicorn.Config(app, port=8791, **options, **tls)))

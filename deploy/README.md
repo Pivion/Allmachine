@@ -47,6 +47,30 @@ The replacement discards manual changes outside the home and mounted storage. A 
 
 Treat the switch as granting system-level control of that one container to everyone who can open the desktop: package installation scripts run as root inside it. It does not widen access to the host, other desktops or storage beyond what the desktop already has.
 
+### Allmachine control from a cloud desktop
+
+**Edit → Allmachine control from inside this desktop** lets people and agents in one cloud desktop manage Allmachine itself with `allmachine admin`. It is off by default, set per desktop, and changing it recreates that desktop. Each level includes the ones before it:
+
+| Level | Adds |
+| --- | --- |
+| Read only | Cloud desktops and their settings, machines and client versions, users, storage, settings, the manager's last error and the change lists |
+| Manage cloud desktops | Create, edit, start, stop, restart, recreate, apply an image update, update apps, restore, delete while keeping the home, and add catalog apps |
+| Manage cloud desktops and machines | Configure registered machines, request client updates, manage their folders, choose the default machine and cancel jobs |
+| Full administration | Server settings, storage, graphics, machine registrations and users |
+| Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, for developing Allmachine itself |
+
+How it is kept in bounds:
+
+- Each desktop reaches the dashboard through a socket in its own private bridge folder, so the dashboard knows which desktop is asking. The desktop never holds a password or a stored session; its tool only passes requests to a root-side relay.
+- The dashboard checks every request against the level's list of allowed actions, then runs it through the same API and validation the dashboard itself uses, as a service account named `desktop:<id>`. That account cannot sign in with a password and is not listed under Users.
+- A desktop can never change a control level, its own or another's, and a desktop it creates starts with control off. Permanently deleting a home always needs a person on the dashboard.
+- Every change made this way is recorded with the desktop it came from. **Edit** on the desktop's card shows the latest ones and `allmachine admin log` lists them.
+- Lowering the level or deleting the desktop ends that desktop's sessions at once, web sessions included. A dashboard restart ends them too.
+
+Treat the level as a grant to everyone who can open that desktop and to every program running in it. Full administration can create users, so it is equivalent to an administrator account; Development makes that explicit with a browser session. Keep both for desktops only administrators can open.
+
+Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log` and `web`.
+
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
 
 The default `DESKTOP_PROFILE=clean` builds an Ubuntu workspace without installing agents or creating vendor-specific agent configurations. To keep the earlier ChatGPT, Claude Desktop and Hermes setup, use `DESKTOP_PROFILE=bundled`. The latter downloads the first two vendor packages during build and prepares Hermes in the persistent desktop home. Switching profiles leaves user-installed software, desktop shortcuts and preferences in that home untouched.

@@ -23,6 +23,7 @@ OPTIONS = dict(
     apps=[],
     packages=[],
     software=False,
+    control="off",
     node="",
     render=False,
     encode=False,
@@ -432,6 +433,12 @@ class EngineBoundary(unittest.TestCase):
         self.assertEqual(missing, {"code", "micro"})
 
 
+def asyncio_status(channel, key, request):
+    import asyncio
+
+    return asyncio.run(channel.handle(key, request))["status"]
+
+
 class DesktopIntegration(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -590,6 +597,260 @@ class DesktopIntegration(unittest.TestCase):
             self.assertEqual(options()["packages"], ["tree"])
             self.post("desktops", dict(edit, options=dict(allowed, packages=[])))
             self.assertEqual(options()["packages"], [])
+
+    def control(self, key, **request):
+        import asyncio
+
+        return asyncio.run(self.app.state.control.handle(key, request))
+
+    def give(self, key, level, name="QA"):
+        self.post(
+            "desktops",
+            dict(
+                op="edit",
+                id=key,
+                name=name,
+                access="admin",
+                options=dict(self.d.items[key]["options"], control=level),
+            ),
+        )
+
+    def test_control_levels_limit_what_a_desktop_can_do(self):
+        from allmachine import control
+
+        self.assertEqual(control.allowed("off"), frozenset())
+        levels = [control.allowed(level) for level in control.ORDER]
+        for lower, higher in zip(levels, levels[1:], strict=False):
+            self.assertLessEqual(lower, higher)
+        self.assertNotIn(("POST", "desktops"), control.allowed("read"))
+        self.assertNotIn(("POST", "manage"), control.allowed("machines"))
+        self.assertIn(("POST", "manage"), control.allowed("admin"))
+        for never in ("login", "setup", "password", "logout", "worker", "install-link"):
+            self.assertNotIn(("POST", never), control.allowed("development"))
+
+        create = dict(op="create", name="QA", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        # Off by default: nothing is answered.
+        self.assertEqual(self.control(key, method="GET", action="state")["status"], 403)
+        self.assertEqual(self.control(key, op="level")["status"], 403)
+
+        self.give(key, "read")
+        self.assertEqual(self.control(key, op="level")["data"]["level"], "read")
+        seen = self.control(key, method="GET", action="settings")
+        self.assertEqual(seen["status"], 200)
+        self.assertEqual(
+            [d["name"] for d in seen["data"]["desktops"]["items"]][-1], "QA"
+        )
+        refused = self.control(
+            key, method="POST", action="desktops", body=dict(op="stop", id=key)
+        )
+        self.assertEqual(refused["status"], 403)
+        self.assertEqual(self.control(key, op="session")["status"], 403)
+        for bad in (None, [], dict(method="GET"), dict(method="DELETE", action="state")):
+            self.assertIn(
+                asyncio_status(self.app.state.control, key, bad), (400, 403)
+            )
+
+        self.give(key, "desktops")
+        made = self.control(
+            key,
+            method="POST",
+            action="desktops",
+            body=dict(
+                op="create",
+                name="Second",
+                access="admin",
+                # A desktop can never hand out control, to itself or another.
+                options=dict(OPTIONS, control="development"),
+            ),
+        )
+        self.assertEqual(made["status"], 200, made)
+        second = made["data"]["id"]
+        self.assertEqual(self.d.items[second]["options"]["control"], "off")
+        raised = self.control(
+            key,
+            method="POST",
+            action="desktops",
+            body=dict(
+                op="edit",
+                id=key,
+                name="QA",
+                access="admin",
+                options=dict(self.d.items[key]["options"], control="development"),
+            ),
+        )
+        self.assertEqual(raised["status"], 200, raised)
+        self.assertEqual(self.d.items[key]["options"]["control"], "desktops")
+        for body in (
+            dict(op="purge", id=second),
+            dict(op="delete", id=second, confirm="Second", permanent=True),
+        ):
+            gone = self.control(key, method="POST", action="desktops", body=body)
+            self.assertEqual(gone["status"], 403)
+        self.assertIn(second, self.d.items)
+        users = self.control(
+            key,
+            method="POST",
+            action="manage",
+            body=dict(op="create", name="intruder", role="admin", password="x" * 14),
+        )
+        self.assertEqual(users["status"], 403)
+        # Changes are recorded for the dashboard; the service account is not
+        # listed among the people who can sign in.
+        settings = self.c.get("/api/settings").json()
+        self.assertEqual(
+            [e["action"] for e in settings["control_log"]][:2],
+            ["desktops edit", "desktops create"],
+        )
+        self.assertEqual(
+            sorted(u["name"] for u in settings["users"]), ["operator", "owner"]
+        )
+
+    def test_development_level_issues_a_single_use_web_session(self):
+        create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        channel = self.app.state.control
+        self.give(key, "admin", "Dev")
+        self.assertEqual(self.control(key, op="session")["status"], 403)
+        self.give(key, "development", "Dev")
+        channel.changed()
+        url = self.control(key, op="session")["data"]["url"]
+        self.assertTrue(url.startswith(URL + "/api/control-login?ticket="))
+        browser = TestClient(self.app, base_url=URL, follow_redirects=False)
+        self.addCleanup(browser.close)
+        self.assertEqual(browser.get("/api/state").status_code, 401)
+        opened = browser.get(url)
+        self.assertEqual(opened.status_code, 303)
+        state = browser.get("/api/state").json()
+        self.assertEqual(state["me"], dict(name="desktop:" + key, role="admin"))
+        # The link works once, and a wrong one never does.
+        other = TestClient(self.app, base_url=URL, follow_redirects=False)
+        self.addCleanup(other.close)
+        self.assertEqual(other.get(url).status_code, 403)
+        self.assertEqual(
+            other.get(URL + "/api/control-login?ticket=guess").status_code, 403
+        )
+        # Lowering the level ends the web session with it.
+        self.give(key, "read", "Dev")
+        for changed in channel.changed():
+            channel.forget(changed)
+        self.assertEqual(browser.get("/api/state").status_code, 401)
+        # A link issued earlier is useless once the level is lower.
+        self.give(key, "development", "Dev")
+        late = self.control(key, op="session")["data"]["url"]
+        self.give(key, "admin", "Dev")
+        self.assertEqual(other.get(late).status_code, 403)
+
+    def test_relay_passes_requests_between_desktop_and_dashboard(self):
+        import json
+        import os
+        import socket
+        import threading
+
+        from deploy.container.control_relay import Relay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            relay = Relay(
+                Path(tmp) / "control.sock",
+                Path(tmp) / "local" / "admin.sock",
+                uid=os.getuid(),
+                gid=os.getgid(),
+                dashboard=os.getuid(),
+            )
+            server = relay.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+
+            def desktop(request):
+                with socket.socket(socket.AF_UNIX) as conn:
+                    conn.settimeout(5)
+                    conn.connect(str(relay.local_path))
+                    conn.sendall(json.dumps(request).encode() + b"\n")
+                    return json.loads(conn.makefile("rb").readline())
+
+            # Before the dashboard connects, the desktop is told to wait.
+            self.assertEqual(desktop(dict(op="level"))["status"], 503)
+
+            def dashboard():
+                with socket.socket(socket.AF_UNIX) as conn:
+                    conn.connect(str(relay.upstream_path))
+                    for line in conn.makefile("rb"):
+                        conn.sendall(
+                            json.dumps(dict(status=200, data=json.loads(line))).encode()
+                            + b"\n"
+                        )
+
+            threading.Thread(target=dashboard, daemon=True).start()
+            for _ in range(50):
+                if relay.upstream:
+                    break
+                threading.Event().wait(0.05)
+            self.assertEqual(
+                desktop(dict(op="level")), dict(status=200, data=dict(op="level"))
+            )
+            self.assertEqual(relay.upstream_path.stat().st_mode & 0o777, 0o600)
+
+    def test_desktop_reaches_the_dashboard_over_its_own_socket(self):
+        import asyncio
+        import json
+        import os
+        import socket
+        import threading
+
+        from allmachine import control
+        from deploy.container.control_relay import Relay
+
+        create = dict(op="create", name="Wire", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        self.give(key, "read", "Wire")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            control, "BUS", Path(tmp)
+        ):
+            (Path(tmp) / key).mkdir()
+            relay = Relay(
+                Path(tmp) / key / "control.sock",
+                Path(tmp) / "admin.sock",
+                uid=os.getuid(),
+                gid=os.getgid(),
+                dashboard=os.getuid(),
+            )
+            server = relay.start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            loop = asyncio.new_event_loop()
+            runner = threading.Thread(target=loop.run_forever, daemon=True)
+            runner.start()
+            task = asyncio.run_coroutine_threadsafe(
+                self.app.state.control.serve(key), loop
+            )
+
+            def finish():
+                task.cancel()
+                loop.call_soon_threadsafe(loop.stop)
+                runner.join(5)
+                loop.close()
+
+            self.addCleanup(finish)
+
+            def desktop(request):
+                with socket.socket(socket.AF_UNIX) as conn:
+                    conn.settimeout(10)
+                    conn.connect(str(relay.local_path))
+                    conn.sendall(json.dumps(request).encode() + b"\n")
+                    return json.loads(conn.makefile("rb").readline())
+
+            for _ in range(100):
+                if relay.upstream:
+                    break
+                threading.Event().wait(0.05)
+            self.assertEqual(desktop(dict(op="level"))["data"]["level"], "read")
+            state = desktop(dict(method="GET", action="state"))
+            self.assertEqual(state["status"], 200)
+            self.assertEqual(state["data"]["me"]["name"], "desktop:" + key)
+            refused = desktop(
+                dict(method="POST", action="desktops", body=dict(op="stop", id=key))
+            )
+            self.assertEqual(refused["status"], 403)
 
     def test_graphics_and_job_guard(self):
         self.post(

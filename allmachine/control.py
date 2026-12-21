@@ -1,0 +1,336 @@
+"""Opt-in Allmachine control for cloud desktops.
+
+An administrator can let one cloud desktop manage Allmachine, up to a chosen
+level. The desktop's own root-side relay listens on a socket in its private
+bridge folder, which no other desktop can reach, so a request arriving there
+is known to come from that desktop. The dashboard connects to it, checks every
+request against the level's allowlist and then runs it through the same API
+and validation the dashboard itself uses, as a service account that belongs to
+that desktop. Nothing here accepts a password, and the desktop never holds one.
+"""
+
+import asyncio
+import json
+import secrets
+import time
+from urllib.parse import urlsplit
+
+from starlette.concurrency import run_in_threadpool
+
+from .accounts import digest, transaction
+from .desktop_spec import BUS, CONTROL_LEVELS
+from .sites import Site
+
+SERVICE = "desktop:"
+LIMIT = 4 * 1024 * 1024
+DESKTOP_OPS = frozenset(
+    "create edit recreate start stop restart apply update-apps restore add-app delete".split()
+)
+READ = frozenset(
+    ("GET", action) for action in ("state", "settings", "changes", "device-status")
+)
+# What each level adds to the one below it. POST actions name the same
+# endpoints the dashboard posts to.
+ADDS = dict(
+    read=READ,
+    desktops=frozenset({("POST", "desktops")}),
+    machines=frozenset(
+        ("POST", action)
+        for action in ("device-config", "device-folders", "work-target", "cancel-job")
+    ),
+    admin=frozenset(
+        ("POST", action)
+        for action in (
+            "configure",
+            "manage",
+            "storage",
+            "storage-check",
+            "graphics",
+            "machine",
+            "browse",
+        )
+    ),
+    development=frozenset(),
+)
+ORDER = [level for level in CONTROL_LEVELS if level != "off"]
+
+
+def allowed(level):
+    """Every (method, action) a level may call."""
+    if level not in ORDER:
+        return frozenset()
+    result = set()
+    for name in ORDER[: ORDER.index(level) + 1]:
+        result |= ADDS[name]
+    return frozenset(result)
+
+
+def service_name(key):
+    return SERVICE + key
+
+
+def check(level, key, request, items):
+    """Validate one request from a desktop. Returns (method, action, body)."""
+    if not isinstance(request, dict):
+        raise ValueError("Invalid request.")
+    method, action, body = (
+        request.get("method"),
+        request.get("action"),
+        request.get("body"),
+    )
+    if (method, action) not in allowed(level):
+        raise PermissionError(
+            "This desktop's Allmachine control level does not allow that."
+        )
+    if method == "GET":
+        return method, action, None
+    if not isinstance(body, dict):
+        raise ValueError("Send a JSON object.")
+    body = dict(body)
+    if action == "desktops":
+        op = body.get("op")
+        if op not in DESKTOP_OPS or body.get("permanent"):
+            # Permanently deleting a home always takes a person on the dashboard.
+            raise PermissionError("That desktop action needs the dashboard.")
+        if op in ("create", "edit", "recreate"):
+            # A desktop can never grant control, to itself or to another.
+            options = body.get("options")
+            if not isinstance(options, dict):
+                raise ValueError("Send the desktop options.")
+            current = items.get(body.get("id")) if op != "create" else None
+            body["options"] = dict(
+                options,
+                control=current["options"]["control"] if current else "off",
+            )
+    return method, action, body
+
+
+async def call(app, origin, sid, method, action, body):
+    """Run one API request inside this process, as a browser on the main address would."""
+    host = urlsplit(origin).netloc
+    payload = json.dumps(body).encode() if method == "POST" else b""
+    headers = [
+        (b"host", host.encode()),
+        (b"origin", origin.encode()),
+        (b"cookie", (Site(origin).cookie + "=" + sid).encode()),
+    ]
+    if payload:
+        headers += [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode()),
+        ]
+    scope = dict(
+        type="http",
+        asgi=dict(version="3.0"),
+        http_version="1.1",
+        method=method,
+        scheme=urlsplit(origin).scheme,
+        path="/api/" + action,
+        raw_path=("/api/" + action).encode(),
+        query_string=b"",
+        root_path="",
+        headers=headers,
+        client=("127.0.0.1", 0),
+        server=(urlsplit(origin).hostname, urlsplit(origin).port or 443),
+        state={},
+    )
+    delivered = False
+    result = dict(status=500, body=b"")
+
+    async def receive():
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return dict(type="http.request", body=payload, more_body=False)
+        await asyncio.Future()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            result["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            result["body"] += message.get("body", b"")
+
+    await app(scope, receive, send)
+    text = result["body"].decode(errors="replace")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = text[:2000]
+    return dict(status=result["status"], data=data)
+
+
+class Control:
+    def __init__(self, app, accounts, sites, desktops):
+        self.app = app
+        self.accounts = accounts
+        self.sites = sites
+        self.desktops = desktops
+        self.sessions = {}
+        self.levels = {}
+        self.tasks = {}
+        self.tickets = {}
+        with transaction(accounts.path) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS control_log(time INT, desktop TEXT, action TEXT, status INT)"
+            )
+
+    def level(self, key):
+        item = self.desktops.items.get(key)
+        if not item or item.get("deleted"):
+            return "off"
+        return item["options"].get("control", "off")
+
+    def record(self, key, action, status):
+        with transaction(self.accounts.path) as db:
+            db.execute(
+                "INSERT INTO control_log VALUES (?,?,?,?)",
+                (int(time.time()), key, action[:120], status),
+            )
+            db.execute(
+                "DELETE FROM control_log WHERE rowid NOT IN (SELECT rowid FROM control_log ORDER BY rowid DESC LIMIT 500)"
+            )
+
+    def recent(self, limit=60):
+        with transaction(self.accounts.path) as db:
+            return [
+                dict(time=row[0], desktop=row[1], action=row[2], status=row[3])
+                for row in db.execute(
+                    "SELECT time,desktop,action,status FROM control_log ORDER BY rowid DESC LIMIT ?",
+                    (limit,),
+                )
+            ]
+
+    def session(self, key):
+        """A short session for the desktop's service account, kept for reuse."""
+        sid, expires = self.sessions.get(key, ("", 0))
+        if time.monotonic() >= expires:
+            sid = self.accounts.service_session(service_name(key), 3600)
+            self.sessions[key] = (sid, time.monotonic() + 3000)
+        return sid
+
+    def forget(self, key):
+        """End every session the desktop's service account has, web ones included."""
+        self.sessions.pop(key, None)
+        self.tickets = {k: v for k, v in self.tickets.items() if v[1] != key}
+        self.accounts.drop_service(service_name(key))
+
+    def ticket(self, key):
+        """A single-use link that signs a browser in as this desktop's service account."""
+        now = time.monotonic()
+        self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
+        token = secrets.token_urlsafe(32)
+        self.tickets[digest(token)] = (now + 120, key)
+        return self.sites.network["primary"] + "/api/control-login?ticket=" + token
+
+    def redeem(self, token, lifetime):
+        """Exchange a ticket for a web session. Only while the level still allows it."""
+        entry = self.tickets.pop(digest(token), None) if token else None
+        if not entry or entry[0] <= time.monotonic():
+            return None
+        key = entry[1]
+        if self.level(key) != "development":
+            return None
+        self.record(key, "web session", 200)
+        return self.accounts.service_session(service_name(key), lifetime)
+
+    async def handle(self, key, request):
+        level = self.level(key)
+        if level == "off":
+            return dict(status=403, data=dict(error="Allmachine control is off."))
+        if isinstance(request, dict) and request.get("op") == "level":
+            return dict(
+                status=200,
+                data=dict(
+                    level=level,
+                    desktop=key,
+                    allowed=sorted(" ".join(pair) for pair in allowed(level)),
+                ),
+            )
+        if isinstance(request, dict) and request.get("op") == "session":
+            if level != "development":
+                return dict(
+                    status=403,
+                    data=dict(
+                        error="A web session needs the Development control level."
+                    ),
+                )
+            return dict(status=200, data=dict(url=self.ticket(key)))
+        try:
+            method, action, body = check(level, key, request, self.desktops.items)
+        except PermissionError as exc:
+            return dict(status=403, data=dict(error=str(exc)))
+        except ValueError as exc:
+            return dict(status=400, data=dict(error=str(exc)))
+        sid = await run_in_threadpool(self.session, key)
+        reply = await call(
+            self.app, self.sites.network["primary"], sid, method, action, body
+        )
+        if method == "POST":
+            label = action + (" " + str(body.get("op")) if body.get("op") else "")
+            await run_in_threadpool(self.record, key, label, reply["status"])
+        return reply
+
+    async def serve(self, key):
+        """Stay connected to one desktop's relay and answer its requests."""
+        path = BUS / key / "control.sock"
+        while True:
+            writer = None
+            try:
+                reader, writer = await asyncio.open_unix_connection(
+                    str(path), limit=LIMIT
+                )
+                while line := await reader.readline():
+                    try:
+                        request = json.loads(line)
+                    except ValueError:
+                        request = None
+                    try:
+                        reply = await self.handle(key, request)
+                    except Exception as exc:
+                        print("Control request failed", type(exc).__name__, flush=True)
+                        reply = dict(status=500, data=dict(error="Request failed."))
+                    writer.write(json.dumps(reply).encode() + b"\n")
+                    await writer.drain()
+            except (OSError, ValueError, asyncio.IncompleteReadError):
+                pass
+            finally:
+                if writer:
+                    writer.close()
+            await asyncio.sleep(3)
+
+    def changed(self):
+        """Desktops whose control level differs from the last look."""
+        wanted = {
+            key: self.level(key)
+            for key in self.desktops.items
+            if self.level(key) != "off"
+        }
+        keys = [
+            key
+            for key in {*self.levels, *wanted}
+            if self.levels.get(key) != wanted.get(key)
+        ]
+        self.levels = wanted
+        return keys
+
+    def reconcile(self):
+        """Follow the desktops' settings: connect, disconnect and revoke as they change."""
+        keys = self.changed()
+        for key in [k for k in self.tasks if k not in self.levels]:
+            self.tasks.pop(key).cancel()
+        for key in self.levels:
+            if key not in self.tasks or self.tasks[key].done():
+                self.tasks[key] = asyncio.create_task(self.serve(key))
+        return keys
+
+    async def run(self):
+        # Sessions from before a restart, and from desktops whose level was
+        # lowered while the dashboard was down, are not carried over.
+        await run_in_threadpool(self.accounts.drop_services, SERVICE)
+        while True:
+            try:
+                for key in self.reconcile():
+                    await run_in_threadpool(self.forget, key)
+            except Exception as exc:
+                print("Control channel error", type(exc).__name__, flush=True)
+            await asyncio.sleep(2)

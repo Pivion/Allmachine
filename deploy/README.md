@@ -43,7 +43,7 @@ What each part can reach:
 
 ## Install
 
-Use a Linux x86-64 host with Docker Engine API 1.47 or newer and the Compose plugin. Make a folder, save the example below as `compose.yaml`, remove the optional lines you do not need, and start it. The same file is in the repository as [compose.single.yaml](../compose.single.yaml).
+Use a Linux x86-64 host with Docker Engine API 1.47 or newer and the Compose plugin. Make a folder, save the example below as `compose.yaml`, remove the optional lines you do not need, and start it. The full example with every setting is [compose.yaml](../compose.yaml) in the repository.
 
 ```yaml
 ---
@@ -531,7 +531,7 @@ Nothing above removes data. The data folder and the home volumes stay until you 
 
 ## The older two-service layout
 
-Installations made before the single-container layout run two Compose services, `allmachine` and `manager`, from an image built in a checkout, with settings in `.env` and `compose.override.yaml` and data in named volumes. [compose.yaml](../compose.yaml) and the `./install` script in the repository still describe that layout, and it keeps working: the manager picks the layout by whether a `/config` folder is mapped.
+Installations made before the single-container layout run two Compose services, `allmachine` and `manager`, from an image built in a checkout, with settings in `.env` and `compose.override.yaml` and data in named volumes. [compose.two-service.yaml](compose.two-service.yaml) still describes that layout, and it keeps working: the manager picks the layout by whether a `/config` folder is mapped.
 
 Two features exist only there for now:
 

@@ -672,6 +672,16 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                             ]
                         )
                     )
+                if user["role"] == "viewer":
+                    # A viewer sees that a machine exists and whether it is
+                    # online, not what it runs.
+                    state = dict(
+                        state,
+                        machines=[
+                            {k: v for k, v in m.items() if k != "system"}
+                            for m in state["machines"]
+                        ],
+                    )
                 can_mount = site.secure and shares.permitted(user)
                 catalog = queue.project_catalog(include_private=can_mount)
                 if not can_mount:

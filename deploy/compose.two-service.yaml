@@ -1,0 +1,65 @@
+name: allmachine
+services:
+  allmachine:
+    build:
+      context: ..
+    image: allmachine:local
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
+      LAN_IP: ${LAN_IP:-}
+      LAN_HTTPS_PORT: ${LAN_HTTPS_PORT:-8791}
+      BIND_ADDRESS: ${BIND_ADDRESS:-127.0.0.1}
+      PROJECT_GID: ${PROJECT_GID:-1000}
+    ports:
+      - "${LAN_IP:-${BIND_ADDRESS:-127.0.0.1}}:8790:8790"
+      - "${LAN_IP:-127.0.0.1}:${LAN_HTTPS_PORT:-8791}:8791"
+    volumes:
+      - dashboard-data:/var/lib/allmachine
+      - projects:/storage/local
+      - workspace:/opt/allmachine/workspace
+      - control:/run/allmachine-control:ro
+      - desktop-bus:/run/allmachine-desktops:ro
+
+  manager:
+    image: allmachine:local
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    entrypoint: ["/usr/bin/python3", "-m", "container.manager"]
+    environment:
+      # Host opt-in for redeploying from a Development cloud desktop: the
+      # source checkout as the dashboard sees it, for example
+      # /storage/nas/Allmachine. Empty keeps the feature off.
+      SELF_DEPLOY_SOURCE: ${SELF_DEPLOY_SOURCE:-}
+      # Host opt-in for the dashboard's Update button: 1 lets administrators
+      # install published, signed releases. Empty keeps it off.
+      SELF_UPDATE: ${SELF_UPDATE:-}
+      SELF_DEPLOY_DOCKER: ${SELF_DEPLOY_DOCKER:-/usr/bin/docker}
+      SELF_DEPLOY_PLUGINS: ${SELF_DEPLOY_PLUGINS:-/usr/libexec/docker/cli-plugins}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - control:/run/allmachine-control
+      - desktop-bus:/run/allmachine-desktops
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/allmachine-control/manager.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  dashboard-data:
+  projects:
+  workspace:
+  control:
+  desktop-bus:

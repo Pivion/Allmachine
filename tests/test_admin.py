@@ -328,6 +328,11 @@ class AdminTest(unittest.TestCase):
         self.assertIsNone(other.get("/api/settings").json()["graphics"])
         for action in ("machine", "configure", "browse", "graphics"):
             self.post(action, {}, 403, other)
+        # A viewer learns that machines exist, not what they run.
+        seen = other.get("/api/state").json()["machines"]
+        self.assertTrue(seen)
+        self.assertTrue(all("system" not in m for m in seen))
+        self.assertTrue(all("system" in m for m in self.c.get("/api/state").json()["machines"]))
         general = self.settings()["configuration"]["general"]
         general.update(
             client_access="admin",
@@ -447,7 +452,7 @@ class LauncherTest(unittest.TestCase):
         start = readme.index("```yaml\n") + 8
         example = readme[start : readme.index("```", start)]
         # Shown whole, comments included, so it can be copied as it is.
-        self.assertEqual(example, (root / "compose.single.yaml").read_text())
+        self.assertEqual(example, (root / "compose.yaml").read_text())
 
     def test_readme_explains_every_setting_the_manager_reads(self):
         import re
@@ -455,7 +460,7 @@ class LauncherTest(unittest.TestCase):
 
         root = Path(__file__).resolve().parents[1]
         readme = (root / "README.md").read_text()
-        example = (root / "compose.single.yaml").read_text()
+        example = (root / "compose.yaml").read_text()
         code = (root / "deploy/container/single.py").read_text()
         code += (root / "deploy/container/manager.py").read_text()
         for name in re.findall(r"- ([A-Z_]+)=", example):

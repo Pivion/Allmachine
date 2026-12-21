@@ -10,6 +10,6 @@ deploy/*
 
 !deploy/chromium-seccomp.json
 !AGENTS.md
-!compose.yaml
+!deploy/compose.two-service.yaml
 !LICENSE
 !THIRD-PARTY.md

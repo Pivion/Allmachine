@@ -1,0 +1,44 @@
+# Runs the same checks as a developer runs locally, on every pull request and
+# on every push to the main, stable and edge branches.
+name: checks
+on:
+  pull_request:
+  push:
+    branches: [main, stable, edge]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip install ruff PySide6
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon0 libdbus-1-3
+      - name: Lint
+        run: ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
+      - name: Dashboard scripts parse
+        run: for file in allmachine/web/*.js; do node --check "$file"; done
+      - name: Shell and Compose files
+        run: |
+          bash -n deploy/container/prepare.sh
+          docker compose --env-file /dev/null -p allmachine-check config --quiet
+          docker compose --env-file /dev/null -p allmachine-check -f deploy/compose.two-service.yaml config --quiet
+      - name: Guides
+        run: python deploy/release/check_docs.py
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests

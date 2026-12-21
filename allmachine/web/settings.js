@@ -192,7 +192,14 @@ function openSettings(id=""){
   return settings();
 }
 $("#settings").onclick=()=>openSettings();
-$("#back").onclick=()=>{status("");$("#preferences").hidden=true;$(".shell").hidden=false;refresh();};
+$("#back").onclick=()=>{
+  status("");
+  $("#preferences").hidden=true;
+  $(".shell").hidden=false;
+  refresh();
+  // Settings may have changed what the home cards offer: load it again.
+  if(adminLoaded)settings("").catch(()=>{});
+};
 $("#cancelReset").onclick=()=>$("#resetDialog").close();
 function submit(selector,action,payload,success){
   const form=$(selector);

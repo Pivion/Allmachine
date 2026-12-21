@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.10.1"
+SERVER_VERSION = "0.10.2"
 # Where the source of this build can be obtained. The licence requires that
 # people who use a modified Allmachine over a network are offered its source:
 # if you run a changed version for others, point this at your own repository.
@@ -40,6 +40,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.10.2",
+        (
+            "Allmachine is now licensed under the GNU Affero General Public License, version 3. What’s new links to the source code.",
+            "The image carries the licence and a list of the third-party software it contains.",
+            "The edge channel publishes without a documentation check; only stable requires it.",
+            "The local demo shows sample cloud desktop cards.",
+        ),
+    ),
     (
         "0.10.1",
         (

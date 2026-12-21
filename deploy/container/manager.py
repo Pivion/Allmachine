@@ -107,9 +107,10 @@ def release_runner(project, image, server, me, settings, bus, label, env, extra=
     container besides the manager that receives the Docker socket.
     """
     workdir = (me["Config"]["Labels"] or {}).get(WORKDIR, "")
+    # Where Docker's own packages put these. The host can name other places.
     tools = [
-        settings.get("SELF_DEPLOY_DOCKER", ""),
-        settings.get("SELF_DEPLOY_PLUGINS", ""),
+        settings.get("SELF_DEPLOY_DOCKER") or "/usr/bin/docker",
+        settings.get("SELF_DEPLOY_PLUGINS") or "/usr/libexec/docker/cli-plugins",
     ]
     for path in (workdir, *tools):
         if not re.fullmatch(SAFE_PATH, path) or ".." in path.split("/"):

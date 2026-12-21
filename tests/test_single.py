@@ -399,11 +399,8 @@ class Attaching(unittest.TestCase):
 
         self.c.ensure_dashboard()
         commit = "d" * 40
-        host = dict(
-            SELF_DEPLOY_SOURCE="/storage/nas/Allmachine",
-            SELF_DEPLOY_DOCKER="/usr/bin/docker",
-            SELF_DEPLOY_PLUGINS="/usr/libexec/docker/cli-plugins",
-        )
+        # Only the source is set: the Docker programs have default places.
+        host = dict(SELF_DEPLOY_SOURCE="/storage/nas/Allmachine")
         with patch.object(self.module, "engine", engine):
             with self.assertRaisesRegex(ValueError, "SELF_DEPLOY_SOURCE"):
                 self.c.perform(dict(op="deploy", commit=commit))

@@ -159,6 +159,9 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 .viewer #machine{overflow-wrap:anywhere;min-width:0}
 .viewer #screen{flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}
 .viewer #screen canvas{outline:0}
+.viewer #screen.pad{touch-action:none}
+.viewer #pointer{position:fixed;z-index:5;width:16px;height:16px;margin:-8px 0 0 -8px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1.5px #000,inset 0 0 0 1.5px #000;pointer-events:none}
+.viewer #pad[aria-pressed=true]{background:#0f6b5c;color:#fff;border-color:#0f6b5c}
 .viewer header button{padding:7px 12px}
 @media(max-width:680px){.viewer header{gap:7px;padding:8px}.viewer header .brand{display:none}}
 #theme{width:auto;max-width:118px;font-size:14px;padding:10px 12px}

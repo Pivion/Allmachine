@@ -33,6 +33,7 @@ Each card is a registered computer, plus the server itself. Every card has the s
 ![Machine card with its management menu open](images/dashboard-machine-menu.jpg)
 
 - **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
+- On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
 - The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
 
 Machines are not added here. Open **Integrations**, pick **Linux desktop** or **Headless server** and run the install command on the computer, or register it under **Machines** in its client.

@@ -100,17 +100,38 @@ def describe(names):
             record = {}
         elif not line.startswith(" ") and ": " in line:
             key, value = line.split(": ", 1)
-            record["Description" if key.startswith("Description") else key] = value
+            if key in ("Description", "Description-en"):
+                key = "Description"
+            record[key] = value
     return result
 
 
-def added():
-    try:
-        with open(STATE) as file:
-            names = json.load(file)
-        return sorted(n for n in names if isinstance(n, str) and NAME.fullmatch(n))
-    except (OSError, ValueError, TypeError):
-        return []
+def chosen():
+    """What is installed on purpose here: (catalog apps, added packages, catalog names).
+
+    The helper knows the catalog's names. Without it, the lists kept in this
+    desktop are still readable, so the window can show them.
+    """
+    data = helper(dict(op="list")) if allowed() else {}
+    if "error" in data or not data:
+        try:
+            with open(STATE) as file:
+                data = json.load(file)
+        except (OSError, ValueError):
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    def valid(key):
+        values = data.get(key)
+        return sorted(
+            n
+            for n in (values if isinstance(values, list) else [])
+            if isinstance(n, str) and NAME.fullmatch(n)
+        )
+
+    catalog = data.get("catalog")
+    return valid("apps"), valid("packages"), catalog if isinstance(catalog, dict) else {}
 
 
 def allowed():
@@ -141,20 +162,23 @@ def command(argv):
         description="Find, install, remove and update Ubuntu packages in this desktop.",
     )
     sub = top.add_subparsers(dest="action", required=True)
-    sub.add_parser("list", help="Packages added from inside this desktop")
+    sub.add_parser("list", help="Apps and packages installed in this desktop")
     sub.add_parser("search", help="Search Ubuntu's packages").add_argument(
         "words", nargs="+"
     )
     for name, text in (
-        ("install", "Install packages and keep them when the desktop is recreated"),
-        ("remove", "Remove packages added from inside this desktop"),
+        ("install", "Install apps or packages and keep them when the desktop is recreated"),
+        ("remove", "Remove apps or packages installed in this desktop"),
     ):
         sub.add_parser(name, help=text).add_argument("packages", nargs="+")
     sub.add_parser("update", help="Update this desktop's apps and added packages")
     sub.add_parser("refresh", help="Download Ubuntu's current package list")
     args = top.parse_args(argv)
     if args.action == "list":
-        print("\n".join(added()))
+        apps, packages, catalog = chosen()
+        for name in apps:
+            print(name + (" - " + str(catalog[name]) if name in catalog else ""))
+        print("\n".join(packages))
         return 0
     if args.action == "search":
         have = installed()
@@ -191,9 +215,9 @@ def window():
     # Text-only widgets throughout. Loading theme icons through the sandboxed
     # SVG loader can abort GTK inside restricted desktop containers.
     entry = Gtk.Entry()
-    entry.set_placeholder_text("Search Ubuntu packages, for example gimp or image editor")
+    entry.set_placeholder_text("Search apps and Ubuntu packages, for example blender")
     bar.pack_start(entry, True, True, 0)
-    mine = Gtk.Button(label="Added by you")
+    mine = Gtk.Button(label="Installed")
     update = Gtk.Button(label="Update all")
     bar.pack_start(mine, False, False, 0)
     bar.pack_start(update, False, False, 0)
@@ -262,9 +286,9 @@ def window():
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             title = Gtk.Label(xalign=0)
             mark = (
-                "  ·  Added by you"
+                "  ·  Installed"
                 if name in own
-                else "  ·  Installed"
+                else "  ·  Part of this desktop"
                 if name in have
                 else ""
             )
@@ -313,12 +337,31 @@ def window():
         query, view = state["query"], state["view"]
 
         def work():
-            own = added()
+            apps, packages, catalog = chosen()
+            own = [*apps, *packages]
             if view == "mine":
-                summaries = describe(own)
-                items = [(name, summaries.get(name, "")) for name in own]
+                summaries = describe(packages)
+                items = [(name, str(catalog.get(name, ""))) for name in apps]
+                items += [(name, summaries.get(name, "")) for name in packages]
             else:
                 items = search(query)
+                # Catalog apps from vendor sources are not in Ubuntu's index.
+                words = query.lower().split()
+                seen = {name for name, _ in items}
+                extra = [
+                    (name, str(label))
+                    for name, label in catalog.items()
+                    if name not in seen
+                    and name != "hermes"
+                    and all(w in (name + " " + str(label)).lower() for w in words)
+                ]
+                # A catalog entry also names the app better than a package summary.
+                items = extra + [
+                    (name, str(catalog[name]) + " · " + text if name in catalog else text)
+                    for name, text in items
+                ]
+                # Catalog apps first; the sort keeps the rest in ranked order.
+                items.sort(key=lambda item: item[0] not in catalog)
             return dict(items=items, have=installed(), own=set(own))
 
         def done(result):
@@ -328,10 +371,11 @@ def window():
                 say("Could not read the package list. " + result["error"])
                 return
             if view == "mine":
-                heading.set_markup("<b>Added by you</b>")
+                heading.set_markup("<b>Installed in this desktop</b>")
                 empty = (
-                    "Nothing has been added yet. Search above to find a package. "
-                    "What you install here stays installed when the desktop is recreated."
+                    "Nothing has been chosen yet. Search above to find an app or package. "
+                    "What you install here stays installed when the desktop is recreated, "
+                    "and the dashboard shows the same list."
                 )
             else:
                 count = len(result["items"])
@@ -343,7 +387,7 @@ def window():
                     )
                     + "</b>"
                 )
-                empty = "No Ubuntu package matches. Try another word."
+                empty = "No app or Ubuntu package matches. Try another word."
             show(result["items"], result["have"], result["own"], empty)
 
         background(work, done)

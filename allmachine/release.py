@@ -6,9 +6,16 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.7.1"
+SERVER_VERSION = "0.7.2"
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.7.2",
+        (
+            "One list of apps per desktop. The Software app installs and removes catalog apps such as Blender or Chrome as well as Ubuntu packages, and the dashboard mirrors it.",
+            "The dashboard’s app chooser lists packages installed from inside the desktop next to the catalog.",
+        ),
+    ),
     (
         "0.7.1",
         (

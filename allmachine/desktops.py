@@ -9,7 +9,7 @@ import time
 from starlette.exceptions import HTTPException
 
 from .accounts import transaction
-from .applications import Catalog, validate_user_packages
+from .applications import Catalog
 from .common import label
 from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
 
@@ -107,27 +107,31 @@ class Desktops:
             raise
 
     def collect_packages(self):
-        """Remember packages installed from inside a desktop for its next recreation.
+        """Mirror what a desktop's Software app installed or removed.
 
-        The desktop writes its list to its own bridge folder. It is only read
-        for a desktop whose administrator allowed in-desktop installs, and it
-        is only ever a list of validated package names.
+        The desktop writes its catalog apps and added packages to its own
+        bridge folder. They are only read for a desktop whose administrator
+        allowed in-desktop installs, the apps must be catalog entries and the
+        packages validated names. Nothing is recreated: the desktop already
+        matches, and the lists are what the next recreation installs.
         """
         items = self.items
         for key, item in self.items.items():
             if item.get("deleted") or not item["options"].get("software"):
                 continue
             try:
-                found = validate_user_packages(
-                    json.loads((BUS / key / "packages.json").read_text()[:16384])
+                found = json.loads((BUS / key / "packages.json").read_text()[:32768])
+                options = self.catalog.options(
+                    dict(
+                        item["options"],
+                        apps=found["apps"],
+                        packages=found["packages"],
+                    )
                 )
-            except (OSError, ValueError):
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if found != item["options"]["packages"]:
-                items = {
-                    **items,
-                    key: dict(item, options=dict(item["options"], packages=found)),
-                }
+            if options != item["options"]:
+                items = {**items, key: dict(item, options=options)}
         if items is not self.items:
             self.save(items)
 

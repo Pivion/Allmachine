@@ -68,22 +68,40 @@ def run(*command):
         raise subprocess.CalledProcessError(code, command)
 
 
-def user_packages():
+def selection():
+    """This desktop's catalog apps and added Ubuntu packages, as two sorted lists.
+
+    Changes made from inside the desktop are kept in this container, so a plain
+    restart does not fall back to the lists the container was created with.
+    """
     try:
-        return validate_user_packages(json.loads(STATE.read_text()))
-    except (OSError, ValueError):
-        return validate_user_packages(json.loads(os.environ.get("DESKTOP_PACKAGES", "[]")))
+        data = json.loads(STATE.read_text())
+        return (
+            validate_packages(data["apps"]),
+            validate_user_packages(data["packages"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return (
+            validate_packages(json.loads(os.environ["DESKTOP_APPS"])),
+            validate_user_packages(
+                json.loads(os.environ.get("DESKTOP_PACKAGES", "[]"))
+            ),
+        )
 
 
-def save_packages(names):
-    """Record the list here and where the dashboard reads it for the next recreation."""
-    names = validate_user_packages(sorted(names))
+def save_selection(apps, packages):
+    """Record both lists here and where the dashboard reads them to mirror them."""
+    data = dict(
+        apps=validate_packages(sorted(apps)),
+        packages=validate_user_packages(sorted(packages)),
+    )
     for path in (STATE, BRIDGE / "packages.json"):
         tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(names))
+        tmp.write_text(json.dumps(data))
         tmp.chmod(0o644)
         tmp.replace(path)
-    return names
+    MARKER.write_text(json.dumps(data["apps"]))
+    return data
 
 
 def install_user_packages(names):
@@ -265,8 +283,7 @@ def update_hermes(desk):
 
 
 def configure(desk):
-    choices = validate_packages(json.loads(os.environ["DESKTOP_APPS"]))
-    packages = user_packages()
+    choices, packages = selection()
     refresh = os.environ.get("DESKTOP_UPDATE_APPS") == "1"
     if not (MARKER.is_file() and json.loads(MARKER.read_text()) == choices):
         remove, missing = plan(choices, installed_packages())
@@ -285,11 +302,10 @@ def configure(desk):
             raise RuntimeError("The chosen applications require conflicting packages")
         if refresh and "hermes" in choices:
             update_hermes(desk)
-        MARKER.write_text(json.dumps(choices))
         install_user_packages(
             packages if refresh else set(packages) - installed_packages()
         )
     else:
         install_user_packages(set(packages) - installed_packages())
-    save_packages(packages)
+    save_selection(choices, packages)
     report("Ready")

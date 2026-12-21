@@ -16,7 +16,7 @@ import threading
 from pathlib import Path
 
 from allmachine.applications import (
-    BUNDLED,
+    MAX_APPS,
     MAX_PACKAGES,
     NAMES,
     UBUNTU,
@@ -55,59 +55,79 @@ def needs_snap(name):
     return any(line.split()[-1:] == ["snapd"] for line in record.splitlines())
 
 
-def install(request, choices):
+def reply(apps, packages, **more):
+    return dict(apps=sorted(apps), packages=sorted(packages), **more)
+
+
+def install(request):
     wanted = names(request)
-    current = app_setup.user_packages()
+    apps, packages = app_setup.selection()
     present = installed_packages()
-    fresh = []
+    fresh_apps, fresh_packages = [], []
     for name in wanted:
-        if name in current:
+        if name in apps or name in packages:
             continue
-        if name in NAMES or name in BUNDLED:
+        if name == "hermes":
             raise ValueError(
-                name + " is managed from the dashboard. Choose it under Recreate."
+                "Hermes is set up when a desktop is created. Choose it in the dashboard under Recreate."
             )
         if name in present:
             raise ValueError(name + " is already part of this desktop.")
+        if name in NAMES:
+            # A catalog app. Its trusted source, vendor or Ubuntu, is known.
+            fresh_apps.append(name)
+            continue
         if not ubuntu_package(name):
             raise ValueError("Ubuntu has no installable package named " + name + ".")
         if needs_snap(name):
             raise ValueError(name + " needs snap, which cannot run in this desktop.")
-        fresh.append(name)
-    if not fresh:
-        return dict(packages=current, note="Already installed.")
-    if len(current) + len(fresh) > MAX_PACKAGES:
+        fresh_packages.append(name)
+    if not fresh_apps and not fresh_packages:
+        return reply(apps, packages, note="Already installed.")
+    if len(apps) + len(fresh_apps) > MAX_APPS:
+        raise ValueError(f"This desktop keeps at most {MAX_APPS} catalog apps.")
+    if len(packages) + len(fresh_packages) > MAX_PACKAGES:
         raise ValueError(f"This desktop keeps at most {MAX_PACKAGES} added packages.")
-    app_setup.install(set(fresh))
-    return dict(packages=app_setup.save_packages({*current, *fresh}))
+    app_setup.install({*fresh_apps, *fresh_packages})
+    return app_setup.save_selection(
+        {*apps, *fresh_apps}, {*packages, *fresh_packages}
+    )
 
 
-def remove(request, choices):
-    wanted = names(request)
-    current = app_setup.user_packages()
-    if set(wanted) - set(current):
-        raise ValueError("Only packages added from this desktop can be removed here.")
+def remove(request):
+    wanted = set(names(request))
+    apps, packages = app_setup.selection()
+    if wanted - set(apps) - set(packages):
+        raise ValueError(
+            "Only apps chosen for this desktop or added from inside it can be removed."
+        )
+    if "hermes" in wanted:
+        raise ValueError(
+            "Hermes lives in the home folder. Deselect it in the dashboard under Recreate."
+        )
     present = installed_packages()
-    targets = sorted(set(wanted) & present)
+    targets = wanted & present
+    if "vim" in targets:
+        targets.update(present & {"vim-common", "vim-runtime"})
     if targets:
         try:
-            app_setup.run("dpkg", "--remove", *targets)
+            app_setup.run("dpkg", "--remove", *sorted(targets))
         except subprocess.CalledProcessError as exc:
             raise ValueError(
                 "Another installed package still needs one of these. Remove that one first."
             ) from exc
-    return dict(packages=app_setup.save_packages(set(current) - set(wanted)))
+    return app_setup.save_selection(set(apps) - wanted, set(packages) - wanted)
 
 
-def update(request, choices):
-    current = app_setup.user_packages()
-    targets = (set(choices) - {"hermes"}) | (set(current) & installed_packages())
+def update(request):
+    apps, packages = app_setup.selection()
+    targets = (set(apps) - {"hermes"}) | (set(packages) & installed_packages())
     if targets:
         app_setup.install(targets)
-    return dict(packages=current)
+    return reply(apps, packages)
 
 
-def refresh(request, choices):
+def refresh(request):
     app_setup.run(
         "apt-get",
         "-o",
@@ -123,20 +143,23 @@ def refresh(request, choices):
     return {}
 
 
-def listing(request, choices):
-    return dict(packages=app_setup.user_packages(), apps=sorted(choices))
+def listing(request):
+    apps, packages = app_setup.selection()
+    # The catalog's names, so the window can find and label vendor apps that
+    # Ubuntu's own index does not carry.
+    return reply(apps, packages, catalog=NAMES)
 
 
 OPERATIONS = dict(install=install, remove=remove, update=update, refresh=refresh)
 
 
-def handle(request, choices, emit):
+def handle(request, emit):
     """Run one request. emit receives progress lines; the reply is returned."""
     if not isinstance(request, dict):
         return dict(error="Invalid request.")
     op = request.get("op")
     if op == "list":
-        return dict(ok=True, **listing(request, choices))
+        return dict(ok=True, **listing(request))
     if op not in OPERATIONS:
         return dict(error="Unsupported operation.")
     # A window fetching the package list on opening must not refuse a click.
@@ -144,7 +167,7 @@ def handle(request, choices, emit):
         return dict(error="Another package change is still running. Try again shortly.")
     app_setup.OUTPUT = emit
     try:
-        return dict(ok=True, **OPERATIONS[op](request, choices))
+        return dict(ok=True, **OPERATIONS[op](request))
     except ValueError as exc:
         return dict(error=str(exc))
     except subprocess.TimeoutExpired:
@@ -156,7 +179,7 @@ def handle(request, choices, emit):
         busy.release()
 
 
-def serve(choices, uid=1000, gid=1000):
+def serve(uid=1000, gid=1000):
     """Listen for the desktop user. Returns the server; call serve_forever on it."""
 
     class Connection(socketserver.StreamRequestHandler):
@@ -179,9 +202,9 @@ def serve(choices, uid=1000, gid=1000):
                 request = json.loads(self.rfile.readline(8192))
             except ValueError:
                 request = None
-            reply = handle(request, choices, emit)
+            answer = handle(request, emit)
             try:
-                self.wfile.write(json.dumps(reply).encode() + b"\n")
+                self.wfile.write(json.dumps(answer).encode() + b"\n")
             except OSError:
                 pass
 

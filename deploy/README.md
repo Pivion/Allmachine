@@ -36,12 +36,13 @@ The replacement discards manual changes outside the home and mounted storage. A 
 
 ### Software app inside a desktop
 
-**Edit → Allow installing Ubuntu packages from inside this desktop** adds a **Software** app to that desktop. It is off by default and changing it recreates the desktop. With it on, anyone who can open the desktop can search Ubuntu's repositories and install, remove or update packages without recreating it:
+**Edit → Allow installing Ubuntu packages from inside this desktop** adds a **Software** app to that desktop. It is off by default and changing it recreates the desktop. With it on, anyone who can open the desktop can install, remove and update software without recreating it. There is one list of apps per desktop, and the dashboard mirrors it:
 
-- The desktop session still cannot become root. A small helper runs beside it as root and accepts four operations on exact package names: install, remove, update and refresh the package list. It takes no commands, versions, URLs or repositories. Installs use Ubuntu's sources only; **Update all** also uses the vendor sources of the apps chosen for that desktop. Packages that need snap are refused.
-- Each change is written to the desktop's bridge folder and the dashboard stores the list with the desktop (up to 200 names). **Recreate**, **Update apps** and image updates reinstall it. A package Ubuntu no longer carries is skipped instead of failing the desktop.
-- Only packages added this way can be removed from inside the desktop. Catalog apps stay under **Recreate**. Removing a package leaves its dependencies until the next recreation.
-- The dashboard shows the list under **Edit**, where an administrator can drop it. It can never add to it. Turning the switch off keeps the packages already added.
+- The Software app installs and removes both catalog apps (Blender, Chrome, VS Code and so on, each from the source the catalog trusts for it) and any other package from Ubuntu's repositories. Whatever is installed or removed there appears on the desktop's card and in **Recreate → Choose apps** within a few seconds, with no recreation. Packages that are not in the catalog are listed under **Installed from the desktop**.
+- Choosing apps on the dashboard still works and recreates the desktop. The dashboard can keep or drop a package that was added inside a desktop but cannot add one that is not in the catalog.
+- The desktop session still cannot become root. A small helper runs beside it as root and accepts four operations on exact package names: install, remove, update and refresh the package list. It takes no commands, versions, URLs or repositories. A name that is not a catalog app must be an installable Ubuntu package; packages that need snap are refused. Hermes is set up at creation and stays under **Recreate**.
+- The lists are stored with the desktop (up to 64 catalog apps and 200 other packages). **Recreate**, **Update apps** and image updates reinstall them. A package Ubuntu no longer carries is skipped instead of failing the desktop. Removing a package leaves its dependencies until the next recreation.
+- Turning the switch off keeps what is installed and stops the dashboard following the desktop.
 - The same actions are available in a terminal: `allmachine software search|install|remove|update|list|refresh`.
 
 Treat the switch as granting system-level control of that one container to everyone who can open the desktop: package installation scripts run as root inside it. It does not widen access to the host, other desktops or storage beyond what the desktop already has.

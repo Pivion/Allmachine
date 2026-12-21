@@ -64,8 +64,7 @@ function desktopAdminControls(d){
   const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
   recreate.disabled=remove.disabled=unavailable;
   buttons.push(updateApps,recreate,remove);
-  const added=item.options.packages.length;
-  return {info,apps:appSummary(item.options.apps)+(added?" · "+added+" added in the desktop":item.options.software?" · Software app on":""),buttons};
+  return {info,apps:appSummary([...item.options.apps,...item.options.packages])+(item.options.software?" · Software app on":""),buttons};
 }
 function desktopEditor(item){
   editingDesktop=item;
@@ -78,13 +77,11 @@ function desktopEditor(item){
   const gpu=desktopField("node");
   gpu.replaceChildren(new Option("Software only",""),...model.nodes.map(x=>new Option(x,x)));
   loadValues("#desktopForm",item?{name:item.name,access:item.access,...item.options}:{name:"",access:"admin",cores:2,memory:4,node:"",render:false,encode:false,workspace:false,software:false});
-  const added=item?.options.packages||[];
-  $("#desktopPackages").hidden=!added.length;
-  $("#desktopPackageList").textContent="Installed from inside this desktop ("+added.length+"): "+added.join(", ");
-  $("#dropPackages").checked=false;
   desktopField("access").disabled=main;
   desktopField("workspace").disabled=main;
-  selectedApps=[...(item?.options.apps||model.catalog.defaults)];
+  // One list: catalog apps and packages added inside the desktop.
+  addedPackages=[...(item?.options.packages||[])];
+  selectedApps=[...(item?.options.apps||model.catalog.defaults),...addedPackages];
   $("#selectionSummary").textContent=appSummary(selectedApps);
   gpu.onchange=()=>{
     for(const k of ["render","encode"]){
@@ -115,8 +112,7 @@ async function desktopOperation(body){
 desktopForm.onsubmit=async e=>{
   e.preventDefault();
   const {name,access,...options}=formValues(desktopForm);
-  options.apps=[...selectedApps].sort();
-  options.packages=$("#dropPackages").checked?[]:[...(editingDesktop?.options.packages||[])];
+  Object.assign(options,splitApps(selectedApps));
   if(editingDesktop && Object.keys(options).some(k=>JSON.stringify(editingDesktop.options[k])!==JSON.stringify(options[k])) &&
     !await ask("Recreate "+editingDesktop.name+" now? Open programs will close. Files outside the persistent home and mounted folders will be lost.","Recreate"))return;
   $("#saveDesktop").disabled=true;
@@ -155,16 +151,29 @@ async function copyAgentPrompt(button){
   }catch{ask("Copy this prompt into your agent","Done",null,text);}
 }
 
-let selectedApps=[], draftApps, catalogMode, targetDesk, deleting, savedOnly;
+let selectedApps=[], addedPackages=[], draftApps, catalogMode, targetDesk, deleting, savedOnly;
+const ADDED="Installed from the desktop";
+// The catalog plus the Ubuntu packages someone installed inside this desktop.
+function appEntries(packages){
+  const {entries}=adminData.desktops.catalog;
+  return [...entries,...packages.filter(id=>!entries.some(x=>x.id===id)).map(id=>({id,name:id,category:ADDED}))];
+}
+// The dashboard can keep or drop packages added inside a desktop, never add one.
+function splitApps(ids){
+  const packages=addedPackages.filter(id=>ids.includes(id));
+  return {apps:ids.filter(id=>!packages.includes(id)).sort(),packages:packages.sort()};
+}
 function appSummary(ids){
-  const names=adminData.desktops.catalog.entries.filter(x=>ids.includes(x.id)).map(x=>x.name);
+  const names=appEntries(ids).filter(x=>ids.includes(x.id)).map(x=>x.name);
   return names.length?names.length+" selected · "+names.slice(0,3).join(", ")+(names.length>3?" +"+(names.length-3):""):"Base system only";
 }
 function chooseApps(mode,item){
   catalogMode=mode;
   targetDesk=item;
   const browse=mode==="browse";
-  draftApps=new Set(item?.options.apps||selectedApps);
+  if(item)addedPackages=[...item.options.packages];
+  if(browse)addedPackages=[];
+  draftApps=new Set(item?[...item.options.apps,...addedPackages]:selectedApps);
   for(const entry of adminData.desktops.catalog.entries)if(entry.pinned)draftApps.add(entry.id);
   $("#catalogTitle").textContent=browse?"App catalog":item?"Recreate "+item.name:"Choose applications";
   $("#applyApps").textContent=browse?"Done":item?"Recreate desktop":"Use selection";
@@ -174,7 +183,7 @@ function chooseApps(mode,item){
   $("#catalogError").hidden=true;
   $("#addApp").textContent="+ Add application";
   $("#findApp").value="";
-  const groups=[...new Set(adminData.desktops.catalog.entries.map(x=>x.category))];
+  const groups=[...new Set(appEntries(addedPackages).map(x=>x.category))];
   $("#appGroup").replaceChildren(new Option("All categories",""),...(!browse?[new Option("Selected","selected")]:[]),...groups.map(g=>new Option(g,g)));
   drawApps();
   $("#appList").scrollTop=0;
@@ -182,7 +191,7 @@ function chooseApps(mode,item){
   $("#findApp").focus();
 }
 function drawApps(){
-  const {entries}=adminData.desktops.catalog;
+  const entries=appEntries(addedPackages);
   const category=$("#appGroup").value,search=$("#findApp").value.toLowerCase().trim();
   const browse=catalogMode==="browse";
   const list=$("#appList");
@@ -230,7 +239,7 @@ $("#applyApps").onclick=async()=>{
     if(!await ask("Recreate "+targetDesk.name+" and start it now? This closes its windows and replaces the system layer. Its home and shared folders are kept.","Recreate"))return;
     const {id,name,access,options}=targetDesk;
     $("#appDialog").close();
-    try{await desktopOperation({op:"recreate",id,name,access,options:{...options,apps:[...draftApps].sort()}});}catch(e){failure(e);}
+    try{await desktopOperation({op:"recreate",id,name,access,options:{...options,...splitApps([...draftApps])}});}catch(e){failure(e);}
     return;
   }
   $("#appDialog").close();

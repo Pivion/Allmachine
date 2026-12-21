@@ -124,7 +124,7 @@ async def main():
     os.chown(path, 19001, 19001)
     if os.environ.get("DESKTOP_SOFTWARE") == "1":
         # Only where an administrator allowed installs from inside this desktop.
-        helper = software_helper.serve(json.loads(os.environ["DESKTOP_APPS"]))
+        helper = software_helper.serve()
         threading.Thread(target=helper.serve_forever, daemon=True).start()
     children = []
     stop = asyncio.Event()

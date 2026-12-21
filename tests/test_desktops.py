@@ -285,16 +285,20 @@ class EngineBoundary(unittest.TestCase):
                 install.assert_called_once_with({"micro"})
                 # The dashboard reads this copy for the next recreation.
                 self.assertEqual(
-                    json.loads((home / "packages.json").read_text()), ["micro", "tree"]
+                    json.loads((home / "packages.json").read_text()),
+                    dict(apps=[], packages=["micro", "tree"]),
                 )
-                # After a plain restart the list kept in the container wins
+                # After a plain restart the lists kept in the container win
                 # over the environment the container was created with.
-                (home / "state.json").write_text(json.dumps(["tree"]))
+                (home / "state.json").write_text(
+                    json.dumps(dict(apps=[], packages=["tree"]))
+                )
                 install.reset_mock()
                 app_setup.configure({})
                 install.assert_not_called()
                 self.assertEqual(
-                    json.loads((home / "packages.json").read_text()), ["tree"]
+                    json.loads((home / "packages.json").read_text()),
+                    dict(apps=[], packages=["tree"]),
                 )
 
     def test_one_unavailable_package_does_not_stop_the_desktop(self):
@@ -316,8 +320,9 @@ class EngineBoundary(unittest.TestCase):
             calls, [{"gone", "micro", "tree"}, {"gone"}, {"micro"}, {"tree"}]
         )
 
-    def test_helper_only_changes_named_ubuntu_packages(self):
+    def test_helper_only_changes_named_apps_and_packages(self):
         import json
+        import os
         import subprocess
 
         from deploy.container import app_setup
@@ -325,11 +330,15 @@ class EngineBoundary(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            (home / "state.json").write_text(json.dumps(["tree"]))
-            present = {"tree", "git"}
+            (home / "state.json").write_text(
+                json.dumps(dict(apps=["firefox", "hermes"], packages=["tree"]))
+            )
+            present = {"tree", "git", "firefox"}
             log = []
             with (
+                patch.dict(os.environ, dict(DESKTOP_APPS="[]")),
                 patch.object(app_setup, "STATE", home / "state.json"),
+                patch.object(app_setup, "MARKER", home / "marker"),
                 patch.object(app_setup, "BRIDGE", home),
                 patch.object(app_setup, "install") as install,
                 patch.object(app_setup, "run") as run,
@@ -341,7 +350,10 @@ class EngineBoundary(unittest.TestCase):
             ):
 
                 def ask(**request):
-                    return helper.handle(request, ["firefox"], log.append)
+                    return helper.handle(request, log.append)
+
+                def saved():
+                    return json.loads((home / "packages.json").read_text())
 
                 for bad in (
                     dict(op="shell", packages=["tree"]),
@@ -353,43 +365,55 @@ class EngineBoundary(unittest.TestCase):
                     dict(op="install", packages=["-o", "micro"]),
                     dict(op="install", packages=["micro"] * 2),
                     dict(op="install", packages=["p%02d" % i for i in range(21)]),
-                    dict(op="install", packages=["code"]),
-                    dict(op="install", packages=["git"]),
+                    dict(op="install", packages=["hermes2", "git"]),
                     dict(op="install", packages=["missing"]),
                     dict(op="install", packages=["snappy"]),
                     dict(op="remove", packages=["git"]),
+                    dict(op="remove", packages=["hermes"]),
                 ):
                     self.assertIn("error", ask(**bad), bad)
-                self.assertIn("error", helper.handle("install", [], log.append))
+                self.assertIn("error", helper.handle("install", log.append))
                 install.assert_not_called()
                 run.assert_not_called()
 
-                reply = ask(op="install", packages=["micro", "tree"])
-                install.assert_called_once_with({"micro"})
-                self.assertEqual(reply, dict(ok=True, packages=["micro", "tree"]))
+                # A catalog app and an Ubuntu package in one request. Each
+                # lands in its own list, and both reach the dashboard.
+                answer = ask(op="install", packages=["blender", "micro", "tree"])
+                install.assert_called_once_with({"blender", "micro"})
                 self.assertEqual(
-                    json.loads((home / "packages.json").read_text()), ["micro", "tree"]
+                    answer,
+                    dict(
+                        ok=True,
+                        apps=["blender", "firefox", "hermes"],
+                        packages=["micro", "tree"],
+                    ),
                 )
-                present.add("micro")
+                self.assertEqual(saved()["apps"], ["blender", "firefox", "hermes"])
+                self.assertEqual(
+                    json.loads((home / "marker").read_text()),
+                    ["blender", "firefox", "hermes"],
+                )
+                present.update({"micro", "blender"})
 
                 install.reset_mock()
                 install.side_effect = subprocess.CalledProcessError(100, "apt-get")
-                failed = ask(op="install", packages=["htop2"])
-                self.assertIn("error", failed)
-                self.assertEqual(app_setup.user_packages(), ["micro", "tree"])
+                self.assertIn("error", ask(op="install", packages=["htop2"]))
+                self.assertEqual(saved()["packages"], ["micro", "tree"])
                 self.assertIsNone(app_setup.OUTPUT)
                 install.side_effect = None
 
                 install.reset_mock()
                 ask(op="update")
-                install.assert_called_once_with({"firefox", "micro", "tree"})
+                install.assert_called_once_with({"blender", "firefox", "micro", "tree"})
 
                 self.assertEqual(
-                    ask(op="remove", packages=["tree"]),
-                    dict(ok=True, packages=["micro"]),
+                    ask(op="remove", packages=["firefox", "tree"]),
+                    dict(ok=True, apps=["blender", "hermes"], packages=["micro"]),
                 )
-                run.assert_called_once_with("dpkg", "--remove", "tree")
-                self.assertEqual(ask(op="list")["packages"], ["micro"])
+                run.assert_called_once_with("dpkg", "--remove", "firefox", "tree")
+                listed = ask(op="list")
+                self.assertEqual(listed["apps"], ["blender", "hermes"])
+                self.assertEqual(listed["catalog"]["blender"], "Blender")
 
     def test_app_plan_only_removes_desktop_apps(self):
         from deploy.container.app_setup import plan
@@ -509,48 +533,63 @@ class DesktopIntegration(unittest.TestCase):
         self.post("desktops", dict(op="stop", id="unrelated"), 400)
         self.post("desktops", dict(create, op="edit", id="main", name="main"), 400)
 
-    def test_packages_added_inside_a_desktop_are_remembered(self):
+    def test_dashboard_mirrors_what_the_desktop_installed(self):
         import json
 
         from allmachine import desktops
 
         create = dict(op="create", name="QA", access="admin", options=OPTIONS)
         key = self.post("desktops", create).json()["id"]
+
+        def options():
+            return self.d.items[key]["options"]
+
         with tempfile.TemporaryDirectory() as tmp, patch.object(
             desktops, "BUS", Path(tmp)
         ):
             report = Path(tmp) / key / "packages.json"
             report.parent.mkdir()
-            report.write_text(json.dumps(["micro", "tree"]))
+            report.write_text(
+                json.dumps(dict(apps=["blender"], packages=["micro", "tree"]))
+            )
             # Ignored until an administrator allows installs in this desktop.
             self.d.collect_packages()
-            self.assertEqual(self.d.items[key]["options"]["packages"], [])
+            self.assertEqual((options()["apps"], options()["packages"]), ([], []))
             allowed = dict(OPTIONS, software=True)
             edit = dict(create, op="edit", id=key, options=allowed)
             self.post("desktops", edit)
+            calls = len(self.running)
             self.d.collect_packages()
-            self.assertEqual(
-                self.d.items[key]["options"]["packages"], ["micro", "tree"]
-            )
-            self.assertEqual(
-                Desktops(self.path, self.gpu).items[key]["options"]["packages"],
-                ["micro", "tree"],
-            )
-            for bad in ('["micro; id"]', '{"a": 1}', "not json", '["a", "a"]'):
-                report.write_text(bad)
+            self.assertEqual(options()["apps"], ["blender"])
+            self.assertEqual(options()["packages"], ["micro", "tree"])
+            self.assertEqual(len(self.running), calls)
+            stored = Desktops(self.path, self.gpu).items[key]["options"]
+            self.assertEqual(stored["apps"], ["blender"])
+            self.assertEqual(stored["packages"], ["micro", "tree"])
+            for bad in (
+                dict(apps=["blender"], packages=["micro; id"]),
+                dict(apps=["not-in-the-catalog"], packages=[]),
+                dict(apps=["blender"]),
+                ["micro"],
+                "text",
+            ):
+                report.write_text(json.dumps(bad))
                 self.d.collect_packages()
-                self.assertEqual(
-                    self.d.items[key]["options"]["packages"], ["micro", "tree"]
-                )
+                self.assertEqual(options()["apps"], ["blender"])
+                self.assertEqual(options()["packages"], ["micro", "tree"])
+            # Removing an app inside the desktop removes it here too.
+            report.write_text(json.dumps(dict(apps=[], packages=["tree"])))
+            self.d.collect_packages()
+            self.assertEqual((options()["apps"], options()["packages"]), ([], ["tree"]))
             report.unlink()
-            # The dashboard can drop entries but never add one of its own.
+            # The dashboard can drop added packages but never add one of its own.
             self.post(
                 "desktops",
                 dict(edit, options=dict(allowed, packages=["tree", "netcat-openbsd"])),
             )
-            self.assertEqual(self.d.items[key]["options"]["packages"], ["tree"])
+            self.assertEqual(options()["packages"], ["tree"])
             self.post("desktops", dict(edit, options=dict(allowed, packages=[])))
-            self.assertEqual(self.d.items[key]["options"]["packages"], [])
+            self.assertEqual(options()["packages"], [])
 
     def test_graphics_and_job_guard(self):
         self.post(

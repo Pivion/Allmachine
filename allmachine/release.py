@@ -14,6 +14,7 @@ SERVER_CHANGES = (
         (
             "Desktops can have a Software app: search Ubuntu's packages, install, remove and update them without recreating the desktop.",
             "Packages added that way are kept when the desktop is recreated. Administrators allow it per desktop under Edit.",
+            "The remote desktop viewer has a Trackpad mode, on by default on phones and tablets.",
             "What’s new in the header lists server and client changes; a dot marks a release you have not opened yet.",
             "Requesting a client update from a machine’s card says what the update brings.",
             "The server has its own version, separate from the client's.",

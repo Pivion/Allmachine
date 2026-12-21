@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from allmachine.applications import (
@@ -13,6 +14,7 @@ from allmachine.applications import (
     UBUNTU,
     installed_packages,
     validate_packages,
+    validate_user_packages,
 )
 from allmachine.desktop_spec import BRIDGE
 
@@ -26,20 +28,84 @@ def report(text):
     print(text, flush=True)
 
 
+# Packages installed from inside this desktop. The copy in this container wins
+# over the environment, which is as old as the container.
+STATE = Path("/var/lib/allmachine/user-packages.json")
+# The software helper sets this to follow a package operation line by line.
+OUTPUT = None
+ENVIRONMENT = {
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME": "/root",
+    "LC_ALL": "C.UTF-8",
+    "DEBIAN_FRONTEND": "noninteractive",
+    "NEEDRESTART_MODE": "a",
+}
+
+
 def run(*command):
-    subprocess.run(
+    if OUTPUT is None:
+        subprocess.run(command, check=True, timeout=700, cwd="/", env=ENVIRONMENT)
+        return
+    proc = subprocess.Popen(
         command,
-        check=True,
-        timeout=700,
         cwd="/",
-        env={
-            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "HOME": "/root",
-            "LC_ALL": "C.UTF-8",
-            "DEBIAN_FRONTEND": "noninteractive",
-            "NEEDRESTART_MODE": "a",
-        },
+        env=ENVIRONMENT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
     )
+    timer = threading.Timer(700, proc.kill)
+    timer.start()
+    try:
+        for line in proc.stdout:
+            OUTPUT(line.rstrip()[:300])
+        code = proc.wait()
+    finally:
+        timer.cancel()
+    if code:
+        raise subprocess.CalledProcessError(code, command)
+
+
+def user_packages():
+    try:
+        return validate_user_packages(json.loads(STATE.read_text()))
+    except (OSError, ValueError):
+        return validate_user_packages(json.loads(os.environ.get("DESKTOP_PACKAGES", "[]")))
+
+
+def save_packages(names):
+    """Record the list here and where the dashboard reads it for the next recreation."""
+    names = validate_user_packages(sorted(names))
+    for path in (STATE, BRIDGE / "packages.json"):
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(names))
+        tmp.chmod(0o644)
+        tmp.replace(path)
+    return names
+
+
+def install_user_packages(names):
+    """Reinstall what was installed from inside the desktop. Never fails the desktop."""
+    names = set(names)
+    if not names:
+        return
+    report("Installing your packages: " + ", ".join(sorted(names))[:200])
+    try:
+        install(names)
+        return
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    # One package that Ubuntu no longer carries must not take the others with it.
+    skipped = []
+    for name in sorted(names):
+        try:
+            install({name})
+        except (OSError, ValueError, subprocess.SubprocessError):
+            skipped.append(name)
+    if skipped:
+        print("Skipped unavailable packages:", ", ".join(skipped), flush=True)
 
 
 def vendor_source(folder, name, key_url, fingerprint, url, suite):
@@ -200,25 +266,30 @@ def update_hermes(desk):
 
 def configure(desk):
     choices = validate_packages(json.loads(os.environ["DESKTOP_APPS"]))
-    if MARKER.is_file() and json.loads(MARKER.read_text()) == choices:
-        report("Ready")
-        return
-    remove, missing = plan(choices, installed_packages())
-    if remove:
-        report("Removing unselected applications")
-        run("dpkg", "--remove", *sorted(remove))
+    packages = user_packages()
     refresh = os.environ.get("DESKTOP_UPDATE_APPS") == "1"
-    if refresh:
-        missing.update(set(choices) - {"hermes"})
-    if missing:
-        report(
-            ("Updating " if refresh else "Installing ")
-            + ", ".join(sorted(missing))[:220]
+    if not (MARKER.is_file() and json.loads(MARKER.read_text()) == choices):
+        remove, missing = plan(choices, installed_packages())
+        if remove:
+            report("Removing unselected applications")
+            run("dpkg", "--remove", *sorted(remove))
+        if refresh:
+            missing.update(set(choices) - {"hermes"})
+        if missing:
+            report(
+                ("Updating " if refresh else "Installing ")
+                + ", ".join(sorted(missing))[:220]
+            )
+            install(missing)
+        if any(plan(choices, installed_packages())):
+            raise RuntimeError("The chosen applications require conflicting packages")
+        if refresh and "hermes" in choices:
+            update_hermes(desk)
+        MARKER.write_text(json.dumps(choices))
+        install_user_packages(
+            packages if refresh else set(packages) - installed_packages()
         )
-        install(missing)
-    if any(plan(choices, installed_packages())):
-        raise RuntimeError("The chosen applications require conflicting packages")
-    if refresh and "hermes" in choices:
-        update_hermes(desk)
-    MARKER.write_text(json.dumps(choices))
+    else:
+        install_user_packages(set(packages) - installed_packages())
+    save_packages(packages)
     report("Ready")

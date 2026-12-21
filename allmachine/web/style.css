@@ -359,3 +359,13 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 [data-theme=dark] .menu{background:var(--panel);border-color:#3c5851}
 [data-theme=dark] .menu-toggle{background:transparent;border-color:transparent}
 [data-theme=dark] .menu-toggle:hover,[data-theme=dark] .menu-toggle[aria-expanded=true]{background:var(--field);border-color:#3c5851}
+#newsDialog{width:min(620px,94vw)}
+#newsBody{max-height:60vh;overflow:auto;margin:12px 0;padding-right:6px}
+#newsBody h3{font-size:15px;margin:18px 0 2px}
+#newsBody h3:first-child{margin-top:0}
+#newsBody h4{font-size:13px;margin:12px 0 4px;font-weight:600}
+#newsBody h4 small{font-weight:400;opacity:.75}
+#newsBody ul{margin:0;padding-left:20px}
+#newsBody li{margin:3px 0;font-size:14px;line-height:1.4}
+#news.fresh::after{content:"";display:inline-block;width:7px;height:7px;margin-left:6px;border-radius:50%;background:#1f9d78;vertical-align:middle}
+#newsBody p{font-size:13px;opacity:.8;margin:2px 0 6px}

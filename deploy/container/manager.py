@@ -142,6 +142,8 @@ def specification(project, image, server, key, params, home, bus, profile):
         MACHINE_FOLDERS="1" if any(m["Target"] == MOUNTS for m in mounts) else "0",
         SHARED_WORKSPACE="1" if params["workspace"] else "0",
         DESKTOP_APPS=json.dumps(params["apps"]),
+        DESKTOP_PACKAGES=json.dumps(params["packages"]),
+        DESKTOP_SOFTWARE="1" if params["software"] else "0",
         ENABLE_HERMES="1" if "hermes" in params["apps"] else "0",
         GRAPHICS=json.dumps({k: params[k] for k in ("node", "render", "encode")}),
     )
@@ -337,6 +339,9 @@ class Controller:
         try:
             progress = BUS / key / "install.txt"
             progress.unlink(missing_ok=True)
+            # The new container reports its package list itself. A list left by
+            # the previous one must not be read back as a change made inside it.
+            (BUS / key / "packages.json").unlink(missing_ok=True)
             new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
             engine("POST", "/containers/" + new + "/start")
             for _ in range(840):

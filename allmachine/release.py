@@ -1,0 +1,22 @@
+"""The server's own version: the dashboard, the manager and the desktop image.
+
+The client package has a separate version in updates.py, so a release that
+only changes the server does not offer every client an update. Both follow the
+same policy: a new feature raises the middle number, a bug fix or a slight
+change to an existing feature raises the last.
+"""
+
+SERVER_VERSION = "0.7.0"
+# Newest first. The first entry matches SERVER_VERSION.
+SERVER_CHANGES = (
+    (
+        "0.7.0",
+        (
+            "Desktops can have a Software app: search Ubuntu's packages, install, remove and update them without recreating the desktop.",
+            "Packages added that way are kept when the desktop is recreated. Administrators allow it per desktop under Edit.",
+            "What’s new in the header lists server and client changes; a dot marks a release you have not opened yet.",
+            "Requesting a client update from a machine’s card says what the update brings.",
+            "The server has its own version, separate from the client's.",
+        ),
+    ),
+)

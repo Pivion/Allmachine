@@ -23,6 +23,9 @@ The **⋯** button on a card opens its menu:
 - **Default machine for agent commands** picks the computer agents in that desktop use when you ask for work on another machine without naming one. It is only a hint. It appears on desktops with workspace access, over HTTPS.
 - **Copy agent prompt** copies a starting prompt for an agent inside the desktop.
 - Administrators also get **Start**, **Restart**, **Stop**, **Edit**, **Update apps**, **Recreate** and **Delete**, and **Apply image update** when the desktop runs an older image.
+- Where an administrator has allowed it (**Edit → Allow installing Ubuntu packages from inside this desktop**), the desktop has a **Software** app: search Ubuntu's packages, then install, remove or update them without recreating the desktop. What you add is reinstalled whenever the desktop is recreated. In a terminal use `allmachine software search gimp`, `allmachine software install gimp`, `remove`, `update` and `list`.
+
+**What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
 Administrators see **App catalog** and **+ New desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
 

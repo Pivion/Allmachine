@@ -18,6 +18,7 @@
   <a class="brand" href="/" aria-label="Allmachine home"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</a>
   <span id="mode"></span>
   <span class="space"></span>
+  <button hidden id="news">What’s new</button>
   <button hidden id="integrations">Integrations</button>
   <button id="settings" hidden>Settings</button>
   <select id="theme" aria-label="Appearance" title="Appearance on this browser">
@@ -194,6 +195,11 @@
   <textarea id="askCopy" readonly rows="5" aria-labelledby="askTitle" hidden></textarea>
   <div class="controls"><button type="button" id="askNo">Cancel</button><button type="button" id="askYes" class="primary">Continue</button></div>
 </dialog>
+<dialog id="newsDialog" aria-labelledby="newsTitle">
+  <h2 id="newsTitle">What’s new</h2>
+  <div id="newsBody"></div>
+  <div class="controls"><button type="button" id="newsClose" class="primary">Close</button></div>
+</dialog>
 <dialog id="folderBrowser">
   <h2>Select a project folder</h2>
   <div class="controls"><button id="folderRoot">Root</button><button id="folderUp">Up a level</button></div>
@@ -305,6 +311,9 @@
     <label class="check"><input type="checkbox" name="render">GPU rendering</label>
     <label class="check"><input type="checkbox" name="encode">Video encoding</label>
     <div class="wide apps-summary"><span><strong>Applications</strong><small id="selectionSummary"></small></span><button type="button" id="chooseApps">Choose apps</button></div>
+    <label class="check wide"><input type="checkbox" name="software">Allow installing Ubuntu packages from inside this desktop</label>
+    <small class="wide">Adds the Software app. Everyone who can open this desktop can then install any package from Ubuntu’s repositories into it. Their choices are kept when the desktop is recreated.</small>
+    <div class="wide" id="desktopPackages" hidden><small id="desktopPackageList"></small><label class="check"><input type="checkbox" id="dropPackages">Remove these packages when saving</label></div>
     <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
     <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and enabled workers. Leave off for a separate home without project access.</small>
     <small class="wide" id="desktopFormNote"></small>
@@ -388,7 +397,7 @@
         <div id="savedHomeList"></div>
       </div>
       <details class="manager-note" id="desktopHelp" hidden><summary>About managing desktops</summary>
-        <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows.</p>
+        <p>Each desktop has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows. Where an administrator allows it, the Software app inside a desktop installs, removes and updates Ubuntu packages without recreating.</p>
         <p>Docker Compose starts the dashboard and the Allmachine Manager together. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
       </details>
     </section>

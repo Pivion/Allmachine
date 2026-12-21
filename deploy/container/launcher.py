@@ -14,7 +14,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 Gtk.Settings.get_default().set_property("gtk-icon-theme-name", "Adwaita")
 home = Path.home()
 win = Gtk.Window(title="Allmachine")
-win.set_default_size(440, 320)
+win.set_default_size(440, 370)
 win.set_position(Gtk.WindowPosition.CENTER)
 win.set_border_width(24)
 win.connect("destroy", Gtk.main_quit)
@@ -137,6 +137,18 @@ def applications(_):
 installed_button = Gtk.Button(label="Installed applications")
 installed_button.connect("clicked", applications)
 box.pack_start(installed_button, False, False, 0)
+
+
+def software(_):
+    subprocess.Popen(
+        ["/usr/local/bin/allmachine-software"], cwd=home, start_new_session=True
+    )
+    status.set_text("Opening Software…")
+
+
+software_button = Gtk.Button(label="Software · install Ubuntu packages")
+software_button.connect("clicked", software)
+box.pack_start(software_button, False, False, 0)
 
 
 def guide(_):

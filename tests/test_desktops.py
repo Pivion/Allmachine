@@ -21,6 +21,8 @@ OPTIONS = dict(
     memory=4,
     workspace=False,
     apps=[],
+    packages=[],
+    software=False,
     node="",
     render=False,
     encode=False,
@@ -211,6 +213,8 @@ class EngineBoundary(unittest.TestCase):
             with (
                 patch.dict(os.environ, env),
                 patch.object(app_setup, "MARKER", home / "marker"),
+                patch.object(app_setup, "STATE", home / "state.json"),
+                patch.object(app_setup, "BRIDGE", home),
                 patch.object(app_setup, "report"),
                 patch.object(app_setup, "installed_packages", return_value=installed),
                 patch.object(app_setup, "install") as install,
@@ -223,6 +227,149 @@ class EngineBoundary(unittest.TestCase):
                 for call in run.call_args_list:
                     self.assertEqual(call.kwargs["user"], 1000)
                     self.assertEqual(call.args[0][0], str(program))
+
+    def test_container_gets_package_list_and_switch(self):
+        env = self.spec(packages=["micro", "tree"], software=True)["Env"]
+        self.assertIn('DESKTOP_PACKAGES=["micro", "tree"]', env)
+        self.assertIn("DESKTOP_SOFTWARE=1", env)
+        self.assertIn("DESKTOP_SOFTWARE=0", self.spec()["Env"])
+        for bad in (["tree", "tree"], ["Tree"], ["a b"], "tree", ["x"] * 201):
+            with self.assertRaises(ValueError):
+                self.spec(packages=bad)
+        with self.assertRaises(ValueError):
+            self.spec(software=1)
+
+    def test_added_packages_return_after_recreation(self):
+        import json
+        import os
+
+        from deploy.container import app_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "marker").write_text("[]")
+            env = dict(
+                DESKTOP_APPS="[]", DESKTOP_PACKAGES=json.dumps(["micro", "tree"])
+            )
+            with (
+                patch.dict(os.environ, env),
+                patch.object(app_setup, "MARKER", home / "marker"),
+                patch.object(app_setup, "STATE", home / "state.json"),
+                patch.object(app_setup, "BRIDGE", home),
+                patch.object(app_setup, "report"),
+                patch.object(app_setup, "installed_packages", return_value={"tree"}),
+                patch.object(app_setup, "install") as install,
+            ):
+                os.environ.pop("DESKTOP_UPDATE_APPS", None)
+                app_setup.configure({})
+                install.assert_called_once_with({"micro"})
+                # The dashboard reads this copy for the next recreation.
+                self.assertEqual(
+                    json.loads((home / "packages.json").read_text()), ["micro", "tree"]
+                )
+                # After a plain restart the list kept in the container wins
+                # over the environment the container was created with.
+                (home / "state.json").write_text(json.dumps(["tree"]))
+                install.reset_mock()
+                app_setup.configure({})
+                install.assert_not_called()
+                self.assertEqual(
+                    json.loads((home / "packages.json").read_text()), ["tree"]
+                )
+
+    def test_one_unavailable_package_does_not_stop_the_desktop(self):
+        from deploy.container import app_setup
+
+        calls = []
+
+        def install(names):
+            calls.append(set(names))
+            if "gone" in names:
+                raise ValueError("Package unavailable")
+
+        with (
+            patch.object(app_setup, "install", side_effect=install),
+            patch.object(app_setup, "report"),
+        ):
+            app_setup.install_user_packages({"gone", "micro", "tree"})
+        self.assertEqual(
+            calls, [{"gone", "micro", "tree"}, {"gone"}, {"micro"}, {"tree"}]
+        )
+
+    def test_helper_only_changes_named_ubuntu_packages(self):
+        import json
+        import subprocess
+
+        from deploy.container import app_setup
+        from deploy.container import software_helper as helper
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "state.json").write_text(json.dumps(["tree"]))
+            present = {"tree", "git"}
+            log = []
+            with (
+                patch.object(app_setup, "STATE", home / "state.json"),
+                patch.object(app_setup, "BRIDGE", home),
+                patch.object(app_setup, "install") as install,
+                patch.object(app_setup, "run") as run,
+                patch.object(helper, "installed_packages", side_effect=lambda: present),
+                patch.object(
+                    helper, "ubuntu_package", side_effect=lambda n: n != "missing"
+                ),
+                patch.object(helper, "needs_snap", side_effect=lambda n: n == "snappy"),
+            ):
+
+                def ask(**request):
+                    return helper.handle(request, ["firefox"], log.append)
+
+                for bad in (
+                    dict(op="shell", packages=["tree"]),
+                    dict(op="install"),
+                    dict(op="install", packages=[]),
+                    dict(op="install", packages=["micro; rm -rf /"]),
+                    dict(op="install", packages=["micro=1.0"]),
+                    dict(op="install", packages=["micro-"]),
+                    dict(op="install", packages=["-o", "micro"]),
+                    dict(op="install", packages=["micro"] * 2),
+                    dict(op="install", packages=["p%02d" % i for i in range(21)]),
+                    dict(op="install", packages=["code"]),
+                    dict(op="install", packages=["git"]),
+                    dict(op="install", packages=["missing"]),
+                    dict(op="install", packages=["snappy"]),
+                    dict(op="remove", packages=["git"]),
+                ):
+                    self.assertIn("error", ask(**bad), bad)
+                self.assertIn("error", helper.handle("install", [], log.append))
+                install.assert_not_called()
+                run.assert_not_called()
+
+                reply = ask(op="install", packages=["micro", "tree"])
+                install.assert_called_once_with({"micro"})
+                self.assertEqual(reply, dict(ok=True, packages=["micro", "tree"]))
+                self.assertEqual(
+                    json.loads((home / "packages.json").read_text()), ["micro", "tree"]
+                )
+                present.add("micro")
+
+                install.reset_mock()
+                install.side_effect = subprocess.CalledProcessError(100, "apt-get")
+                failed = ask(op="install", packages=["htop2"])
+                self.assertIn("error", failed)
+                self.assertEqual(app_setup.user_packages(), ["micro", "tree"])
+                self.assertIsNone(app_setup.OUTPUT)
+                install.side_effect = None
+
+                install.reset_mock()
+                ask(op="update")
+                install.assert_called_once_with({"firefox", "micro", "tree"})
+
+                self.assertEqual(
+                    ask(op="remove", packages=["tree"]),
+                    dict(ok=True, packages=["micro"]),
+                )
+                run.assert_called_once_with("dpkg", "--remove", "tree")
+                self.assertEqual(ask(op="list")["packages"], ["micro"])
 
     def test_app_plan_only_removes_desktop_apps(self):
         from deploy.container.app_setup import plan
@@ -341,6 +488,49 @@ class DesktopIntegration(unittest.TestCase):
         )
         self.post("desktops", dict(op="stop", id="unrelated"), 400)
         self.post("desktops", dict(create, op="edit", id="main", name="main"), 400)
+
+    def test_packages_added_inside_a_desktop_are_remembered(self):
+        import json
+
+        from allmachine import desktops
+
+        create = dict(op="create", name="QA", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            desktops, "BUS", Path(tmp)
+        ):
+            report = Path(tmp) / key / "packages.json"
+            report.parent.mkdir()
+            report.write_text(json.dumps(["micro", "tree"]))
+            # Ignored until an administrator allows installs in this desktop.
+            self.d.collect_packages()
+            self.assertEqual(self.d.items[key]["options"]["packages"], [])
+            allowed = dict(OPTIONS, software=True)
+            edit = dict(create, op="edit", id=key, options=allowed)
+            self.post("desktops", edit)
+            self.d.collect_packages()
+            self.assertEqual(
+                self.d.items[key]["options"]["packages"], ["micro", "tree"]
+            )
+            self.assertEqual(
+                Desktops(self.path, self.gpu).items[key]["options"]["packages"],
+                ["micro", "tree"],
+            )
+            for bad in ('["micro; id"]', '{"a": 1}', "not json", '["a", "a"]'):
+                report.write_text(bad)
+                self.d.collect_packages()
+                self.assertEqual(
+                    self.d.items[key]["options"]["packages"], ["micro", "tree"]
+                )
+            report.unlink()
+            # The dashboard can drop entries but never add one of its own.
+            self.post(
+                "desktops",
+                dict(edit, options=dict(allowed, packages=["tree", "netcat-openbsd"])),
+            )
+            self.assertEqual(self.d.items[key]["options"]["packages"], ["tree"])
+            self.post("desktops", dict(edit, options=dict(allowed, packages=[])))
+            self.assertEqual(self.d.items[key]["options"]["packages"], [])
 
     def test_graphics_and_job_guard(self):
         self.post(

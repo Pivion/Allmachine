@@ -240,7 +240,16 @@ function machineAdminControls(m){
     }
     if(device.grants.remote_updates && adminData.configuration.general.updates){
       const update=actionButton("Request update",async()=>{
-        if(!await ask("Update the client on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the client and briefly disconnects mounted and shared folders. Older clients may need a local update.","Request update"))return;
+        // Say what the update brings: notes for versions newer than this client.
+        let brings="";
+        try{
+          const news=await request("changes");
+          const rank=v=>String(v||"0").split(".").map(Number);
+          const newer=(a,b)=>{const x=rank(a),y=rank(b);for(let i=0;i<3;i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false;};
+          const fresh=news.client.filter(entry=>!device.version||newer(entry.version,device.version));
+          if(fresh.length)brings=" New in "+fresh[0].version+(fresh.length>1?" and "+(fresh.length-1)+" earlier version"+(fresh.length>2?"s":""):"")+": "+fresh.flatMap(entry=>entry.notes).slice(0,4).join(" ");
+        }catch{}
+        if(!await ask("Update the client on "+m.name+" when jobs, terminals and viewers are idle? Save open files first. A newer version restarts the client and briefly disconnects mounted and shared folders. Older clients may need a local update."+brings,"Request update"))return;
         await request("device-config",{machine:m.id,op:"update",restart_folders:true});
         await settings("Update requested for "+m.name+".");
       });

@@ -64,7 +64,8 @@ function desktopAdminControls(d){
   const remove=actionButton("Delete",()=>deleteDialog(item),"remove");
   recreate.disabled=remove.disabled=unavailable;
   buttons.push(updateApps,recreate,remove);
-  return {info,apps:appSummary(item.options.apps),buttons};
+  const added=item.options.packages.length;
+  return {info,apps:appSummary(item.options.apps)+(added?" · "+added+" added in the desktop":item.options.software?" · Software app on":""),buttons};
 }
 function desktopEditor(item){
   editingDesktop=item;
@@ -76,7 +77,11 @@ function desktopEditor(item){
   $("#desktopFormError").hidden=true;
   const gpu=desktopField("node");
   gpu.replaceChildren(new Option("Software only",""),...model.nodes.map(x=>new Option(x,x)));
-  loadValues("#desktopForm",item?{name:item.name,access:item.access,...item.options}:{name:"",access:"admin",cores:2,memory:4,node:"",render:false,encode:false,workspace:false});
+  loadValues("#desktopForm",item?{name:item.name,access:item.access,...item.options}:{name:"",access:"admin",cores:2,memory:4,node:"",render:false,encode:false,workspace:false,software:false});
+  const added=item?.options.packages||[];
+  $("#desktopPackages").hidden=!added.length;
+  $("#desktopPackageList").textContent="Installed from inside this desktop ("+added.length+"): "+added.join(", ");
+  $("#dropPackages").checked=false;
   desktopField("access").disabled=main;
   desktopField("workspace").disabled=main;
   selectedApps=[...(item?.options.apps||model.catalog.defaults)];
@@ -111,6 +116,7 @@ desktopForm.onsubmit=async e=>{
   e.preventDefault();
   const {name,access,...options}=formValues(desktopForm);
   options.apps=[...selectedApps].sort();
+  options.packages=$("#dropPackages").checked?[]:[...(editingDesktop?.options.packages||[])];
   if(editingDesktop && Object.keys(options).some(k=>JSON.stringify(editingDesktop.options[k])!==JSON.stringify(options[k])) &&
     !await ask("Recreate "+editingDesktop.name+" now? Open programs will close. Files outside the persistent home and mounted folders will be lost.","Recreate"))return;
   $("#saveDesktop").disabled=true;

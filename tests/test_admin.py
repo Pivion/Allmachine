@@ -444,18 +444,23 @@ class LauncherTest(unittest.TestCase):
 
         root = Path(__file__).resolve().parents[1]
         readme = (root / "README.md").read_text()
-        start = readme.index("```yaml") + 7
+        start = readme.index("```yaml\n") + 8
         example = readme[start : readme.index("```", start)]
+        # Shown whole, comments included, so it can be copied as it is.
+        self.assertEqual(example, (root / "compose.single.yaml").read_text())
 
-        def definition(text):
-            # Comments explain; everything else must be the real thing.
-            lines = (line.split("#")[0].rstrip() for line in text.splitlines())
-            return [line for line in lines if line.strip()]
+    def test_readme_explains_every_setting_the_manager_reads(self):
+        import re
+        from pathlib import Path
 
-        self.assertEqual(
-            sorted(definition(example)),
-            sorted(definition((root / "compose.yaml").read_text())),
-        )
+        root = Path(__file__).resolve().parents[1]
+        readme = (root / "README.md").read_text()
+        example = (root / "compose.single.yaml").read_text()
+        code = (root / "deploy/container/single.py").read_text()
+        code += (root / "deploy/container/manager.py").read_text()
+        for name in re.findall(r"- ([A-Z_]+)=", example):
+            self.assertIn("`" + name + "`", readme, name)
+            self.assertIn('"' + name + '"', code, name)
 
     def test_guides_have_no_broken_links_or_stray_pictures(self):
         import importlib.util

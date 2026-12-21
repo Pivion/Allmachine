@@ -15,8 +15,8 @@ An installation accepts a manifest only if the signature matches one of the publ
 
 | Channel | Branch | Version | Where the manifest lives |
 | --- | --- | --- | --- |
-| Stable | `stable` | `X.Y.Z` from `SERVER_VERSION` | The latest GitHub release, tagged `vX.Y.Z` |
-| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The rolling GitHub release tagged `edge` |
+| Stable | `stable` | `X.Y.Z` from `SERVER_VERSION` | The latest GitHub release, tagged `vX.Y.Z`. The image is also pushed as `:latest` |
+| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The rolling GitHub release tagged `edge`. The image is also pushed as `:edge` |
 
 An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as newer than every `X.Y.Z-edge.N`. Channels do not cross: an installation follows only the channel chosen in **Server updates**, and an administrator switches there to leave edge.
 
@@ -54,10 +54,10 @@ Do not run `--approve` to get a release out. If the pictures are stale, the rele
 - **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, do the documentation review above, merge into `stable`. The workflow refuses a version that is already published.
 - **Edge:** merge into `edge`. Every push publishes a new build.
 
-`.github/workflows/release.yml` builds the image with the default `clean` profile, pushes it, signs the manifest and attaches both files to the release. To do it by hand:
+`.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches both files to the release. To do it by hand:
 
 ```sh
-docker build --build-arg DESKTOP_PROFILE=clean -t ghcr.io/pivion/allmachine:0.10.0 .
+docker build -t ghcr.io/pivion/allmachine:0.10.0 .
 docker push ghcr.io/pivion/allmachine:0.10.0
 python deploy/release/release.py manifest \
     --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:0.10.0)" \
@@ -69,6 +69,6 @@ python deploy/release/release.py verify out
 
 ## Limits
 
-- Published images use the `clean` profile. An installation that sets `DESKTOP_PROFILE` or `APT_PACKAGES` builds its own image and is updated from source; the dashboard says so instead of offering **Install**.
+- Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull`; the dashboard's **Install** button works in the older two-service layout only.
 - The image carries its own `compose.yaml`, which replaces the one in the release folder. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
 - A release that starts but misbehaves is not rolled back automatically. The previous image stays tagged `allmachine:before-update-<version>` and the files are in `before-update-<version>.<random>` in the release folder.

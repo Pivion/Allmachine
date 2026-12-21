@@ -64,8 +64,12 @@ jobs:
         id: image
         run: |
           name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          docker build --build-arg DESKTOP_PROFILE=clean -t "$name:${{ steps.version.outputs.version }}" .
+          docker build -t "$name:${{ steps.version.outputs.version }}" .
           docker push "$name:${{ steps.version.outputs.version }}"
+          # The tag a compose file follows: latest for stable, edge for edge.
+          moving=$([ "$GITHUB_REF_NAME" = edge ] && echo edge || echo latest)
+          docker tag "$name:${{ steps.version.outputs.version }}" "$name:$moving"
+          docker push "$name:$moving"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$name:${{ steps.version.outputs.version }}")
           echo "ref=$digest" >> "$GITHUB_OUTPUT"
       - name: Sign the manifest

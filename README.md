@@ -20,115 +20,94 @@ It is not a multi-tenant hosting platform. People who can open the same cloud de
 
 ## Quick start
 
-You need a Linux x86-64 host with Docker (Engine API 1.47 or newer) and the Compose plugin. In a checkout on that host, run the installer with the server's private IPv4 address:
-
-```sh
-./install 192.168.1.20
-docker compose logs allmachine | grep 'Allmachine setup token' | tail -1
-```
-
-The first run builds the image and downloads the desktop, which takes a while. Then open `https://192.168.1.20:8791` with your own address and check the certificate fingerprint against the installer's output. To try it on the Docker host alone, run `./install` with no address and open <http://127.0.0.1:8790>.
-
-1. **Create the administrator** with the one-time setup token.
-2. **Add storage** under **Settings → Storage**: a local volume or a NAS share. Each folder directly inside it is one project.
-3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
-4. **Add your computers.** Open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
-5. **Go public if you want.** Enter your HTTPS hostname under **Settings → Web access** and point a reverse proxy with WebSockets at the dashboard.
-
-The [deployment guide](deploy/README.md) covers NAS permissions, HTTPS, GPUs, backups and upgrades. Read its [security model](deploy/README.md#managed-desktops) before exposing a server.
-
-## Configuration
-
-The installer writes these settings to `.env` beside `compose.yaml`, and Compose passes them to the two services. Every variable has a default, so a bare `docker compose up -d` gives a working dashboard on the Docker host itself. This is the service definition with each variable explained:
+You need a Linux x86-64 host with Docker (Engine API 1.47 or newer) and the Compose plugin. Make a folder for Allmachine, save this as `compose.yaml` in it, and delete the optional lines you don't need:
 
 ```yaml
-name: allmachine
+---
 services:
-  allmachine:                # the dashboard
-    build:
-      context: .
-    image: allmachine:local
-    restart: unless-stopped
-    init: true
-    security_opt:
-      - no-new-privileges:true
+  allmachine:
+    image: ghcr.io/pivion/allmachine:latest
+    container_name: allmachine
     environment:
-      # Optional. The address people open. Set it to your HTTPS hostname
-      # for access from outside. Default: http://127.0.0.1:8790
-      PUBLIC_URL: ${PUBLIC_URL:-http://127.0.0.1:8790}
-      # Optional. The server's private IPv4 address. Setting it turns on
-      # direct HTTPS over the LAN with a local certificate. Default: off.
-      LAN_IP: ${LAN_IP:-}
-      # Optional. Port for that LAN HTTPS listener. Default: 8791
-      LAN_HTTPS_PORT: ${LAN_HTTPS_PORT:-8791}
-      # Optional. Where the plain HTTP port listens when LAN_IP is not
-      # set. Default: 127.0.0.1, reachable from the host only.
-      BIND_ADDRESS: ${BIND_ADDRESS:-127.0.0.1}
-      # Optional. Group ID that owns your project folders, so cloud
-      # desktops can write to them. Default: 1000
-      PROJECT_GID: ${PROJECT_GID:-1000}
-    ports:
-      - "${LAN_IP:-${BIND_ADDRESS:-127.0.0.1}}:8790:8790"
-      - "${LAN_IP:-127.0.0.1}:${LAN_HTTPS_PORT:-8791}:8791"
+      - PUBLIC_URL=https://allmachine.example.com #optional
+      - LAN_IP=192.168.1.20 #optional
+      - PGID=1000 #optional
+      - TZ=Etc/UTC #optional
+      - HTTP_PORT=8790 #optional
+      - HTTPS_PORT=8791 #optional
+      - BIND_ADDRESS=127.0.0.1 #optional
+      - GPU_DEVICES=/dev/dri/renderD128 #optional
+      - PROXY_NETWORK=proxy_default #optional
+      - ALLOW_NFS_MOUNTS=1 #optional
+      - MACHINE_FOLDERS=1 #optional
     volumes:
-      - dashboard-data:/var/lib/allmachine        # accounts, settings, job history
-      - projects:/storage/local                   # projects kept on the server
-      - workspace:/opt/allmachine/workspace
-      - control:/run/allmachine-control:ro
-      - desktop-bus:/run/allmachine-desktops:ro
-
-  manager:                   # the only service with the Docker socket
-    image: allmachine:local
-    pull_policy: never
-    restart: unless-stopped
-    init: true
+      - /path/to/data:/config
+      - /path/to/projects:/storage/projects #optional
+      - /var/run/docker.sock:/var/run/docker.sock
     network_mode: none
     read_only: true
-    entrypoint: ["/usr/bin/python3", "-m", "container.manager"]
-    environment:
-      # Optional. Lets administrators install published, signed releases
-      # from the dashboard. Set to 1 to allow. Default: off.
-      SELF_UPDATE: ${SELF_UPDATE:-}
-      # Optional, for developing Allmachine itself. A source checkout, as
-      # the dashboard sees it inside its storage, that a cloud desktop at
-      # the Development level may redeploy from. Default: off.
-      SELF_DEPLOY_SOURCE: ${SELF_DEPLOY_SOURCE:-}
-      # Optional. Where the host's docker program and its plugins are, for
-      # the two settings above. The defaults suit Docker's own packages.
-      SELF_DEPLOY_DOCKER: ${SELF_DEPLOY_DOCKER:-/usr/bin/docker}
-      SELF_DEPLOY_PLUGINS: ${SELF_DEPLOY_PLUGINS:-/usr/libexec/docker/cli-plugins}
-    security_opt:
-      - no-new-privileges:true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE]
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - control:/run/allmachine-control
-      - desktop-bus:/run/allmachine-desktops
-    healthcheck:
-      test: ["CMD", "test", "-S", "/run/allmachine-control/manager.sock"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 15s
-
-volumes:
-  dashboard-data:
-  projects:
-  workspace:
-  control:
-  desktop-bus:
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
 ```
 
-A typical `.env` for a home server reachable from outside has three lines:
+Then start it and read the one-time setup token:
 
 ```sh
-LAN_IP=192.168.1.20
-PUBLIC_URL=https://allmachine.example.com
-PROJECT_GID=1000
+docker compose up -d
+docker logs allmachine-dashboard 2>&1 | grep 'Allmachine setup token' | tail -1
 ```
 
-To attach a NAS share, a GPU or a reverse-proxy network, add a `compose.override.yaml` as the [deployment guide](deploy/README.md) describes, and leave `compose.yaml` as shipped so upgrades can replace it. The two `SELF_` switches hand real power to whoever can use them; read [updating the server](deploy/README.md#updating-the-server-from-the-dashboard) before turning either on.
+With no settings at all, the dashboard is at <http://127.0.0.1:8790> on the host itself. With `LAN_IP` set, open `https://<that address>:8791` from any computer on your network and accept the server's own certificate after checking its fingerprint (the [deployment guide](deploy/README.md#direct-access-on-your-network) shows how).
+
+1. **Create the administrator** with the setup token.
+2. **Add storage** under **Settings → Storage**. Projects can live in the data folder, in any folder you mapped under `/storage/`, or on an NFS share you attach from there.
+3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
+4. **Add your computers.** Open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
+5. **Go public if you want.** Set `PUBLIC_URL` to your HTTPS hostname and point a reverse proxy with WebSockets at the dashboard.
+
+Until release images are published, build the image yourself in a checkout of this repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
+
+## Settings
+
+Every variable is optional. A container started with none of them gives a working dashboard on the host itself.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. Set it to your HTTPS hostname for access from outside. |
+| `LAN_IP` | off | The server's private IPv4 address. Turns on direct HTTPS over your network with a certificate the server makes for itself. |
+| `PGID` | `1000` | The group that owns your project folders, so cloud desktops and the dashboard can write to them. |
+| `TZ` | UTC | Time zone, such as `Europe/Vilnius`. |
+| `HTTP_PORT` | `8790` | Port for plain HTTP, which is what a reverse proxy connects to. |
+| `HTTPS_PORT` | `8791` | Port for the direct HTTPS listener that `LAN_IP` turns on. |
+| `BIND_ADDRESS` | `127.0.0.1` | Where the HTTP port listens. The default is the host only. |
+| `GPU_DEVICES` | none | Render devices cloud desktops may use, such as `/dev/dri/renderD128`. Several are separated by spaces. |
+| `PROXY_NETWORK` | none | An existing Docker network your reverse proxy is on. The dashboard joins it under the name `allmachine`. |
+| `ALLOW_NFS_MOUNTS` | off | `1` lets administrators attach NFS shares from **Settings → Storage**. |
+| `MACHINE_FOLDERS` | off | `1` lets folders shared from your registered PCs appear inside cloud desktops. It gives the dashboard container mount privileges; read [what it grants](deploy/README.md#folders-from-your-pcs-inside-cloud-desktops) first. |
+
+| Volume | What it is |
+| --- | --- |
+| `/config` | Everything Allmachine stores: accounts, settings, job history, certificates and projects kept on the server. Use a folder on a local disk and back it up. |
+| `/storage/<name>` | Optional. Any folder you map here is offered as project storage. Allmachine does not care whether it is a disk or a network mount. |
+| `/var/run/docker.sock` | Lets the manager create the dashboard and the cloud desktops. |
+
+The five lines from `network_mode` to `security_opt` lock down the one container that holds the Docker socket. Keep them. If any is missing, the dashboard says so.
+
+## What it starts
+
+You start one container. It starts the others and keeps them running:
+
+| Container | Purpose | Holds the Docker socket |
+| --- | --- | --- |
+| `allmachine` | The manager, which is the one you start. Creates and replaces the containers below. It has no network and listens only on a private socket in `/config`. | Yes |
+| `allmachine-dashboard` | The web dashboard and its API. The only container with open ports. | No |
+| `allmachine-desktop-<id>` | One per cloud desktop: a Linux desktop streamed to the browser, with its own home volume. | No |
+| `allmachine-nfs-probe-<name>` | Exists for a few seconds while an NFS share is tried before it is attached. | No |
+
+`docker compose ps` shows only the first, because the manager creates the rest directly. `docker ps --filter label=lt.allmachine.project=allmachine` shows them all. Stopping the manager leaves the dashboard and desktops running; `docker compose down` followed by removing the listed containers stops everything, and the data stays in `/config` and in the desktops' home volumes.
 
 ## A closer look
 
@@ -200,4 +179,4 @@ Allmachine is free software: you can redistribute it and modify it under the ter
 
 The Affero licence has one condition that matters for a server: if you run a modified Allmachine that other people use over a network, you must offer them the source of your version. The dashboard links to the source under **What’s new**; point `SOURCE_URL` in `allmachine/release.py` at your repository if you change the code.
 
-Software that Allmachine builds on keeps its own licences, and the optional bundled profile downloads vendor applications under their own terms. See [THIRD-PARTY.md](THIRD-PARTY.md).
+Software that Allmachine builds on keeps its own licences, and apps you choose for a cloud desktop are downloaded from their vendors under their own terms. See [THIRD-PARTY.md](THIRD-PARTY.md).

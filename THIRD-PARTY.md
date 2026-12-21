@@ -18,11 +18,9 @@ Licences marked *per upstream* are as the project states them; the others were r
 | [cryptography](https://github.com/pyca/cryptography) | Release signatures, and Paramiko's dependency | Apache 2.0 or BSD 3-Clause |
 | Chromium seccomp profile from [Microsoft Playwright](https://github.com/microsoft/playwright) | `deploy/chromium-seccomp.json` | Apache 2.0, in [deploy/PLAYWRIGHT-LICENSE](deploy/PLAYWRIGHT-LICENSE) |
 
-## Only in images built with the bundled profile
+## Installed into cloud desktops by choice
 
-`DESKTOP_PROFILE=bundled` downloads vendor applications while the image is built: Codex in ChatGPT, Claude Desktop, and Hermes into the desktop's home. They are proprietary or separately licensed, their versions change between builds, and their terms decide whether a built image may be passed on. Published Allmachine images use the `clean` profile and contain none of them.
-
-Applications an administrator adds from the catalog (Google Chrome, Visual Studio Code and others) are downloaded from their vendors into a running desktop under the vendors' terms.
+No image contains vendor applications. When an administrator chooses Codex in ChatGPT, Claude Desktop, Hermes Desktop, Google Chrome, Visual Studio Code or another catalog app for a cloud desktop, it is downloaded from its vendor into that desktop under the vendor's terms. Their versions change over time, and their terms decide whether a container with them installed may be passed on.
 
 ## On registered computers
 

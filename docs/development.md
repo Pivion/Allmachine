@@ -70,7 +70,9 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 
 | Path | Role |
 | --- | --- |
-| `compose.yaml`, `Dockerfile` | One image runs the dashboard and the isolated manager |
+| `Dockerfile`, `compose.single.yaml` | One image, started as one container: the manager, which creates the dashboard and the cloud desktops |
+| `deploy/container/entry.py`, `single.py` | Picks the part a started container plays, and turns the manager's own settings into the dashboard's container description |
+| `compose.yaml`, `install` | The older two-service layout, still supported |
 | `allmachine/server.py`, `hosted.py` | Authenticated API, job queue, HTTP and LAN HTTPS listeners |
 | `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js` |
 | `allmachine/desktops.py`, `deploy/container/manager.py` | Desktop settings and the only service with the Docker socket |

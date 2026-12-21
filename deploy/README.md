@@ -1,16 +1,126 @@
 # Deployment guide
 
-[Compose](../compose.yaml) starts the dashboard and a restricted manager. The dashboard requests the first desktop from the manager. Compose creates and upgrades both services. The manager controls only the desktop containers through its private API. The dashboard serves HTTP on 8790 and optional direct LAN HTTPS on 8791. Selkies listens on loopback in each desktop. Private Unix sockets carry browser traffic to the selected desktop. The dashboard checks account and desktop permissions on HTTP and WebSocket requests.
+Allmachine is installed as one container. That container is the manager: it creates the dashboard and every cloud desktop from the same image and keeps them running. This guide covers what it starts, how to configure it, where the data lives, and how to update and recover.
+
+- [What Allmachine starts](#what-allmachine-starts)
+- [Install](#install)
+- [Settings](#settings)
+- [The data folder](#the-data-folder)
+- [Set up the web address](#set-up-the-web-address)
+- [Choose where projects live](#choose-where-projects-live)
+- [GPU acceleration](#gpu-acceleration)
+- [Managed desktops](#managed-desktops)
+- [Linux client and additional machines](#linux-client-and-additional-machines)
+- [Updates and recovery](#updates-and-recovery)
+- [The older two-service layout](#the-older-two-service-layout)
+
+## What Allmachine starts
+
+Know what will run on your host before you start it. Every container below is created from the one Allmachine image, carries the label `lt.allmachine.project`, and is named after the container you started (`allmachine` unless you renamed it).
+
+| Container | Started by | Purpose | Network | Docker socket | Stays after it finishes |
+| --- | --- | --- | --- | --- | --- |
+| `allmachine` | You, with Compose | The manager. Creates, replaces and supervises the others. Accepts a short, fixed list of requests from the dashboard over a private socket in `/config`. | None | Yes | Runs always |
+| `allmachine-dashboard` | The manager | The web dashboard, its API and the relay to each desktop's stream. Runs as an unprivileged account. | Your ports, and your proxy's network if set | No | Runs always |
+| `allmachine-desktop-<id>` | The manager, when a cloud desktop is created | One Linux desktop streamed to the browser. `main` is the first one. Each has its own home volume. | Outbound only; its stream is reached through a private socket | No | Runs until stopped or deleted |
+| `allmachine-nfs-probe-<name>` | The manager, when an NFS share is tried | Mounts the share read-only for a moment to learn whether it is reachable, so the dashboard never waits on a dead NAS. | None | No | No, removed at once |
+| `allmachine-deploy` | The manager, in the older two-service layout only | Rebuilds or updates the server when a release or redeploy is requested. | Outbound | Yes | Yes, stopped, so its log can be read; the next one replaces it |
+
+Volumes it creates: `allmachine_agent-home` for the first cloud desktop's home, `allmachine_home-<id>` for each further one, and `allmachine_nfs-<name>` for each attached NFS share. Everything else lives in the data folder.
+
+`docker compose ps` lists only the manager, because the manager creates the rest itself. To see everything:
+
+```sh
+docker ps -a --filter label=lt.allmachine.project=allmachine
+docker volume ls --filter label=lt.allmachine.project=allmachine
+```
+
+What each part can reach:
+
+- **The manager** can do anything Docker can, which on most hosts means anything at all. That is why it has no network, a read-only filesystem and no capabilities beyond setting ownership, and why it accepts only named operations: it never receives a command, a host path or an image name from the dashboard.
+- **The dashboard** is the only part that listens on the network. It cannot reach Docker. It asks the manager for specific things: create this desktop with these validated options, attach this NFS share.
+- **A cloud desktop** can reach the internet, its own home, and, if it was given workspace access, the project storage and the tool for running work on registered machines. It cannot reach Docker, the dashboard's data or other desktops' homes.
+
+## Install
+
+Use a Linux x86-64 host with Docker Engine API 1.47 or newer and the Compose plugin. Make a folder, save the example below as `compose.yaml`, remove the optional lines you do not need, and start it. The same file is in the repository as [compose.single.yaml](../compose.single.yaml).
+
+```yaml
+---
+services:
+  allmachine:
+    image: ghcr.io/pivion/allmachine:latest
+    container_name: allmachine
+    environment:
+      - PUBLIC_URL=https://allmachine.example.com #optional
+      - LAN_IP=192.168.1.20 #optional
+      - PGID=1000 #optional
+    volumes:
+      - /path/to/data:/config
+      - /var/run/docker.sock:/var/run/docker.sock
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+```
+
+```sh
+docker compose up -d
+docker logs allmachine-dashboard 2>&1 | grep 'Allmachine setup token' | tail -1
+```
+
+The first start pulls the image, which is several gigabytes because it contains a full desktop. Open the dashboard, enter the one-time token and create the administrator. The token changes if the dashboard restarts before setup, and stops working once the first administrator exists. Limit who can read the container logs, and keep a second trusted administrator for recovery.
+
+Until release images are published, build the image in a checkout of the repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
+
+If the dashboard does not appear, `docker logs allmachine` says why. A setting the manager cannot accept, such as a malformed address, is reported there and the dashboard is not started until it is fixed.
+
+## Settings
+
+All settings are environment variables on the one container. Changing one and running `docker compose up -d` makes the manager replace the dashboard with the new settings within a few seconds. Cloud desktops keep running.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. An `http` or `https` address without a path. |
+| `LAN_IP` | off | A private IPv4 address of the host. Turns on the direct HTTPS listener for your network. |
+| `PGID` | `1000` | Numeric group that owns your project folders. The dashboard and the desktops are given this group. |
+| `TZ` | UTC | Time zone name. |
+| `HTTP_PORT` | `8790` | Host port for plain HTTP. |
+| `HTTPS_PORT` | `8791` | Host port for the direct HTTPS listener. |
+| `BIND_ADDRESS` | `127.0.0.1` | Host address the HTTP port listens on. With `LAN_IP` set, HTTP listens on both. |
+| `GPU_DEVICES` | none | Render devices cloud desktops may be given, separated by spaces. |
+| `PROXY_NETWORK` | none | Name of an existing Docker network. The dashboard joins it with the alias `allmachine`. |
+| `ALLOW_NFS_MOUNTS` | off | `1` allows administrators to attach NFS shares from the dashboard. |
+| `MACHINE_FOLDERS` | off | `1` allows folders from registered PCs to be mounted into cloud desktops. Grants the dashboard mount privileges. |
+
+The five lines from `network_mode` to `security_opt` restrict the manager. Allmachine works without them, with Docker's defaults, but the container holding the Docker socket would then have network access and a writable filesystem. The manager checks its own restrictions at every start and administrators see a warning in the dashboard's server panel for each one that is missing.
+
+## The data folder
+
+Map one host folder to `/config`. It must be a folder on a local disk: it holds sockets, which network filesystems do not support, and the account database.
+
+| Inside `/config` | Content |
+| --- | --- |
+| `data/` | Accounts, settings, job history, graphics settings and the LAN certificate with its private key |
+| `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
+| `workspace/` | Links and the socket that workspace cloud desktops use |
+| `run/` | Private sockets between the manager, the dashboard and each desktop |
+| `machine-folders/` | Only with `MACHINE_FOLDERS=1`: where folders from registered PCs are mounted |
+
+Back up `/config` and the desktop home volumes while Allmachine is stopped. Treat a desktop home like a set of credentials: it holds the sign-ins of every app used in that desktop.
 
 ## Managed desktops
 
-Use a Linux Docker Engine supporting API 1.47 and volume subpaths. Only the manager mounts `/var/run/docker.sock`. Docker control is powerful enough to modify the host. Review the image and run this stack only on infrastructure you trust. The manager has no network interface outside loopback, a read-only root filesystem and a private control socket. Only the dashboard UID can request desktop operations. The manager creates containers from its own image with fixed startup commands. It only uses storage roots and GPU devices explicitly attached to the server. The dashboard and desktops have no Docker socket.
+Docker control is powerful enough to modify the host. Review the image and run Allmachine only on infrastructure you trust. The manager creates containers from its own image with fixed startup commands, and only uses the storage and GPU devices that the host's settings name. The dashboard and the desktops have no Docker access.
 
 1. In **Home → Cloud desktops**, select **New cloud desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
 2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. You can opt into setting up Hermes in each home. Its dependencies and caches can consume several GiB.
 3. Enable workspace access only for trusted desktops. This grants access to the entire mapped storage roots, opted-in machine folders, and the same agent broker and work-enabled machines. The worker preference is set separately per desktop. Leave it off for an independent home. On the default desktop, workspace access follows the existing global sharing model.
 4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The management panel can start, stop, restart and edit a desktop. Resource or workspace changes recreate it. Save open work before applying changes.
-5. The manager starts sibling containers with the Docker restart policy `unless-stopped`. They can keep running while the dashboard is recreated. They are outside the Compose service list. Stop each desktop before taking the whole installation offline. Check `docker ps -a --filter label=lt.allmachine.project=allmachine` for the default project name.
+5. The manager starts desktops with the Docker restart policy `unless-stopped`. They keep running while the dashboard is replaced and they are outside the Compose service list. Stop each desktop before taking the whole installation offline. `docker ps -a --filter label=lt.allmachine.project=allmachine` lists them.
 
 ### Delete and restore desktops
 
@@ -71,6 +181,8 @@ Treat the level as a grant to everyone who can open that desktop and to every pr
 
 #### Redeploying from a Development desktop
 
+*This works in the [older two-service layout](#the-older-two-service-layout) only. A single-container installation is updated with `docker compose pull`.*
+
 This is off unless the host operator turns it on. Add the source checkout to `.env` beside `compose.yaml`, as a path the dashboard sees inside its storage, then run `docker compose up -d` once:
 
 ```sh
@@ -93,13 +205,14 @@ Understand what this grants before enabling it. The deployment container receive
 
 ### Updating the server from the dashboard
 
+*This works in the [older two-service layout](#the-older-two-service-layout) only. A single-container installation is updated with `docker compose pull`.*
+
 Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.
 
 - **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing.
 - **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` in `.env` beside `compose.yaml`, followed by `docker compose up -d`. Without it the dialog explains this instead of installing.
 - **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image, refuses anything that is not newer, backs up `.env`, `compose.override.yaml`, `compose.yaml`, `RELEASE` and the job database, pulls the image, takes the new `compose.yaml` from it and replaces the dashboard and manager. If they do not become healthy it puts the previous version back.
 - **What is not touched:** cloud desktops keep running on their image until you choose **Apply image update** on each.
-- **Customised installations:** one that sets `DESKTOP_PROFILE` or `APT_PACKAGES` builds its own image, so published images do not match it. The dialog says so; update such an installation from source.
 
 Turning `SELF_UPDATE` on means an administrator of the dashboard, and whoever holds the publisher's signing key, can replace the software that has access to this host's Docker socket. See [Publishing a server release](release/README.md) for how releases are signed.
 
@@ -107,122 +220,96 @@ Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `de
 
 When upgrading from 0.6.0 the dashboard converts previous app defaults and the Hermes preference into explicit choices. Running desktops keep their image and windows until you apply the update or recreate them. Rebuilding the system layer can take several minutes. Save your work and keep important files in the home or shared storage.
 
-The default `DESKTOP_PROFILE=clean` builds an Ubuntu workspace without installing agents or creating vendor-specific agent configurations. To keep the earlier ChatGPT, Claude Desktop and Hermes setup, use `DESKTOP_PROFILE=bundled`. The latter downloads the first two vendor packages during build and prepares Hermes in the persistent desktop home. Switching profiles leaves user-installed software, desktop shortcuts and preferences in that home untouched.
-
-To install system dependencies across the entire image, add space-separated Ubuntu package names through **Settings → Docker** or in `.env` and rebuild on the Docker host. For example, these settings build a clean C++ development desktop.
-
-```dotenv
-DESKTOP_PROFILE=clean
-APT_PACKAGES=build-essential cmake ninja-build
-```
-
-Run `docker compose up -d --build` and use **Home → Cloud desktops → Apply update** after saving desktop work. This installs packages in the image so they survive container replacement. Package availability depends on the Ubuntu release. User-local apps can live in the persistent desktop home.
+Every installation runs the same image: a clean Ubuntu desktop with no agents in it. Codex in ChatGPT, Claude Desktop, Hermes Desktop and the other catalog apps are chosen per cloud desktop and installed when that desktop is created or recreated, each from the source the catalog trusts for it. Shortcuts and agent guide files in a desktop's home follow that desktop's own choices. Build tools and other system packages are added the same way: from the catalog, or from the Software app inside a desktop where an administrator allowed it.
 
 ## Set up the web address
 
-The default URL is `http://127.0.0.1:8790`. Use a dedicated hostname with HTTPS for other machines. Set the following values in a private `.env` file beside `compose.yaml`. Substitute your own hostname and storage group.
-
-```dotenv
-PUBLIC_URL=https://work.example.com
-BIND_ADDRESS=127.0.0.1
-PROJECT_GID=1000
-```
-
-A host-based reverse proxy can forward to `http://127.0.0.1:8790`. If your proxy runs in Docker, connect Allmachine to its existing network through `compose.override.yaml` and forward to `http://allmachine:8790`. Replace `proxy-network` with that network's actual name.
+With no settings the dashboard is at `http://127.0.0.1:8790`, reachable from the host only. For other computers, use a hostname with HTTPS:
 
 ```yaml
-services:
-  allmachine:
-    networks: [web]
-networks:
-  web:
-    external: true
-    name: proxy-network
+    environment:
+      - PUBLIC_URL=https://work.example.com
 ```
 
-Configure the proxy yourself. Preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. Use one HTTPS certificate and the same hostname for the dashboard and desktop. Keep the desktop's internal port 8080 private. For external access, use a VPN or an access gateway with MFA. The dashboard provides password authentication. Workers need non-interactive HTTPS access to `/api/worker` with their own bearer tokens. Limit this route to machines that need it.
+A reverse proxy on the host forwards to `http://127.0.0.1:8790`. If your proxy runs in Docker, name its network and the dashboard joins it, so the proxy forwards to `http://allmachine:8790`:
 
-Run `docker compose config --quiet` and `docker compose up -d --build`. Use the latest setup token from `docker compose logs allmachine | grep 'Allmachine setup token' | tail -1`. Limit log access to administrators. Once the first admin is created, the token expires. Keep a second trusted admin for recovery.
+```yaml
+      - PROXY_NETWORK=proxy_default
+```
+
+The network must already exist. Configure the proxy yourself: preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. Use one certificate and the same hostname for the dashboard and the desktops. For access from the internet, put a VPN or an access gateway with multi-factor sign-in in front; the dashboard itself offers password sign-in. Registered machines need non-interactive HTTPS access to `/api/worker` with their own tokens.
 
 ### Change hostnames without a restart
 
-Open **Settings → Web access** from a working address. Set a new primary HTTPS URL or add an alternate hostname. Use exact addresses with no wildcards or paths. Save and sign in at the new address before removing the old one. DNS and proxy routes are managed separately. Changing the primary hostname while connected to it keeps it as an alias. Changes apply immediately and persist in the dashboard volume. Changing the deployment’s `PUBLIC_URL` resets its browser addresses at startup for recovery.
+Open **Settings → Web access** from a working address. Set a new primary HTTPS URL or add an alternate hostname. Use exact addresses with no wildcards or paths. Save and sign in at the new address before removing the old one. DNS and proxy routes are managed separately. Changing the primary hostname while connected to it keeps it as an alias. Changes apply immediately and are stored in the data folder. Changing `PUBLIC_URL` on the container resets the browser addresses at the next start, which is the way back in if a hostname was set wrongly.
 
-### Optional direct LAN access
+### Direct access on your network
 
-Set `LAN_IP` in `.env` to a private IPv4 address assigned to the host. This replaces `BIND_ADDRESS` for the HTTP port. The other listener uses `LAN_HTTPS_PORT`, default 8791. Both operate in the same container. The direct address accepts private IPv4 clients. Keep both ports off the internet. **Settings → Docker** can generate the host configuration. Merge it with existing settings and recreate the container. Publishing ports, mounting folders and changing numeric groups require Docker host access.
+Set `LAN_IP` to a private IPv4 address of the host. The dashboard then also listens with HTTPS on `HTTPS_PORT` (8791) at that address, and plain HTTP listens there too. Keep both ports off the internet.
 
-For example, `https://192.168.1.20:8791/desktop/` connects directly to the LAN desktop. Sign in on that address once per browser session. **Settings → This browser** offers the certificate, its SHA-256 fingerprint and a route preference. The direct TLS listener has a unique self-signed certificate for that server IP. Verify its fingerprint over a trusted connection and trust only the intended certificate on each device. The private key remains in `dashboard-data`. Use the following from the server to check the fingerprint.
+`https://192.168.1.20:8791/desktop/` then reaches a cloud desktop without leaving your network. The server makes its own certificate for that address, so browsers warn the first time. Check the fingerprint from the host before trusting it:
 
 ```sh
-docker compose exec -T -u 19001:19001 allmachine sh -c 'openssl x509 -in "/var/lib/allmachine/lan-tls/$LAN_IP/server.crt" -noout -dates -fingerprint -sha256'
+docker exec -u 19001:19001 allmachine-dashboard sh -c 'openssl x509 -in "/var/lib/allmachine/lan-tls/$LAN_IP/server.crt" -noout -dates -fingerprint -sha256'
 ```
 
-The generated certificate lasts one year. To renew it, move the corresponding IP directory in the dashboard volume to a private backup, restart the service and verify the replacement certificate. The plain LAN dashboard on port 8790 sends data without encryption and redirects desktop opens to the TLS listener. Turn off plain HTTP in **Settings → Web access** after confirming HTTPS works. Browser desktop features require a secure context.
+**Settings → This browser** offers the certificate, the same fingerprint and a choice of route. The certificate lasts one year; to renew it, move its folder out of `data/lan-tls/` in the data folder, restart the dashboard and check the new fingerprint. Plain HTTP on the LAN is unencrypted and only redirects desktop opens to HTTPS; turn it off in **Settings → Web access** once HTTPS works.
 
 ## Choose where projects live
 
-Setup creates an administrator without requiring storage. Add named locations in **Settings → Storage**. **Browse folders** stays within attached roots. Choose the root itself or navigate to any accessible subfolder. Select **Use this folder**, check the connection, and save. Edit, remove or change the default at any time when the job queue is idle. Earlier deployments retain their selected location. Removing a location leaves all files in place.
+Setup creates an administrator without requiring storage. Add named locations in **Settings → Storage**: browse to a folder, check it and save. Each folder directly inside a location is one project. Hidden folders, links and names starting with a hyphen are skipped. Edit, remove or change the default whenever no job is running; removing a location leaves its files in place.
 
-The default location is linked at `/mnt/projects`. All connected locations appear under `~/Storage` in the agent desktop. Each direct child directory is a project. Hidden folders, symlinks and names starting with a hyphen are skipped. Duplicate project names receive a location suffix in the dashboard. Use distinct names for projects that also run on remote workers.
+The default location appears as **Projects** in a workspace cloud desktop, and every location under `~/Storage`. Only add folders that everyone on a shared desktop may open.
 
-Only attach folders the shared desktop may access. Desktop users can still open attached files even when removed from the list. Close open projects before changing locations.
+There are three kinds of place a location can be.
 
-### Local folder
+### In the data folder
 
-The default `projects` volume is available as `/storage/local`. To use an existing host directory, add this mapping to `compose.override.yaml`. When combining examples, put all keys under one `services.allmachine` entry.
+**Server folder** is `projects/` inside `/config`. Nothing to set up. Use it when the server's own disk is where projects should live.
+
+### A folder you map in
+
+Map any host folder under `/storage/` and it is offered as **Mapped folder**:
 
 ```yaml
-services:
-  allmachine:
     volumes:
-      - type: bind
-        source: /srv/projects
-        target: /storage/local
-        bind:
-          create_host_path: false
+      - /path/to/data:/config
+      - /srv/projects:/storage/projects
+      - /mnt/nas/work:/storage/work
 ```
 
-Create the directory on the host first. Grant the storage group read, write and directory traversal permissions, including for new files. Set `PROJECT_GID` to that numeric group. The desktop runs as UID 1000 and the dashboard runs as UID 19001. Both receive the project group. Keep the dashboard database off the share.
+Allmachine treats a mapped folder as a plain folder. It does not ask whether it is a local disk, an NFS or SMB mount made on the host, or anything else: that is the host's business, as with any other container. This is the way to use a share that needs a password or special mount options, since those stay on the host.
 
-### Mounted NFS or SMB share
+Give the group in `PGID` read, write and traverse rights on the folder, including for new files. Cloud desktops run as user 1000 and the dashboard as user 19001; both are given that group.
 
-Mount the share on the Docker host. For NFS, install the host's NFS client and create an empty mount directory. A systemd automount can use an entry like this in `/etc/fstab`.
+Because Allmachine writes to its locations, it guards against one failure a read-only container need not care about: a network share that is not mounted, leaving an empty host folder in its place. When you choose a location, Allmachine writes a small file, `.allmachine-location`, into it. If that file is later missing, the location is shown as unavailable and nothing is written there. Mount the share again and it returns by itself. The file is hidden from people who mount or share the folder through Allmachine. If you delete it on purpose, choose the location again in Settings.
 
-```fstab
-nas.lan:/tank/projects /mnt/projects nfs vers=4,hard,_netdev,nofail,x-systemd.automount 0 0
-```
+### An NFS share attached from the dashboard
 
-On systemd hosts, reload systemd, start `mnt-projects.automount`, then list the directory to trigger the mount. Run `findmnt -T /mnt/projects -o FSTYPE,SOURCE,TARGET`. Check the expected server and permissions before starting Allmachine. Keep SMB credentials on the host.
+With `ALLOW_NFS_MOUNTS=1` on the container, administrators see **NFS shares** under **Settings → Storage**. Enter a name, the NAS hostname or address and the export path. Docker mounts the export with NFS version 4, and it then appears among the mapped folders to choose as a location.
 
-Use the local bind example with `source: /mnt/projects` and `target: /storage/nas`. Mounting just a subdirectory of a larger share is supported. Apply the change with `docker compose up -d`. Choose **NAS share** under **Settings → Storage**. Leave the subfolder empty for the entire attached folder. Use **Check connection** and save.
-
-The server checks for a real NFS or SMB filesystem and remembers the source. It marks the NAS unavailable if the mounted source changes. Hard mounts may block while the server is unreachable. After a host remount, verify it and run `docker compose up -d --force-recreate` to refresh the bind.
-
-### New NFS share from the dashboard
-
-Select **Storage → NAS share → Attach a new NFS share**. Enter a unique location ID, host and export path, then download the configuration. The generated Compose override defines an NFSv4 Docker volume. It requires a reachable export that permits the Docker host. Save it as `compose.override.yaml` beside `compose.yaml`, merging any existing override. The JSON syntax is valid YAML. Run `docker compose up -d` on the host. Reopen Settings and choose the new location ID. Additional mount points use `/storage/extra/nas/<id>` or `/storage/extra/local/<id>`. Generate a bind mapping under **Settings → Docker** for an existing host directory.
-
-Docker mounts new exports. The dashboard process delegates creation to the isolated manager. Only that manager can access Docker. For authenticated SMB or custom NFS options use a host mount.
+- The export must allow the Docker host's address. A share that needs a password is mapped in on the host instead.
+- Only the server and the export path are accepted, and the mount options are fixed. Without the variable the dashboard cannot ask for any mount at all.
+- Before a share is attached, and again whenever the dashboard is replaced, the manager tries it for a few seconds in a throwaway container. An unreachable share is reported under **NFS shares** and left out, and the dashboard carries on without it. It is tried again every five minutes and whenever a share is attached or detached.
+- Attaching or detaching restarts the dashboard for a few seconds. Cloud desktops already running see a new share after they are recreated.
+- **Detach** is refused while a location uses the share. It removes the mount, never the files on the NAS.
 
 ## GPU acceleration
 
-In **Settings → Graphics** an administrator can enable GPU rendering for the server desktop and hardware video encoding for Selkies independently. The panel reports the OpenGL renderer and checks for H.264 support through VA-API. Connected Linux clients continue using their own graphics devices.
+In **Settings → Graphics** an administrator turns on GPU rendering and hardware video encoding for the first cloud desktop, independently. Other desktops choose a GPU under **Edit**. Registered PCs keep using their own graphics.
 
-1. For an Intel or AMD GPU, check `ls -l /dev/dri/renderD*` on the Docker host. In a VM, pass the GPU through to the VM first and check that its driver has loaded.
-2. Select **Attach a GPU in Docker**, enter the render node and download the mapping. Merge it into `compose.override.yaml` alongside your existing storage entries. For example, a single GPU may use this mapping.
+1. For an Intel or AMD GPU, check `ls -l /dev/dri/renderD*` on the Docker host. In a virtual machine, pass the GPU through first and check that its driver has loaded.
+2. Name the render device on the container and run `docker compose up -d`:
 
 ```yaml
-services:
-  allmachine:
-    devices:
-      - /dev/dri/renderD128:/dev/dri/renderD128:rw
+    environment:
+      - GPU_DEVICES=/dev/dri/renderD128
 ```
 
-3. Save your work and run `docker compose up -d`. Docker grants access to the selected render node. Allmachine detects the render node’s group ID and adds it to the desktop session. Both options default to enabled with a mapped GPU. For a CPU-only deployment, omit the device mapping.
-4. Use **Apply and restart** to change the settings. This recreates only the default desktop and closes its applications. Wait for jobs to finish first. The settings persist in the dashboard data volume. Keep the Compose restart policy so the container starts again automatically.
+3. Only devices listed there can be given to a cloud desktop. Allmachine finds the device's group and adds it to the desktop session.
+4. **Apply and restart** in Settings recreates the first desktop with the new choice and closes its applications. Wait for jobs to finish first.
 
-Hardware support varies by driver and codec. With a browser stream open, use `docker logs allmachine-desktop-main 2>&1 | grep -F '[X11] Encoder:' | tail -1` to check the encoder in use. A software fallback can still appear when the GPU cannot encode the requested format. To detach a GPU, remove its device mapping on the Docker host and recreate the container.
+Hardware support varies by driver and codec. With a stream open, `docker logs allmachine-desktop-main 2>&1 | grep -F '[X11] Encoder:' | tail -1` shows the encoder in use; software encoding can still appear when the GPU cannot encode the requested format. Remove the variable to go back to software graphics.
 
 ## Linux client and additional machines
 
@@ -324,17 +411,24 @@ Use **Machines** to register the source PC, then choose **Folders → Add local 
 - The dashboard shows immediate project directories and their storage source. For example, a project under a shared `Games` folder on `laptop` shows **laptop · Games**. Files live on that PC. Keep it online and the client signed in. Signing out disconnects viewers and mounts. Sharing resumes on the same account, server and registered PC after signing in.
 - Close open files before selecting **Stop sharing**. To change the desktop choice, stop sharing and share again. Other PCs must connect to the newly shared folder again. A moved or replaced directory requires a new selection.
 
-### Mount on the shared agent desktop
+### Folders from your PCs inside cloud desktops
 
-Linux clients can share through the standard container. For optional mounts **on the server desktop**, enable the extra Compose settings on a Linux host with `/dev/fuse`. Use a local directory on a shared Linux mount. Check with `findmnt -T . -o PROPAGATION`. Docker Desktop and hosts with private mount propagation cannot provide live desktop mounts using this setup. Run the following in the repository, including `-f compose.override.yaml` before the folders file if you already use an override. Keep the same files on subsequent Compose commands.
+Registered PCs can always share folders with each other. Showing such a folder **inside a cloud desktop** as well is a separate, optional step that needs one setting on the container:
 
-```sh
-docker compose -f compose.yaml -f deploy/compose.folders.yaml up -d --build
+```yaml
+    environment:
+      - MACHINE_FOLDERS=1
 ```
 
-You can instead merge the entries in [compose.folders.yaml](compose.folders.yaml) into your own `compose.override.yaml`. Keep your existing devices, security options and environment entries. On the server service only, the extra settings expose `/dev/fuse`, grant `SYS_ADMIN` and disable its AppArmor profile. The desktop containers retain Docker's default AppArmor profile and Chromium seccomp policy. The dedicated `.allmachine-mounts` directory under the Compose project carries mounts from the server with `rshared` propagation to workspace desktops with `rslave` propagation. Keep it root-owned and dedicated to Allmachine. Live mounts may be visible on the host. Exclude it from backups and source control. This broadens the container's privileges. Enable this only on a trusted host. A dedicated helper handles mounting. The dashboard, SSHFS and desktop run as non-root users. No host service is required.
+Understand what this grants before turning it on. To mount a PC's folder for the desktops, the dashboard container needs to be able to mount filesystems, so with this setting the manager gives the dashboard, and only the dashboard:
 
-The source account needs folder and desktop access. When choosing **Share folder**, separately check **Also mount on the shared agent desktop**. Everyone on the desktop can then read, change and delete files, even without client folder permission. Locate the share under `~/Machine folders/<folder> · <machine>`. The server desktop can use these projects for agent work while the source client is connected. Keep this option off for client-only sharing.
+- the `/dev/fuse` device,
+- the `SYS_ADMIN` capability,
+- an unconfined AppArmor profile.
+
+That is a real loosening of the one container that faces the network. Cloud desktops keep Docker's default restrictions. The mounts appear in `machine-folders/` inside the data folder, which must sit on a host filesystem with shared mount propagation (`findmnt -T /path/to/data -o PROPAGATION` should say `shared`). Docker Desktop and hosts with private propagation cannot do this.
+
+With the setting on, nothing is mounted until someone shares a folder from a PC and also ticks **Also mount on the shared agent desktop**. The person sharing needs folder and desktop access. Everyone who can open that desktop can then read, change and delete the files. The folder appears under `~/Machine folders/<folder> · <machine>` for as long as the source PC stays connected.
 
 ### How the connection works
 
@@ -408,6 +502,41 @@ By default the dashboard shows the latest 25 jobs with up to 8 KiB of output per
 
 ## Updates and recovery
 
-Back up `agent-home`, `dashboard-data` and `projects` while the service is stopped, plus any host folders or NAS datasets. Protect the desktop profile like an account credential. Keep private copies of `.env`, the Compose override and worker settings. Use `docker compose up -d --build` after updating the checkout. The dashboard can be upgraded independently. Apply image updates to each desktop after saving work. Avoid deleting volumes during upgrades. Run one dashboard instance per database.
+**Update** by pulling the new image and starting the container again:
 
-When upgrading from the earlier split-container prototype, keep the same Compose project name to reuse the agent home. Retire the old services without removing volumes. Copy the stopped queue database to `/var/lib/allmachine/jobs.sqlite` with owner `19001:19001` before first startup. Replace old per-service configuration with the new environment settings and volumes. The new administrator is created with the setup token. The old dashboard key and Selkies password are retired.
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The manager restarts on the new image and replaces the dashboard with it. Cloud desktops keep running on the image they were created from; choose **Apply image update** on each card when its work is saved, since that recreates the desktop and closes its windows.
+
+**Back up** before an update: the data folder and the desktop home volumes, with Allmachine stopped, plus a note of the image you were running (`docker inspect allmachine --format '{{.Image}}'`). To go back, start that image again with the saved data folder.
+
+**Stop everything:** `docker compose down` stops the manager only. The dashboard and the desktops keep running until you stop them:
+
+```sh
+docker compose down
+docker ps -aq --filter label=lt.allmachine.project=allmachine | xargs -r docker stop
+```
+
+Nothing above removes data. The data folder and the home volumes stay until you delete them yourself.
+
+**Recovery notes**
+
+- If the dashboard will not start, `docker logs allmachine` gives the reason and the manager keeps trying every 15 seconds.
+- If a wrong hostname locks you out, set `PUBLIC_URL` to a working address and run `docker compose up -d`.
+- If you lose the only administrator's password, there is no back door: restore the data folder from a backup.
+- Run one dashboard per data folder. Never point two installations at the same `/config`.
+
+## The older two-service layout
+
+Installations made before the single-container layout run two Compose services, `allmachine` and `manager`, from an image built in a checkout, with settings in `.env` and `compose.override.yaml` and data in named volumes. [compose.yaml](../compose.yaml) and the `./install` script in the repository still describe that layout, and it keeps working: the manager picks the layout by whether a `/config` folder is mapped.
+
+Two features exist only there for now:
+
+- **Updating the server from the dashboard** and **redeploying from a Development desktop**, described above. In the single-container layout both are refused with a message; update with `docker compose pull` instead.
+
+Differences to keep in mind when reading older notes: settings were in `.env`, storage was attached through `compose.override.yaml`, a GPU was a `devices:` entry on the dashboard service, PC folder mounts used [compose.folders.yaml](compose.folders.yaml), and the build took `DESKTOP_PROFILE` and `APT_PACKAGES` arguments, which no longer exist: every installation now runs the same image and apps are chosen per cloud desktop.
+
+Moving an existing installation to the single-container layout means copying the contents of its named volumes into one data folder. That migration is not automated yet.

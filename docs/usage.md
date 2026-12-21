@@ -51,7 +51,7 @@ Machines are not added here. Open **Integrations**, pick **Linux desktop** or **
 
 ### Projects
 
-Each direct child folder of a storage location is a project. A card shows where it is stored, which machines have it connected and which mount it on demand.
+Each direct child folder of a storage location is a project. A location can be a folder in the server's data folder, any folder the host maps in, or an NFS share an administrator attached under **Settings → Storage** where the host allows it. A card shows where it is stored, which machines have it connected and which mount it on demand.
 
 ### Jobs
 

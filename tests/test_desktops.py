@@ -228,6 +228,26 @@ class EngineBoundary(unittest.TestCase):
                     self.assertEqual(call.kwargs["user"], 1000)
                     self.assertEqual(call.args[0][0], str(program))
 
+    def test_running_desktops_are_not_mistaken_for_the_dashboard(self):
+        from deploy.container.manager import DESK, OWNER, PROJECT, SERVICE, dashboards
+
+        compose = {PROJECT: "sample", SERVICE: "allmachine"}
+        server = dict(Id="server", State="running", Labels=compose)
+        found = dashboards(
+            [
+                server,
+                # Desktops inherit the image's Compose labels.
+                dict(
+                    Id="desk",
+                    State="running",
+                    Labels={**compose, OWNER: "sample", DESK: "main"},
+                ),
+                dict(Id="old", State="exited", Labels=compose),
+            ]
+        )
+        self.assertEqual(found, [server])
+        self.assertEqual(dashboards([dict(Id="x", State="running", Labels=None)])[0]["Id"], "x")
+
     def test_container_gets_package_list_and_switch(self):
         env = self.spec(packages=["micro", "tree"], software=True)["Env"]
         self.assertIn('DESKTOP_PACKAGES=["micro", "tree"]', env)

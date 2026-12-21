@@ -75,6 +75,22 @@ def series(labels):
     )
 
 
+def dashboards(containers):
+    """The running dashboard among containers carrying its Compose service label.
+
+    An image built by Compose carries that label, and every desktop created
+    from the image inherits it. A desktop is never the dashboard, whatever
+    labels its image gave it.
+    """
+    return [
+        c
+        for c in containers
+        if c["State"] == "running"
+        and DESK not in (c.get("Labels") or {})
+        and OWNER not in (c.get("Labels") or {})
+    ]
+
+
 def volume(source, target, **options):
     return dict(Type="volume", Source=source, Target=target, VolumeOptions=options)
 
@@ -242,6 +258,8 @@ class Controller:
                 "graphics-status.json",
                 "install.txt",
                 "install.tmp",
+                "packages.json",
+                "packages.json.tmp",
             ):
                 (directory / child).unlink(missing_ok=True)
             try:
@@ -253,7 +271,7 @@ class Controller:
 
     def spec(self, key, params):
         servers = series({PROJECT: self.project, SERVICE: "allmachine"})
-        servers = [s for s in servers if s["State"] == "running"]
+        servers = dashboards(servers)
         if len(servers) != 1:
             raise RuntimeError("Expected one running Allmachine dashboard.")
         server = engine("GET", "/containers/" + servers[0]["Id"] + "/json")

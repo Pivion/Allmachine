@@ -6,9 +6,15 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.7.0"
+SERVER_VERSION = "0.7.1"
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.7.1",
+        (
+            "Creating, recreating and updating desktops works again while a desktop is running. The manager mistook a running desktop for a second dashboard and refused.",
+        ),
+    ),
     (
         "0.7.0",
         (

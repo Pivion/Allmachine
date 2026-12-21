@@ -25,3 +25,4 @@ tasklist.md
 migration-plan.md
 .migrate.sh
 .rehearsal.sh
+.deploy-direct.sh

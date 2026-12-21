@@ -437,6 +437,20 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(release.SERVER_CHANGES[0][0], release.SERVER_VERSION)
         self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v, _ in release.SERVER_CHANGES))
 
+    def test_guides_have_no_broken_links_or_stray_pictures(self):
+        import importlib.util
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "deploy/release/check_docs.py"
+        spec = importlib.util.spec_from_file_location("check_docs", path)
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        self.assertEqual(check.inspect()[0], [])
+        # A stale review is reported, never silently accepted.
+        record = check.RECORD.read_text() if check.RECORD.exists() else None
+        if record is None:
+            self.assertTrue(check.reviewed())
+
     def test_change_log_marks_newer_and_installed_versions(self):
         listed = [
             dict(version="9.0.0", notes=["Future feature."]),

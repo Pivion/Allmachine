@@ -3,9 +3,9 @@
 This guide covers day-to-day use. For installing the server see the [README quick start](../README.md#quick-start) and the [deployment guide](../deploy/README.md).
 
 - [The dashboard](#the-dashboard)
-- [The Linux client](#the-linux-launcher)
+- [The Linux client](#the-linux-client)
 - [The allmachine command](#the-allmachine-command)
-- [Updating clients](#updating-launchers)
+- [Updating clients](#updating-clients)
 - [When something is stuck](#when-something-is-stuck)
 
 ## The dashboard

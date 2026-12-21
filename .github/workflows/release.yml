@@ -40,6 +40,11 @@ jobs:
             echo "tag=v$base" >> "$GITHUB_OUTPUT"
             echo "edge=" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check the guides and their pictures
+        # Links, anchors and pictures are checked for both channels. Stable
+        # also needs docs/review.json to cover this exact version and these
+        # exact pictures: see deploy/release/README.md.
+        run: python deploy/release/check_docs.py ${{ github.ref_name == 'stable' && '--release' || '' }}
       - name: Refuse to publish a stable version twice
         if: github.ref_name == 'stable'
         env:

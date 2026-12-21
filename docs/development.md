@@ -7,7 +7,7 @@ This guide is for people changing the code. [AGENTS.md](../AGENTS.md) has the sa
 - [The demo](#the-demo)
 - [Where things live](#where-things-live)
 - [Dashboard conventions](#dashboard-conventions)
-- [Client conventions](#launcher-conventions)
+- [Client conventions](#client-conventions)
 - [Releasing](#releasing)
 - [Deploying](#deploying)
 
@@ -104,7 +104,7 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 1. Bump the version of what changed, following the version policy: a new feature raises the middle number and resets the last (`0.6.12` → `0.7.0`); a bug fix or a slight change to an existing feature raises the last number (`0.7.0` → `0.7.1`). Several changes released together take one bump, the larger of the two. There are two versions. `SERVER_VERSION` in `allmachine/release.py` covers the dashboard, the manager and the desktop image, and gets an entry at the top of `SERVER_CHANGES`. `VERSION` in `allmachine/updates.py` covers the client package; bump it only when the client changes, because every client is then offered an update.
 2. Add an entry at the top of `SERVER_CHANGES` in `release.py` for a server change; the dashboard's **What’s new** shows it. For a client change, add an entry at the top of `CHANGES` in `updates.py`; What’s new shows that too. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
 3. Run the checks above.
-4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes.
+4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures. Before a stable release, review every guide and picture against the product and record it with `--approve`; publishing to stable refuses without a current record. See [Publishing a server release](../deploy/release/README.md#documentation-review-before-a-stable-release).
 
 ## Deploying
 

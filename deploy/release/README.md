@@ -34,9 +34,24 @@ An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as 
 
 To replace a key, list the new public key beside the old one, publish a release signed with the old key, then remove the old key in a later release.
 
+## Documentation review before a stable release
+
+Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. `deploy/release/check_docs.py` does two things:
+
+- **Every time, on both channels and in the test suite:** every relative link in `README.md`, `AGENTS.md`, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
+- **For stable only (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
+
+A program cannot tell whether a paragraph or a screenshot still matches the product, so the record is a statement that a person or an agent checked. Before a stable release:
+
+1. Read `README.md`, `docs/usage.md`, `docs/development.md`, `deploy/README.md` and this guide against the running product. Fix names, steps and options that changed.
+2. Open every picture in `docs/images/` beside the screen it shows. Retake any that shows an old layout, old wording or a control that moved. Use the demo or a test installation, never a screen with real names, addresses or projects.
+3. Run `python deploy/release/check_docs.py --approve` and commit `docs/review.json` with the release.
+
+Do not run `--approve` to get a release out. If the pictures are stale, the release waits or goes to edge.
+
 ## Publishing
 
-- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, merge into `stable`. The workflow refuses a version that is already published.
+- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, do the documentation review above, merge into `stable`. The workflow refuses a version that is already published.
 - **Edge:** merge into `edge`. Every push publishes a new build.
 
 `.github/workflows/release.yml` builds the image with the default `clean` profile, pushes it, signs the manifest and attaches both files to the release. To do it by hand:

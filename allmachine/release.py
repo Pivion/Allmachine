@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.10.0"
+SERVER_VERSION = "0.10.1"
 # Release channels and where each announces its latest release, as
 # release.json and release.json.sig. Stable is what most installations follow.
 # Edge is the newest build from the development branch: it gets features
@@ -34,6 +34,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.10.1",
+        (
+            "Publishing to the stable channel now requires a recorded review of the guides and their pictures for that version.",
+            "Fixed three links in the guides that pointed at headings renamed earlier.",
+        ),
+    ),
     (
         "0.10.0",
         (

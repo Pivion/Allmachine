@@ -85,11 +85,13 @@ All settings are environment variables on the one container. Changing one and ru
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. An `http` or `https` address without a path. |
+| `DESKTOP_URL` | off | The address cloud desktops are opened from through your proxy: `https`, no path, different from `PUBLIC_URL` in host or port. |
 | `LAN_IP` | off | A private IPv4 address of the host. Turns on the direct HTTPS listener for your network. |
 | `PGID` | `1000` | Numeric group that owns your project folders. The dashboard and the desktops are given this group. |
 | `TZ` | UTC | Time zone name. |
 | `HTTP_PORT` | `8790` | Host port for plain HTTP. |
 | `HTTPS_PORT` | `8791` | Host port for the direct HTTPS listener. |
+| `DESKTOP_PORT` | `8792` | Host port cloud desktops are opened from over direct HTTPS. |
 | `BIND_ADDRESS` | `127.0.0.1` | Host address the HTTP port listens on. With `LAN_IP` set, HTTP listens on both. |
 | `GPU_DEVICES` | none | Render devices cloud desktops may be given, separated by spaces. |
 | `PROXY_NETWORK` | none | Name of an existing Docker network. The dashboard joins it with the alias `allmachine`. |
@@ -238,7 +240,34 @@ A reverse proxy on the host forwards to `http://127.0.0.1:8790`. If your proxy r
       - PROXY_NETWORK=proxy_default
 ```
 
-The network must already exist. Configure the proxy yourself: preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. Use one certificate and the same hostname for the dashboard and the desktops. For access from the internet, put a VPN or an access gateway with multi-factor sign-in in front; the dashboard itself offers password sign-in. Registered machines need non-interactive HTTPS access to `/api/worker` with their own tokens.
+The network must already exist. Configure the proxy yourself: preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. For access from the internet, put a VPN or an access gateway with multi-factor sign-in in front; the dashboard itself offers password sign-in. Registered machines need non-interactive HTTPS access to `/api/worker` with their own tokens.
+
+### A separate address for cloud desktops
+
+A cloud desktop is a computer its users control, and its stream is a web page they can influence. Served from the dashboard's own address, such a page would run as the dashboard in the browser of whoever opened it, and could use that person's session. So desktops are opened from a second address, which the browser treats as a different site: a different port on the same hostname is enough.
+
+On your network this needs nothing from you: with `LAN_IP` set, desktops open at `https://<LAN_IP>:8792`, with the same certificate as the dashboard. Allow that port where you allow 8791.
+
+Through a reverse proxy it is one setting and one proxy change:
+
+```yaml
+      - PUBLIC_URL=https://work.example.com
+      - DESKTOP_URL=https://work.example.com:8443
+```
+
+1. Make the proxy listen on the second port, with the same certificate as the first.
+2. Forward it to the same place as the dashboard, `http://127.0.0.1:8790` or `http://allmachine:8790`. There is no second backend port.
+3. Pass the Host header through with its port, `work.example.com:8443`. That header is how Allmachine tells the two addresses apart. In nginx use `proxy_set_header Host $http_host;`, since `$host` drops the port. Caddy and Traefik pass it unchanged.
+4. Enable WebSockets and long connections there, as on the first.
+5. Open the port wherever the first one is open: the firewall, the router's forward, the access gateway.
+
+A second hostname works the same way, `DESKTOP_URL=https://desktops.example.com`, with a certificate that covers it, and needs no extra port. It is also the stricter choice, because browsers share cookies between ports of one hostname but not between hostnames.
+
+People keep using the dashboard address. Opening a desktop there sends the browser to the desktop address with a ticket that works once and for a minute, and the desktop address keeps its own sign-in, which ends when the dashboard's does. The desktop address serves desktops only: no dashboard page, no API, no terminal. Once it is set, the dashboard address stops serving desktops, so check the new route before relying on it; removing `DESKTOP_URL` and recreating the container goes back.
+
+All cloud desktops share the one address. That separates every desktop from the dashboard, not the desktops from each other: a page in one desktop can reach another desktop the same person may open.
+
+Without `DESKTOP_URL`, desktops opened through `PUBLIC_URL` stay on the dashboard's address as before. Give desktop access only to people you would trust with the dashboard account of anyone who opens the same desktop.
 
 ### Change hostnames without a restart
 
@@ -248,7 +277,7 @@ Open **Settings → Web access** from a working address. Set a new primary HTTPS
 
 Set `LAN_IP` to a private IPv4 address of the host. The dashboard then also listens with HTTPS on `HTTPS_PORT` (8791) at that address, and plain HTTP listens there too. Keep both ports off the internet.
 
-`https://192.168.1.20:8791/desktop/` then reaches a cloud desktop without leaving your network. The server makes its own certificate for that address, so browsers warn the first time. Check the fingerprint from the host before trusting it:
+`https://192.168.1.20:8791/desktop/` then reaches a cloud desktop without leaving your network; the browser is passed on to port `DESKTOP_PORT` (8792) for the desktop itself, so allow both. The server makes its own certificate for that address, so browsers warn the first time. Check the fingerprint from the host before trusting it:
 
 ```sh
 docker exec -u 19001:19001 allmachine-dashboard sh -c 'openssl x509 -in "/var/lib/allmachine/lan-tls/$LAN_IP/server.crt" -noout -dates -fingerprint -sha256'
@@ -441,7 +470,7 @@ Allow WebSocket upgrades and long connections through your HTTPS reverse proxy. 
 
 ### Run a worker
 
-1. On the powerful machine, sign in with an administrator account. Use **Machines → Register** to create a unique ID and display name. **Rotate key** on its card under **Home → Machines** issues a new private worker file, and **Import file** in the client reads its identity and key only. Keep the primary server URL consistent across both devices.
+1. On the powerful machine, sign in with an administrator account. Use **Preferences → Registration** in the client to create a unique ID and display name. **Rotate key** on its card under **Home → Machines** issues a new private worker file, and **Import file** in the client reads its identity and key only. Keep the primary server URL consistent across both devices.
 2. The machine shows as online as soon as its registered client is running, signed in or not, except in browser-only mode. Nothing needs enabling for that; **Preferences → Client → Report system details** controls whether usage figures are sent.
 3. To let agents run commands, check **Allow agent commands** and review the warning. People and programs on the shared cloud desktop can run arbitrary commands as this Linux user while the worker is enabled. A project sets the working directory. Commands can access files outside the project. Changing this permission, the command timeout or monitoring settings automatically restarts a running worker after the current command finishes. Remote desktop stays independent.
 4. **Command time limit** defaults to 1,800 seconds. Set it to **0** for **No limit**. This applies to new commands. Cancel an existing job from the HTTPS dashboard if needed.

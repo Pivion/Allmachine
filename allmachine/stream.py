@@ -1,14 +1,29 @@
-"""Authenticate Selkies HTTP and WebSocket requests on the dashboard origin."""
+"""Authenticate Selkies HTTP and WebSocket requests.
+
+Where the installation has a separate address for cloud desktops, they are
+only ever streamed from there. A page that comes from inside a desktop then
+runs with that address's origin, not the dashboard's, so it cannot use the
+session of whoever opened it. The dashboard hands the browser over with a
+single-use ticket, and the desktop address keeps its own cookie.
+"""
 
 import asyncio
 import base64
+import secrets
+import threading
+import time
 from contextlib import suppress
+from urllib.parse import urlencode
 
 import aiohttp
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
+from .accounts import digest
 from .desktop_spec import BUS, valid_id
+
+TICKET_SECONDS = 60
+ENTERED = "_am"
 
 
 class Desktop:
@@ -24,6 +39,43 @@ class Desktop:
             "Origin": sites.public.origin,
         }
         self.base = "http://127.0.0.1:8080"
+        # Tickets and desktop-address sessions live in memory: a dashboard
+        # restart ends them and the browser is sent through the dashboard again.
+        self.lock = threading.Lock()
+        self.tickets = {}
+        self.sessions = {}
+
+    def issue(self, session):
+        """A single-use ticket for the browser that holds this dashboard session."""
+        now = time.monotonic()
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
+            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
+            self.tickets[digest(token)] = (now + TICKET_SECONDS, digest(session))
+        return token
+
+    def redeem(self, token, lifetime):
+        """Exchange a ticket for a desktop-address session. Returns its cookie value."""
+        with self.lock:
+            entry = self.tickets.pop(digest(token), None) if token else None
+            if not entry or entry[0] <= time.monotonic():
+                return None
+            value = secrets.token_urlsafe(32)
+            # Tied to the dashboard session: signing out there ends it here.
+            self.sessions[digest(value)] = (entry[1], time.monotonic() + lifetime)
+        return value
+
+    def user(self, conn):
+        site = conn.state.site
+        cookie = conn.cookies.get(site.cookie, "")
+        if not site.desktop:
+            return self.accounts.user(cookie)
+        with self.lock:
+            entry = self.sessions.get(digest(cookie)) if cookie else None
+        if not entry or entry[1] <= time.monotonic():
+            return None
+        return self.accounts.session_user(entry[0])
 
     def target(self, conn):
         return conn.path_params.get("desk", "main")
@@ -43,7 +95,7 @@ class Desktop:
         return headers, aiohttp.UnixConnector(path=str(root / "selkies.sock"))
 
     def allowed(self, conn):
-        user = self.accounts.user(conn.cookies.get(conn.state.site.cookie, ""))
+        user = self.user(conn)
         if self.managed and (
             self.managed.pending == self.target(conn)
             or not self.managed.allowed(self.target(conn), user)
@@ -53,22 +105,70 @@ class Desktop:
             "desktop_access", user
         )
 
+    async def enter(self, request):
+        """On the desktop address: take a ticket, set the cookie, open the desktop."""
+        site = request.state.site
+        to = request.query_params.get("to", "")
+        key = "main" if to == "/desktop/" else to[len("/desktop-") : -1]
+        if (
+            not site.desktop
+            or not (to == "/desktop/" or to.startswith("/desktop-") and to.endswith("/"))
+            or not valid_id(key)
+        ):
+            return Response(status_code=404)
+        lifetime = self.sites.general["session_hours"] * 3600
+        value = self.redeem(request.query_params.get("ticket", ""), lifetime)
+        if not value:
+            # Used or expired. The dashboard issues another if still signed in.
+            return RedirectResponse(self.sites.dashboard_for(site).origin + to, 303)
+        response = RedirectResponse(to + "?" + ENTERED + "=1", 303)
+        response.set_cookie(
+            site.cookie,
+            value,
+            max_age=lifetime,
+            httponly=True,
+            secure=site.secure,
+            samesite="strict",
+        )
+        return response
+
     async def http(self, request):
         key = self.target(request)
         if not valid_id(key) or ("desk" in request.path_params and key == "main"):
             return Response(status_code=404)
         root = "/desktop/" if key == "main" else "/desktop-" + key + "/"
+        site = request.state.site
+        away = None if site.desktop else self.sites.desktop_for(site)
         if (
             request.state.site == self.sites.lan
             and self.sites.direct
             and request.url.path in ("/desktop", root)
         ):
             return RedirectResponse(self.sites.direct.origin + root)
+        if away and (
+            request.method not in ("GET", "HEAD")
+            or request.url.path not in ("/desktop", root)
+        ):
+            # Desktops are not streamed from the dashboard's own address.
+            return Response(status_code=404)
         if not await run_in_threadpool(self.allowed, request):
-            return (
-                RedirectResponse("/?desktop=" + ("1" if key == "main" else key))
-                if request.url.path == root
-                else Response(status_code=403)
+            if request.url.path != root:
+                return Response(status_code=403)
+            if not site.desktop:
+                return RedirectResponse("/?desktop=" + ("1" if key == "main" else key))
+            if ENTERED in request.query_params:
+                # Just signed in here and still not recognised: the browser
+                # did not keep the cookie. Stop instead of going in circles.
+                return PlainTextResponse(
+                    "The browser did not keep the sign-in for the cloud desktop address. Allow cookies for it, then open the desktop from the dashboard again.",
+                    403,
+                )
+            return RedirectResponse(self.sites.dashboard_for(site).origin + root, 303)
+        if away:
+            # Signed in on the dashboard: hand the browser to the desktop address.
+            ticket = self.issue(request.cookies.get(site.cookie, ""))
+            return RedirectResponse(
+                away.origin + "/enter?" + urlencode(dict(ticket=ticket, to=root)), 303
             )
         if (
             request.method not in ("GET", "HEAD")
@@ -93,7 +193,9 @@ class Desktop:
                 async with client.request(
                     request.method,
                     self.base + request.url.path,
-                    params=request.query_params,
+                    params=[
+                        (k, v) for k, v in request.query_params.multi_items() if k != ENTERED
+                    ],
                     headers=headers,
                     data=request.stream() if request.method == "POST" else None,
                     allow_redirects=False,
@@ -124,6 +226,8 @@ class Desktop:
         ws.state.site = self.sites.resolve(ws)
         if (
             ws.state.site is None
+            # With a separate desktop address, only that address streams.
+            or (not ws.state.site.desktop and self.sites.desktop_for(ws.state.site))
             or ws.headers.get("origin") != ws.state.site.origin
             or not await run_in_threadpool(self.allowed, ws)
         ):

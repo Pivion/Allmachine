@@ -35,6 +35,8 @@ QFrame#sidebar QLabel#brand{color:#f2fff9;font-size:22px;font-weight:700}
 QFrame#sidebar QLabel#subtle{font-size:12px;color:#a6d8c6}
 QLabel#heading{font-size:26px;font-weight:700;letter-spacing:-0.8px}
 QLabel#section{font-size:16px;font-weight:650}
+QFrame#gate{background:rgba(245,248,246,238)}
+QFrame#gate QLabel{background:transparent}
 QLabel#subtle{color:#536e65;font-size:13px}
 QLabel#notice{color:#185343;background:#e1f1ea;border-radius:8px;padding:10px}
 QLabel#warning{background:#ffeadc;color:#8e421f;border-radius:8px;padding:10px}
@@ -63,6 +65,7 @@ QFrame#sidebar,QFrame#sidebar QWidget{background:#0b302b}
 QFrame#sidebar QPushButton:checked,QFrame#sidebar QPushButton:hover{background:#25584e}
 QLabel#subtle,QTabBar::tab{color:#abc3bc}
 QLabel#notice{color:#a5edd4;background:#193d34}
+QFrame#gate{background:rgba(16,27,26,238)}
 QLabel#warning{background:#4b3023;color:#ffca9d}
 QPushButton,QLineEdit,QComboBox,QSpinBox,QListWidget,QPlainTextEdit,QToolTip{background:#192c29;border-color:#39564e;color:#e6f4ee;selection-background-color:#307c65;selection-color:white}
 QPushButton:hover{background:#28433c}
@@ -338,10 +341,10 @@ class Window(W.QWidget if W else object):
         self.links = []
         self.indicators = {}
         self.pages = {}
+        self.gates = {}
         for name, make in (
             ("Login", self.login_page),
             ("Folders", self.folders_page),
-            ("Machines", self.machines_page),
             ("Remote desktop", self.remote_page),
             ("Remote terminal", self.terminal_page),
             ("Agent commands", self.worker_page),
@@ -367,6 +370,8 @@ class Window(W.QWidget if W else object):
             layout.setSpacing(12)
             layout.addWidget(text(name, "heading"))
             make(layout)
+            if name in ("Agent commands", "Remote desktop", "Remote terminal"):
+                self.gates[name] = self.gate(page)
             scroll = W.QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(page)
@@ -375,7 +380,7 @@ class Window(W.QWidget if W else object):
         self.account = text("  Signed out", "subtle")
         nav.addWidget(self.account)
         self.web = button("Dashboard  ↗", self.open_dashboard)
-        self.desktop = button("Cloud desktop  ↗", self.open_desktop)
+        self.desktop = button("Cloud desktops  ↗", self.choose_desktop)
         nav.addWidget(self.web)
         nav.addWidget(self.desktop)
         nav.addWidget(text("  Client " + updates.VERSION, "subtle"))
@@ -414,6 +419,45 @@ class Window(W.QWidget if W else object):
         self.monitor()
         if self.cfg["check_updates"]:
             self.check_update(True)
+
+    def gate(self, page):
+        """Cover a page that only works on a registered computer."""
+        cover = W.QFrame(page)
+        cover.setObjectName("gate")
+        box = W.QVBoxLayout(cover)
+        box.setSpacing(12)
+        box.addStretch()
+        title = text("Register this computer first", "section")
+        note = text("The dashboard can only reach a registered computer.", "subtle")
+        for item in (title, note):
+            item.setAlignment(C.Qt.AlignCenter)
+            box.addWidget(item)
+        box.addWidget(
+            button("Open Preferences", self.go_registration, True),
+            alignment=C.Qt.AlignHCenter,
+        )
+        box.addStretch()
+        page.installEventFilter(self)
+        return cover
+
+    def eventFilter(self, watched, event):
+        if event.type() == C.QEvent.Resize:
+            for cover in self.gates.values():
+                if cover.parent() is watched:
+                    # The page's heading stays readable above the cover.
+                    cover.setGeometry(watched.rect().adjusted(0, 70, 0, 0))
+        return super().eventFilter(watched, event)
+
+    def set_gates(self, closed):
+        for cover in self.gates.values():
+            cover.setVisible(closed)
+            if closed:
+                cover.setGeometry(cover.parent().rect().adjusted(0, 70, 0, 0))
+                cover.raise_()
+
+    def go_registration(self):
+        self.go("Preferences")
+        self.pref_tabs.setCurrentIndex(self.pref_index["Registration"])
 
     def go(self, name):
         self.stack.setCurrentIndex(self.pages[name])
@@ -766,11 +810,12 @@ class Window(W.QWidget if W else object):
             self.refresh_route()
             self.refresh_places()
             self.refresh_controls()
-            self.go(
-                ("Agent commands" if self.machine else "Machines")
-                if mode == "worker"
-                else "Folders"
-            )
+            if mode != "worker":
+                self.go("Folders")
+            elif self.machine:
+                self.go("Agent commands")
+            else:
+                self.go_registration()
             self.report(
                 warning or "Signed in. Choose a folder or open the cloud desktop.",
                 bool(warning),
@@ -1029,7 +1074,6 @@ class Window(W.QWidget if W else object):
         self.signout.hide()
         self.signed_in_hint.hide()
         self.account.setText("  Signed out")
-        self.server_list.clear()
         self.refresh_route()
         self.refresh_places()
         self.refresh_controls()
@@ -1052,6 +1096,35 @@ class Window(W.QWidget if W else object):
             else "  Disconnected"
         )
         self.desktop.setEnabled(not self.portal or bool(self.profile.get("desktop")))
+        self.fill_desktops(self.tray_desktops)
+
+    def desktop_choices(self):
+        """Cloud desktops this account may open, as (name, address path)."""
+        if not self.profile.get("desktop"):
+            return []
+        return [
+            (str(item["name"]), item["url"])
+            for item in self.profile.get("desktops") or []
+            if isinstance(item, dict)
+            and isinstance(item.get("url"), str)
+            and re.fullmatch("/desktop(-[a-z0-9]{1,40})?/", item["url"])
+        ]
+
+    def fill_desktops(self, menu):
+        menu.clear()
+        choices = self.desktop_choices() or [("Open cloud desktop", True)]
+        for name, target in choices:
+            menu.addAction(name).triggered.connect(
+                lambda _=False, t=target: self.open_site(t)
+            )
+
+    def choose_desktop(self):
+        choices = self.desktop_choices()
+        if len(choices) < 2:
+            return self.open_site(choices[0][1] if choices else True)
+        menu = W.QMenu(self)
+        self.fill_desktops(menu)
+        menu.exec(self.desktop.mapToGlobal(self.desktop.rect().topLeft()))
 
     def open_site(self, desktop=False):
         if desktop and self.portal and not self.profile.get("desktop"):
@@ -1076,7 +1149,11 @@ class Window(W.QWidget if W else object):
             self.nearby = nearby
             self.refresh_route()
             url = client.route(profile, origin, mode, nearby)
-            path = profile.get("desktop") or "/desktop/"
+            path = (
+                desktop
+                if isinstance(desktop, str)
+                else profile.get("desktop") or "/desktop/"
+            )
             if desktop and path.startswith("https://"):
                 url = path
             else:
@@ -1407,7 +1484,7 @@ class Window(W.QWidget if W else object):
             else:
                 self.save_local(item, adding=True)
                 self.report(
-                    "Added privately. To share, sign in with folder access and register this PC in Machines."
+                    "Added privately. To share, sign in with folder access and register this PC in Preferences → Registration."
                 )
 
         self.background(inspect, add)
@@ -1481,7 +1558,7 @@ class Window(W.QWidget if W else object):
             self.offer_folder(item)
         else:
             self.report(
-                "Sign in with folder access and register this PC in Machines to share this folder.",
+                "Sign in with folder access and register this PC in Preferences → Registration to share this folder.",
                 True,
             )
 
@@ -1983,7 +2060,7 @@ class Window(W.QWidget if W else object):
 
         self.background(lambda: tunnel.start(portal, profile, mode), connected, failed)
 
-    def machines_page(self, p):
+    def registration_settings(self, p):
         self.registration_title = text("Register this computer", "section")
         p.addWidget(self.registration_title)
         self.machine_id = line("Machine ID")
@@ -2009,37 +2086,13 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.worker_note)
         self.clear_key = button("Forget registration", self.forget_machine)
         p.addLayout(row(self.clear_key, None))
-        p.addWidget(text("This computer", "section"))
-        self.bars = {}
-        for title, key in [
-            ("CPU", "cpu"),
-            ("Memory", "memory"),
-            ("System disk", "disk"),
-        ]:
-            bar = W.QProgressBar()
-            bar.setTextVisible(False)
-            caption = text("—")
-            caption.setMinimumWidth(45)
-            lab = text(title)
-            lab.setFixedWidth(97)
-            p.addLayout(row(lab, (bar, 1), caption))
-            self.bars[key] = bar, caption
-        p.addSpacing(12)
-        p.addLayout(
-            row(
-                text("Connected machines", "section"),
-                None,
-                button("Refresh", self.sync),
-            )
-        )
-        self.server_list = W.QListWidget()
-        p.addWidget(self.server_list, 1)
         p.addWidget(
             text(
-                "Use the dashboard to open a remote desktop or choose a machine for agent work.",
+                "A registered computer shows in the dashboard, where its folders, terminal, screen and agent commands are reached. See all machines there.",
                 "subtle",
             )
         )
+        p.addStretch()
 
     def local_command(self, request):
         """Apply local CLI changes on the Qt thread, respecting the normal service lifecycle."""
@@ -2256,10 +2309,6 @@ class Window(W.QWidget if W else object):
 
     def monitor(self):
         self.ensure_presence()
-        data = self.sampler.read()
-        for key, (bar, caption) in self.bars.items():
-            bar.setValue(data.get(key, 0))
-            caption.setText(str(data[key]) + "%" if key in data else "—")
         for name, tunnel in list(self.tunnels.items()):
             if name in self.connections and not tunnel.alive():
                 self.drop_share(name)
@@ -2368,33 +2417,10 @@ class Window(W.QWidget if W else object):
                 "token"
             ) == self.machine.get("token"):
                 self.apply_folders(*plan)
-            self.server_list.clear()
-            for item in machines:
-                values = item.get("metrics", {})
-                usage = "    ".join(
-                    title + " " + str(values[key]) + "%"
-                    for key, title in (
-                        ("cpu", "CPU"),
-                        ("memory", "RAM"),
-                        ("disk", "Disk"),
-                    )
-                    if key in values
-                )
-                state = "Online    " + usage if item["online"] else "Offline"
-                if item.get("remote"):
-                    state = (
-                        state + "    ·    " if item["online"] else "Client offline    ·    "
-                    ) + (
-                        "Remote desktop in use"
-                        if item["remote"] == "busy"
-                        else "Remote desktop ready"
-                    )
-                self.server_list.addItem(item["name"] + "    ·    " + state)
 
         def failed(exc):
             if self.portal is portal:
                 self.polling = False
-                self.server_list.clear()
                 self.route_label.setText("  Reconnecting…")
                 if isinstance(exc, PermissionError):
                     self.sign_out(expired=True)
@@ -2409,12 +2435,11 @@ class Window(W.QWidget if W else object):
         self.background(fetch, display, failed)
 
     def worker_page(self, p):
-        self.worker_link = button("Register in Machines", lambda: self.go("Machines"))
         self.agent_work = checkbox(
             "Allow agent commands", self.cfg.get("agent_work", False)
         )
         self.agent_work.clicked.connect(self.change_work)
-        p.addLayout(row(self.agent_work, None, self.worker_link))
+        p.addLayout(row(self.agent_work, None))
         self.worker_state = text("Offline", "notice")
         p.addWidget(self.worker_state)
         p.addWidget(
@@ -2458,10 +2483,7 @@ class Window(W.QWidget if W else object):
     def terminal_page(self, p):
         self.terminal_btn = checkbox("Enable remote terminal")
         self.terminal_btn.clicked.connect(self.toggle_terminal)
-        self.terminal_link = button(
-            "Register in Machines", lambda: self.go("Machines")
-        )
-        p.addLayout(row(self.terminal_btn, None, self.terminal_link))
+        p.addLayout(row(self.terminal_btn, None))
         self.terminal_access = text("", "subtle")
         p.addWidget(self.terminal_access)
         self.terminal_state = text("Disabled", "notice")
@@ -2476,7 +2498,7 @@ class Window(W.QWidget if W else object):
         p.addLayout(row(self.terminal_tools, None))
         p.addWidget(
             text(
-                "Register this computer under Machines. Select it in the HTTPS dashboard and choose Open terminal. Only one person can connect at a time.",
+                "Select this computer in the HTTPS dashboard and choose Open terminal. Only one person can connect at a time.",
                 "subtle",
             )
         )
@@ -2526,7 +2548,7 @@ class Window(W.QWidget if W else object):
         """Why the remote terminal cannot be enabled, or an empty string."""
         managed = not self.portal and self.machine.get("managed")
         if self.machine.get("server") != self.cfg["server"]:
-            return "Register this PC with the connected server in Machines."
+            return "Register this PC with the connected server in Preferences → Registration."
         if managed:
             return ""
         if not self.portal:
@@ -2886,8 +2908,7 @@ class Window(W.QWidget if W else object):
         )
         self.screen_btn = checkbox("Enable remote desktop")
         self.screen_btn.clicked.connect(self.toggle_screen)
-        self.remote_link = button("Register in Machines", lambda: self.go("Machines"))
-        p.addLayout(row(self.screen_btn, None, self.remote_link))
+        p.addLayout(row(self.screen_btn, None))
         self.screen_state = text("Disabled", "notice")
         p.addWidget(self.screen_state)
         self.access_check = text("", "subtle")
@@ -3256,7 +3277,7 @@ class Window(W.QWidget if W else object):
             terminal_on or (available and self.terminal_allowed() and not self.terminal)
         )
         self.terminal_tools.setEnabled(available and not self.terminal)
-        self.terminal_link.setVisible(not valid)
+        self.set_gates(not valid)
         self.terminal_access.setText(
             self.terminal_blocker()
             or "Registered  ·  Server allows remote terminal"
@@ -3269,11 +3290,10 @@ class Window(W.QWidget if W else object):
         self.screen_btn.setEnabled(
             enabled or (self.desktop_allowed() and available and not self.sharing())
         )
-        self.remote_link.setVisible(not valid)
         if not self.portal:
             access = "Sign in to connect to the dashboard."
         elif not valid:
-            access = "Register this PC with the connected server in Machines."
+            access = "Register this PC with the connected server in Preferences → Registration."
         elif not self.profile.get("can_share"):
             access = "Remote desktop is disabled in dashboard settings."
         else:
@@ -3316,12 +3336,11 @@ class Window(W.QWidget if W else object):
             else "Sign in as an admin or import a private registration file from Home → Machines."
         )
         stopping = active and self.stop_event.is_set()
-        self.worker_link.setVisible(not valid)
         if not active:
             self.worker_state.setText(
                 "Paused temporarily"
                 if self.pausing or self.installing
-                else "Offline · Register this PC in Machines."
+                else "Offline · Register this PC in Preferences → Registration."
                 if not valid
                 else "Offline · Browser access only is selected in Preferences."
                 if self.cfg.get("mode") == "browser"
@@ -3608,10 +3627,12 @@ class Window(W.QWidget if W else object):
         self.refresh_controls()
 
     def preferences_page(self, p):
-        tabs = W.QTabWidget()
+        tabs = self.pref_tabs = W.QTabWidget()
+        self.pref_index = {}
         p.addWidget(tabs)
         for title, setup in (
             ("Connection", self.connection_settings),
+            ("Registration", self.registration_settings),
             ("Client", self.launcher_settings),
             ("Folder shortcuts", self.shortcut_settings),
             ("Machine", self.management_page),
@@ -3621,7 +3642,7 @@ class Window(W.QWidget if W else object):
             layout.setContentsMargins(0, 14, 0, 6)
             layout.setSpacing(9)
             setup(layout)
-            tabs.addTab(panel, title)
+            self.pref_index[title] = tabs.addTab(panel, title)
         p.addLayout(row(button("Save preferences", self.save_prefs, True), None))
         p.addStretch()
 
@@ -3921,9 +3942,10 @@ class Window(W.QWidget if W else object):
         for name, fn in [
             ("Show Allmachine", self.restore),
             ("Dashboard", self.open_dashboard),
-            ("Cloud desktop", self.open_desktop),
         ]:
             self.menu.addAction(name).triggered.connect(fn)
+        self.tray_desktops = self.menu.addMenu("Cloud desktops")
+        self.fill_desktops(self.tray_desktops)
         self.menu.addSeparator()
         self.tray_commands = self.menu.addAction("Allow agent commands")
         self.tray_terminal = self.menu.addAction("Enable remote terminal")

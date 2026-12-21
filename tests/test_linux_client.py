@@ -1702,13 +1702,15 @@ class NativeWorkflowTest(unittest.TestCase):
                     for name, widgets in {
                         "Login": [win.password, win.login],
                         "Preferences": [
+                            win.register_btn,
+                            win.import_btn,
+                            win.clear_key,
                             win.server,
                             win.mode,
                             win.cert_button,
                             win.metrics,
                         ],
                         "Updates": [win.update_btn, win.install_btn, win.change_log],
-                        "Machines": [win.register_btn, win.import_btn, win.clear_key],
                         "Remote desktop": [win.screen_btn, win.vnc_btn, win.screen_log],
                         "Agent commands": [win.agent_work, win.timeout],
                         "Folders": [win.folder_tools, win.locations],
@@ -1738,7 +1740,14 @@ class NativeWorkflowTest(unittest.TestCase):
                     self.assertTrue(win.connect_button.isEnabled())
                     self.assertNotIn(USER["password"], win.path.read_text())
                     self.assertEqual(win.password.text(), "")
-                    win.go("Machines")
+                    # Pages that need a registered computer are covered and
+                    # lead to the registration, which now lives in Preferences.
+                    for cover in win.gates.values():
+                        self.assertFalse(cover.isHidden())
+                    self.assertNotIn("Machines", win.pages)
+                    win.go_registration()
+                    self.assertEqual(win.stack.currentIndex(), win.pages["Preferences"])
+                    self.assertEqual(win.pref_tabs.tabText(win.pref_tabs.currentIndex()), "Registration")
                     win.machine_id.setText("testpc")
                     win.machine_name.setText("Test PC")
                     win.register_btn.click()

@@ -61,6 +61,8 @@ class Layout(unittest.TestCase):
             "PGID=3000",
             "HTTP_PORT=9000",
             "HTTPS_PORT=9443",
+            "DESKTOP_PORT=9444",
+            "DESKTOP_URL=https://work.example.com:8443",
             "GPU_DEVICES=/dev/dri/renderD128",
             "PROXY_NETWORK=proxy_default",
             "TZ=Europe/Vilnius",
@@ -79,13 +81,20 @@ class Layout(unittest.TestCase):
                     dict(HostIp="192.168.1.20", HostPort="9000"),
                 ],
                 "8791/tcp": [dict(HostIp="192.168.1.20", HostPort="9443")],
+                "8792/tcp": [dict(HostIp="192.168.1.20", HostPort="9444")],
             },
         )
         targets = {m["Target"]: m["Source"] for m in host["Mounts"]}
         self.assertEqual(targets["/storage/nas"], "/mnt/nas")
         self.assertNotIn("/somewhere/else", targets)
         self.assertEqual([d["PathOnHost"] for d in host["Devices"]], ["/dev/dri/renderD128"])
-        for item in ("PROJECT_GID=3000", "LAN_HTTPS_PORT=9443", "TZ=Europe/Vilnius"):
+        for item in (
+            "PROJECT_GID=3000",
+            "LAN_HTTPS_PORT=9443",
+            "DESKTOP_HTTPS_PORT=9444",
+            "DESKTOP_URL=https://work.example.com:8443",
+            "TZ=Europe/Vilnius",
+        ):
             self.assertIn(item, payload["Env"])
 
     def test_machine_folders_is_the_only_switch_that_adds_privileges(self):
@@ -110,6 +119,9 @@ class Layout(unittest.TestCase):
             "BIND_ADDRESS=everywhere",
             "HTTP_PORT=0",
             "HTTPS_PORT=70000",
+            "DESKTOP_PORT=8791",
+            "DESKTOP_URL=http://work.example.com:8443",
+            "DESKTOP_URL=https://work.example.com/path",
             "HTTP_PORT=80 --privileged",
             "PGID=0",
             "PGID=abc",

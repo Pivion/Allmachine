@@ -213,7 +213,8 @@ Choose Folders → Connect folder once per location. Allmachine remembers
 your choices and reconnects after sign-in. Find connected folders under
 ~/allmachine-mounts/ by default. Change the location and folder name in
 Preferences → Folder shortcuts. Files stay on their source machine.
-To share a local folder, register this PC in Machines, then choose Folders
+To share a local folder, register this PC in Preferences → Registration,
+then choose Folders
 → Add local folder → Share folder. People with folder access can edit or
 delete these files. Only check the desktop option if everyone on the server
 desktop should have that access. Stay signed in while sharing. Choose Stop
@@ -224,7 +225,8 @@ from this machine, use Folders → Approved parents locally.
 Keep the app running and close files before signing out. After a network
 interruption, reopen affected files and verify unsaved changes.
 
-Register the computer under Machines or import a private registration.
+Register the computer in Preferences → Registration or import a private
+registration.
 Use Remote terminal to install its tools and explicitly enable a browser
 shell. Under Preferences → Machine, choose automatic startup, remote
 configuration and remote updates independently. Remote configuration lets

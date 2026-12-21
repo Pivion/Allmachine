@@ -95,6 +95,14 @@ class Desktops:
             None,
         )
 
+    def shortcuts(self, user):
+        """Name and address of each desktop this user may open, for the client."""
+        return [
+            dict(name=item["name"], url="/" + prefix(key) + "/")
+            for key, item in self.items.items()
+            if self.allowed(key, user)
+        ]
+
     def active_count(self):
         return sum(not item.get("deleted") for item in self.items.values())
 

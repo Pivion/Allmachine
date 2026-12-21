@@ -15,6 +15,9 @@ from .common import label, private_ipv4, web_url
 @dataclass(frozen=True)
 class Site:
     origin: str
+    # The address cloud desktops are streamed from. It serves nothing else,
+    # so a page from inside a desktop never runs with the dashboard's origin.
+    desktop: bool = False
 
     @property
     def secure(self):
@@ -22,6 +25,8 @@ class Site:
 
     @property
     def cookie(self):
+        if self.desktop:
+            return "__Host-allmachine-desktop" if self.secure else "allmachine-desktop"
         return "__Host-allmachine" if self.secure else "allmachine-session"
 
 
@@ -123,12 +128,19 @@ def validate_general(data):
 
 
 class Sites:
-    def __init__(self, public_url, lan_ip, path, tls_port=None):
+    def __init__(
+        self, public_url, lan_ip, path, tls_port=None, desktop_url=None, desktop_tls_port=None
+    ):
         self.path = path
         self.lock = threading.Lock()
         self.public = Site(public_url)
         self.public_host = urlsplit(public_url).netloc
         self.lan = self.direct = None
+        self.desk = self.desk_direct = None
+        if desktop_url:
+            if urlsplit(desktop_url).netloc == self.public_host:
+                raise ValueError("DESKTOP_URL must differ from PUBLIC_URL in host or port.")
+            self.desk = Site(desktop_url, True)
         if lan_ip:
             if not private_ipv4(lan_ip):
                 raise ValueError("LAN_IP must be a private IPv4 address.")
@@ -143,6 +155,14 @@ class Sites:
                 if self.direct_host == self.public_host:
                     raise ValueError("Choose distinct public and LAN hosts.")
                 self.direct = Site("https://" + self.direct_host)
+                if desktop_tls_port is not None:
+                    if not 1 <= desktop_tls_port <= 65535 or desktop_tls_port in (
+                        8790,
+                        tls_port,
+                    ):
+                        raise ValueError("Invalid DESKTOP_HTTPS_PORT.")
+                    self.desk_direct_host = f"{lan_ip}:{desktop_tls_port}"
+                    self.desk_direct = Site("https://" + self.desk_direct_host, True)
         with transaction(path) as db:
             stored = {
                 r[0]: json.loads(r[1])
@@ -270,16 +290,33 @@ class Sites:
                 self.general = values
         return values
 
+    def desktop_for(self, site):
+        """Where cloud desktops are streamed for a visitor of this dashboard address.
+
+        None means there is no separate address and desktops share this one.
+        """
+        if site in (self.lan, self.direct):
+            return self.desk_direct
+        return self.desk
+
+    def dashboard_for(self, site):
+        """The dashboard address that belongs to a desktop address."""
+        return self.direct if site == self.desk_direct else Site(self.network["primary"])
+
     def resolve(self, conn):
         hosts = conn.headers.getlist("host")
         network = self.network
         tls = conn.scope["scheme"] in ("https", "wss")
+        if self.desk and hosts == [urlsplit(self.desk.origin).netloc]:
+            return self.desk
         if (
             self.lan
             and network["lan_enabled"]
             and conn.client
             and private_ipv4(conn.client.host)
         ):
+            if self.desk_direct and tls and hosts == [self.desk_direct_host]:
+                return self.desk_direct
             if self.direct and tls and hosts == [self.direct_host]:
                 return self.direct
             if network["lan_http"] and not tls and hosts == [self.lan_host]:

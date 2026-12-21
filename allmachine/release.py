@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.11.1"
+SERVER_VERSION = "0.12.0"
 # Where the source of this build can be obtained. The licence requires that
 # people who use a modified Allmachine over a network are offered its source:
 # if you run a changed version for others, point this at your own repository.
@@ -40,6 +40,14 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.12.0",
+        (
+            "Security: cloud desktops open from their own address, so a page inside a desktop can no longer act as the dashboard. On your network this is automatic, on port 8792; through a reverse proxy set DESKTOP_URL.",
+            "The client is told every cloud desktop an account may open, so it can offer each by name.",
+            "The Source code link in What’s new sits on the right.",
+        ),
+    ),
     (
         "0.11.1",
         (

@@ -12,6 +12,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import HTTPConnection
 from starlette.responses import (
     FileResponse,
     JSONResponse,
@@ -321,6 +322,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         config.get("lan_ip"),
         db_path,
         config.get("lan_port", 8791) if cert else None,
+        config.get("desktop_url") or None,
+        config.get("desktop_port", 8792) if cert else None,
     )
     graphics = config.get("graphics")
     storage = Storage(db_path, config)
@@ -644,6 +647,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         desktop=current_desktop
                         if sites.permits("desktop_access", user)
                         else None,
+                        desktops=managed.shortcuts(user)
+                        if managed and sites.permits("desktop_access", user)
+                        else [],
                         lan=sites.direct.origin if direct else None,
                         certificate=cert["pem"] if direct else None,
                         primary=sites.network["primary"],
@@ -1177,6 +1183,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
     if stream:
         routes.extend(
             [
+                Route("/enter", stream.enter),
                 Route("/desktop", stream.http),
                 Route("/desktop/{rest:path}", stream.http, methods=["GET", "POST"]),
                 WebSocketRoute("/desktop/{rest:path}", stream.websocket),
@@ -1228,4 +1235,33 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=headers)
+
+    class DesktopAddress:
+        """The cloud desktop address serves desktops and nothing else.
+
+        No dashboard page, API call or other socket is answered there, so
+        nothing a desktop serves can be same-origin with any of them.
+        """
+
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] in ("http", "websocket"):
+                site = sites.resolve(HTTPConnection(scope))
+                path = scope["path"]
+                if (
+                    site
+                    and site.desktop
+                    and not path.startswith(("/desktop/", "/desktop-"))
+                    and (scope["type"] != "http" or path not in ("/enter", "/desktop"))
+                ):
+                    if scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 1008})
+                    else:
+                        await Response(status_code=404)(scope, receive, send)
+                    return
+            await self.inner(scope, receive, send)
+
+    app.add_middleware(DesktopAddress)
     return app

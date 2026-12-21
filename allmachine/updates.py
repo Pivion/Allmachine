@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.6.14"
+VERSION = "0.7.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.7.0",
+        (
+            "Cloud desktops opens any desktop you may use, by name, from the sidebar and the tray, in place of the single desktop shortcut.",
+            "Registering this computer moved to Preferences → Registration, and the Machines page is gone: all machines are in the dashboard.",
+            "Remote desktop, Remote terminal and Agent commands say when the computer must be registered first, with a button that takes you there.",
+        ),
+    ),
     (
         "0.6.14",
         (

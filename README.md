@@ -30,11 +30,13 @@ services:
     container_name: allmachine
     environment:
       - PUBLIC_URL=https://allmachine.example.com #optional
+      - DESKTOP_URL=https://allmachine.example.com:8443 #optional
       - LAN_IP=192.168.1.20 #optional
       - PGID=1000 #optional
       - TZ=Etc/UTC #optional
       - HTTP_PORT=8790 #optional
       - HTTPS_PORT=8791 #optional
+      - DESKTOP_PORT=8792 #optional
       - BIND_ADDRESS=127.0.0.1 #optional
       - GPU_DEVICES=/dev/dri/renderD128 #optional
       - PROXY_NETWORK=proxy_default #optional
@@ -77,11 +79,13 @@ Every variable is optional. A container started with none of them gives a workin
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. Set it to your HTTPS hostname for access from outside. |
+| `DESKTOP_URL` | off | A second HTTPS address, on another port or hostname, that cloud desktops are opened from, so a page from inside a desktop can never act as the dashboard. Recommended whenever `PUBLIC_URL` is set; see [the proxy changes](deploy/README.md#a-separate-address-for-cloud-desktops). |
 | `LAN_IP` | off | The server's private IPv4 address. Turns on direct HTTPS over your network with a certificate the server makes for itself. |
 | `PGID` | `1000` | The group that owns your project folders, so cloud desktops and the dashboard can write to them. |
 | `TZ` | UTC | Time zone, such as `Europe/Vilnius`. |
 | `HTTP_PORT` | `8790` | Port for plain HTTP, which is what a reverse proxy connects to. |
 | `HTTPS_PORT` | `8791` | Port for the direct HTTPS listener that `LAN_IP` turns on. |
+| `DESKTOP_PORT` | `8792` | Port cloud desktops are opened from over direct HTTPS. On whenever `LAN_IP` is set. |
 | `BIND_ADDRESS` | `127.0.0.1` | Where the HTTP port listens. The default is the host only. |
 | `GPU_DEVICES` | none | Render devices cloud desktops may use, such as `/dev/dri/renderD128`. Several are separated by spaces. |
 | `PROXY_NETWORK` | none | An existing Docker network your reverse proxy is on. The dashboard joins it under the name `allmachine`. |

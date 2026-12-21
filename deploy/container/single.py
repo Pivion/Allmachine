@@ -115,6 +115,9 @@ def settings(me):
         if not re.fullmatch(ADDRESS, value) or any(int(p) > 255 for p in value.split(".")):
             raise ValueError("LAN_IP and BIND_ADDRESS must be IPv4 addresses.")
     http, https = port(env.get("HTTP_PORT"), 8790), port(env.get("HTTPS_PORT"), 8791)
+    desktop = port(env.get("DESKTOP_PORT"), 8792)
+    if len({http, https, desktop}) < 3:
+        raise ValueError("HTTP_PORT, HTTPS_PORT and DESKTOP_PORT must differ.")
     gid = env.get("PGID") or env.get("PROJECT_GID") or "1000"
     if not re.fullmatch("[0-9]{1,10}", gid) or not 1 <= int(gid) < 2**31:
         raise ValueError("PGID must be the project folders' non-root group ID.")
@@ -130,7 +133,17 @@ def settings(me):
     public = env.get("PUBLIC_URL", "") or "http://127.0.0.1:" + http
     if not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]{1,253}(?:/)?", public):
         raise ValueError("PUBLIC_URL must be an http or https address without a path.")
+    desktops = env.get("DESKTOP_URL", "")
+    if desktops and (
+        not re.fullmatch(r"https://[A-Za-z0-9.:\[\]-]{1,253}", desktops)
+        or desktops == public.rstrip("/")
+    ):
+        raise ValueError(
+            "DESKTOP_URL must be an https address without a path that differs from PUBLIC_URL in host or port."
+        )
     return dict(
+        desktop=desktop,
+        desktops=desktops,
         public=public,
         lan=lan,
         bind=bind,
@@ -253,11 +266,14 @@ def dashboard(project, image, me, name, shares=()):
         if values["lan"] != values["bind"]:
             listen["8790/tcp"].append(dict(HostIp=values["lan"], HostPort=values["http"]))
         listen["8791/tcp"] = [dict(HostIp=values["lan"], HostPort=values["https"])]
+        listen["8792/tcp"] = [dict(HostIp=values["lan"], HostPort=values["desktop"])]
     env = dict(
         ALLMACHINE_ROLE="dashboard",
         PUBLIC_URL=values["public"],
         LAN_IP=values["lan"],
         LAN_HTTPS_PORT=values["https"],
+        DESKTOP_HTTPS_PORT=values["desktop"],
+        DESKTOP_URL=values["desktops"],
         BIND_ADDRESS=values["bind"],
         PROJECT_GID=values["gid"],
         MACHINE_FOLDERS="1" if values["folders"] else "0",

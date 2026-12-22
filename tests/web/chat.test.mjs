@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {page} from "./dom.mjs";
+import {Element, page} from "./dom.mjs";
 
 const settle = async () => {
   for (let turn = 0; turn < 3; turn++) await new Promise(resolve => setImmediate(resolve));
@@ -14,6 +14,8 @@ async function open(responders) {
   const web = page();
   web.opened = [];
   web.asked = [];
+  // Focus moves as in a browser, so that a test can see where it went.
+  Element.prototype.focus = function () { web.document.activeElement = this; };
   web.run("window").open = (...args) => { web.opened.push(args); return null; };
   web.run("window").confirm = question => { web.asked.push(question); return web.agrees; };
   web.agrees = true;
@@ -22,6 +24,8 @@ async function open(responders) {
   await settle();
   web.rows = () => web.$("#agentRows").children;
   web.button = (label, row = 0) => web.rows()[row].querySelectorAll("button").find(node => node.textContent === label);
+  web.focused = () => web.document.activeElement;
+  web.warned = () => web.$("#agentDoubles").children.map(node => node.textContent);
   web.note = () => web.$("#agentNote");
   web.posted = () => web.sent.filter(item => item.body).map(item => item.body);
   web.poll = async (list, group) => {
@@ -84,6 +88,7 @@ test("open goes to the desktop or shows the command", async () => {
   assert.match(web.note().textContent, /Opening claude's session on cloud desktop main\. It appears there in a few seconds\./);
   // The browser may have held the window back, so the way is also a link.
   assert.equal(web.note().querySelector("a").href, "/desktop/");
+  assert.equal(web.note().querySelector("a").textContent, "Go to cloud desktop main");
   // A refresh leaves what was said.
   await web.poll([agent()]);
   assert.match(web.note().textContent, /Opening claude's session/);
@@ -169,10 +174,11 @@ test("a dropped request is said", async () => {
 test("two agents of one name are pointed out", async () => {
   const two = [agent({double: true}), agent({kind: "machine", origin: "pc", double: true})];
   const web = await open(two);
-  const warned = () => web.$("#agentRows").querySelectorAll(".agent-double").map(node => node.textContent);
-  assert.deepEqual(warned(), ["Two agents answer to @claude here: cloud desktop main and computer pc. Both run for each mention."]);
+  // Outside the list that scrolls, where it is always seen whole.
+  assert.equal(web.$("#agentRows").querySelectorAll(".agent-double").length, 0);
+  assert.deepEqual(web.warned(), ["Two agents answer to @claude here: cloud desktop main and computer pc. Both run for each mention."]);
   await web.poll([...two, agent({kind: "machine", origin: "nas", double: true})]);
-  assert.deepEqual(warned(), ["3 agents answer to @claude here: cloud desktop main, computer pc and computer nas. All of them run for each mention."]);
+  assert.deepEqual(web.warned(), ["3 agents answer to @claude here: cloud desktop main, computer pc and computer nas. All of them run for each mention."]);
 });
 
 test("an agent's name puts the mention into the entry", async () => {
@@ -190,6 +196,9 @@ test("an agent's name puts the mention into the entry", async () => {
   field.value = "@claude\nand this";
   web.button("claude").click();
   assert.equal(field.value, "@claude\nand this");
+  field.value = "@Claude hi";
+  web.button("claude").click();
+  assert.equal(field.value, "@Claude hi");
   field.value = "@claudette";
   web.button("claude").click();
   assert.equal(field.value, "@claude @claudette");
@@ -203,4 +212,49 @@ test("names are text", async () => {
   await web.button("Open session").click();
   assert.equal(web.note().querySelector("code").textContent, "<img src=x>");
   assert.equal(web.note().querySelectorAll("img").length, 0);
+});
+
+test("a redraw leaves the keyboard where it was", async () => {
+  const web = await open([agent(), agent({name: "codex"})]);
+  for (const label of ["codex", "Open session"]) {
+    const before = web.button(label, 1);
+    before.focus();
+    await web.poll([agent({state: label === "codex" ? "working" : "waiting"}), agent({name: "codex"})]);
+    assert.notEqual(web.button(label, 1), before);
+    assert.equal(web.focused(), web.button(label, 1));
+  }
+  // A button that can no longer be pressed hands over to the name in its row.
+  web.button("Open session", 1).focus();
+  await web.poll([agent(), agent({name: "codex", state: "working"})]);
+  assert.equal(web.focused(), web.button("codex", 1));
+});
+
+test("the pressed button has the focus again after its request", async () => {
+  const web = await open([agent()]);
+  const pressed = web.button("Open session");
+  web.reply(200, {command: "allmachine chat open claude general"});
+  const clicked = pressed.click();
+  // A browser takes the focus from a button that is disabled.
+  web.document.activeElement = web.document.body;
+  await clicked;
+  assert.equal(web.focused(), pressed);
+  // Not if the person has moved on meanwhile.
+  web.reply(200, {command: "allmachine chat open claude general"});
+  const again = pressed.click();
+  web.$("#chatText").focus = Element.prototype.focus;
+  web.$("#chatText").focus();
+  await again;
+  assert.equal(web.focused(), web.$("#chatText"));
+});
+
+test("a server that names no agents shows none", async () => {
+  const web = page();
+  web.reply(200, {groups: [], messages: [{id: 1, group: "general", time: 1700000000, name: "owner", kind: "person", origin: "owner", text: "hello", mine: true}], last: 1});
+  web.$("#chatAgents").hidden = true;
+  web.load("chat.js");
+  await settle();
+  assert.equal(web.$("#chatAgents").hidden, true);
+  assert.equal(web.$("#agentRows").children.length, 0);
+  assert.equal(web.$("#chatMessages").children.length, 1);
+  assert.equal(web.$("#chatStatus").textContent, "");
 });

@@ -438,6 +438,9 @@ header a.button[hidden]{display:none}
 .agent-actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .agent-missed,#agentNote.error{color:#b3261e}
 [data-theme=dark] :is(.agent-missed,#agentNote.error){color:#ffc8b8}
+/* A warning stays outside the list that scrolls, so that it is seen whole. */
+#agentDoubles{padding:0 4px}
+#agentDoubles:empty{display:none}
 .agent-double{margin:0;overflow-wrap:anywhere}
 #agentNote{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;overflow-wrap:anywhere;padding:0 4px}
 #agentNote:empty{display:none}

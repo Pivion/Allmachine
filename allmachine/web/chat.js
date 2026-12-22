@@ -40,7 +40,7 @@ function origin(message){
 // its own place, so that the next refresh does not take it away.
 const STATES={idle:"idle",working:"working",waiting:"in use in the app",offline:"offline"};
 function showAgents(){
-  $("#chatAgents").hidden=!$("#agentRows").children.length&&!$("#agentNote").children.length;
+  $("#chatAgents").hidden=!["#agentRows","#agentDoubles","#agentNote"].some(part=>$(part).children.length);
 }
 function note(error,...parts){
   $("#agentNote").replaceChildren(...parts);
@@ -48,20 +48,30 @@ function note(error,...parts){
   showAgents();
 }
 function enable(){
-  for(const action of actions)action.button.disabled=asking||action.off;
+  for(const action of actions)if(action.asks)action.button.disabled=asking||action.off;
 }
-function agentButton(agent,label,off,run){
+// What a button is for, so that the keyboard finds it again after a redraw.
+function keyOf(agent,label){
+  return JSON.stringify([agent.kind,agent.origin,agent.name,label]);
+}
+function focusAction(key){
+  const action=actions.find(action=>action.key===key);
+  // A button that cannot be pressed now hands over to the name in its row.
+  if(action)(action.button.disabled?action.name:action.button).focus();
+}
+function agentButton(agent,label,off,name,run){
   const button=el("button",label);
   button.type="button";
   button.setAttribute("aria-label",`${label}: ${agent.name}, ${origin(agent)}`);
   button.onclick=run;
-  actions.push({button,off,key:JSON.stringify([agent.kind,agent.origin,agent.name,label])});
+  actions.push({button,off,name,asks:true,key:keyOf(agent,label)});
   return button;
 }
 function mention(name){
   const field=$("#chatText");
   const at="@"+name;
-  if(!field.value.startsWith(at)||!/^(\s|$)/.test(field.value.slice(at.length)))field.value=at+" "+field.value;
+  // Mentions are read without regard to case.
+  if(field.value.slice(0,at.length).toLowerCase()!==at.toLowerCase()||!/^(\s|$)/.test(field.value.slice(at.length)))field.value=at+" "+field.value;
   field.focus();
 }
 function agentRow(agent){
@@ -70,14 +80,15 @@ function agentRow(agent){
   name.type="button";
   name.title="Mention @"+agent.name;
   name.onclick=()=>mention(agent.name);
+  actions.push({button:name,key:keyOf(agent,"name")});
   row.append(name,el("span",origin(agent),"chat-origin"),el("span",STATES[agent.state]||agent.state,"agent-state"));
   if(agent.missed)row.append(el("span","The computer did not answer.","agent-missed"));
   if(agent.session){
     const buttons=el("span",undefined,"agent-actions");
     const away=agent.state==="offline";
     buttons.append(
-      agentButton(agent,"Open session",away||agent.state==="working",()=>ask("open",agent)),
-      agentButton(agent,"New session",away,()=>ask("new",agent)));
+      agentButton(agent,"Open session",away||agent.state==="working",name,()=>ask("open",agent)),
+      agentButton(agent,"New session",away,name,()=>ask("new",agent)));
     row.append(buttons);
   }
   return row;
@@ -102,9 +113,10 @@ function drawAgents(list){
   const held=actions.find(action=>action.button===document.activeElement)?.key;
   actions=[];
   const away=agent=>Number(agent.state==="offline");
-  $("#agentRows").replaceChildren(...[...list].sort((a,b)=>away(a)-away(b)).map(agentRow),...doubles(list));
+  $("#agentRows").replaceChildren(...[...list].sort((a,b)=>away(a)-away(b)).map(agentRow));
+  $("#agentDoubles").replaceChildren(...doubles(list));
   enable();
-  actions.find(action=>action.key===held)?.button.focus();
+  focusAction(held);
   showAgents();
 }
 function openedNote(agent,reply){
@@ -116,7 +128,7 @@ function openedNote(agent,reply){
   if(!/^\/(?![\/\\])/.test(reply.url||""))throw new Error("The dashboard sent no usable address.");
   window.open(reply.url,"_blank","noopener");
   // A browser may hold back a window opened after a wait, and does not say so.
-  const link=el("a","Open it from here");
+  const link=el("a",`Go to ${origin(agent)}`);
   link.href=reply.url;
   link.target="_blank";
   link.rel="noopener";
@@ -139,6 +151,10 @@ async function ask(op,agent){
   }finally{
     asking=false;
     enable();
+    // Disabling it took the focus away; give it back unless it went elsewhere.
+    if(!document.activeElement||document.activeElement===document.body){
+      focusAction(keyOf(agent,op==="open"?"Open session":"New session"));
+    }
   }
 }
 function messageNode(message){

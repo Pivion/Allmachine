@@ -95,5 +95,56 @@ class PortableWorker(unittest.TestCase):
         self.assertIn(b"hello", b"".join(output))
 
 
+class PortableClient(unittest.TestCase):
+    def test_settings_files_are_replaced_after_they_are_closed(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sub" / "preferences.json"
+            client.private_json(path, dict(a=1))
+            client.private_json(path, dict(a=2))
+            self.assertEqual(json.loads(path.read_text()), dict(a=2))
+            self.assertEqual([p.name for p in path.parent.iterdir()], ["preferences.json"])
+
+    def test_windows_starts_the_client_without_a_console(self):
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            python = Path(folder) / "python.exe"
+            python.touch()
+            base = Path(folder) / "app"
+            plain = client.windows_start_command(base, python)
+            self.assertEqual(plain, f'"{python}" "{base / "run.py"}"')
+            python.with_name("pythonw.exe").touch()
+            self.assertIn("pythonw.exe", client.windows_start_command(base, python))
+
+    def test_texts_name_the_system_the_client_runs_on(self):
+        from allmachine import client, linux
+
+        said = "any command as your Linux user"
+        with patch.object(client, "WINDOWS", False):
+            self.assertEqual(linux.wording(said), said)
+        with patch.object(client, "WINDOWS", True):
+            self.assertEqual(linux.wording(said), "any command as your Windows user")
+            # The cloud desktops are Linux whatever this PC runs.
+            kept = "Linux desktops that run on your server and open in the browser."
+            self.assertEqual(linux.wording(kept), kept)
+            self.assertIsNone(linux.wording(None))
+
+    def test_there_is_no_keyring_on_windows(self):
+        from allmachine import client
+
+        with patch.object(client, "WINDOWS", True), patch.object(client.subprocess, "run") as run:
+            self.assertIsNone(client.login_keyring("lookup", "https://work.example.org", "me"))
+            run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

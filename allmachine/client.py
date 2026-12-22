@@ -142,16 +142,20 @@ def launch(config):
     return bool(prefs)
 
 
+WINDOWS = os.name == "nt"
+
+
 def private_json(path, data):
     """Write a user-private settings file without truncating the previous one."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
-        try:
-            json.dump(data, out, indent=2)
-            out.flush()
-            os.replace(out.name, path)
-        finally:
-            Path(out.name).unlink(missing_ok=True)
+        json.dump(data, out, indent=2)
+        out.flush()
+    try:
+        # After the file is closed: Windows does not replace an open file.
+        os.replace(out.name, path)
+    finally:
+        Path(out.name).unlink(missing_ok=True)
 
 
 def settings(path, site):
@@ -210,6 +214,9 @@ def login_keyring(action, server, name, password=None):
     """Use the desktop Secret Service. Only a successful sign-in can save a password."""
     if action not in ("store", "lookup", "clear"):
         raise ValueError("Invalid keyring action.")
+    if WINDOWS:
+        # No keyring tool here: nothing is stored, so nothing is found.
+        return None
     args = [str(SECRET_TOOL), action]
     if action == "store":
         args.append("--label=Allmachine dashboard")
@@ -398,6 +405,11 @@ class Portal:
                 f"{host} sent an unexpected reply. Check the server address."
             ) from None
         except OSError as exc:
+            from .worker import prime_certificates
+
+            if not self.certificate and prime_certificates(self.url, exc):
+                # A fresh Windows had not met this server's root certificate yet.
+                return self._request(endpoint, data)
             raise network_failure(self.url, exc) from None
 
     def sign_in(self, name, password):
@@ -1794,7 +1806,31 @@ def setup_gui(path):
     print("Allmachine started. Sign in for shared folders and the dashboard.")
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def windows_start_command(base=None, python=None):
+    """What starts the client on Windows without a console window."""
+    base = Path(base or Path(__file__).resolve().parents[1])
+    python = Path(python or sys.executable)
+    windowed = python.with_name("pythonw.exe")
+    return f'"{windowed if windowed.is_file() else python}" "{base / "run.py"}"'
+
+
 def gui_autostart(enabled):
+    if WINDOWS:
+        # The per-user list of programs Windows starts at sign-in.
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                winreg.SetValueEx(key, "Allmachine", 0, winreg.REG_SZ, windows_start_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, "Allmachine")
+                except FileNotFoundError:
+                    pass
+        return
     home = Path.home()
     auto = home / ".config/autostart/allmachine.desktop"
     if enabled:

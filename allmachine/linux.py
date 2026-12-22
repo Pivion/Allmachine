@@ -89,8 +89,27 @@ QCheckBox:disabled{color:#91aba3}
 """
 
 
+# What the Windows client cannot do yet, said on the page itself.
+WINDOWS_LATER = {
+    "Folders": "Connecting and sharing project folders is being built for Windows. Agent commands on this PC work without it.",
+    "Remote desktop": "Viewing and controlling this PC's screen from the dashboard is being built for Windows.",
+    "Remote terminal": "A browser terminal into this PC is being built for Windows.",
+}
+
+
+def wording(value):
+    """The same sentence for the system this client runs on.
+
+    The texts speak of your Linux user, account and session. On Windows
+    those are Windows ones; only the cloud desktops stay Linux desktops.
+    """
+    if client.WINDOWS and isinstance(value, str) and "Linux desktops" not in value:
+        return value.replace("Linux", "Windows")
+    return value
+
+
 def text(value="", style=""):
-    w = W.QLabel(value)
+    w = W.QLabel(wording(value))
     w.setTextFormat(C.Qt.PlainText)
     w.setWordWrap(True)
     w.setObjectName(style)
@@ -126,7 +145,7 @@ def row(*items):
 
 
 def checkbox(title, value=False):
-    w = W.QCheckBox(title)
+    w = W.QCheckBox(wording(title))
     w.setChecked(value)
     return w
 
@@ -144,7 +163,7 @@ def choose(title, question):
         W.QMessageBox.question(
             W.QApplication.activeWindow(),
             title,
-            question,
+            wording(question),
             W.QMessageBox.Yes | W.QMessageBox.No,
             W.QMessageBox.No,
         )
@@ -248,6 +267,11 @@ def listen_local(window, server):
 def start_control(window):
     import stat
 
+    if client.WINDOWS:
+        # The local command line talks to the window over a Unix socket,
+        # which has no counterpart here yet.
+        return
+
     path = window.path.parent / "desktop.sock"
     if path.exists():
         info = path.lstat()
@@ -350,6 +374,8 @@ class Window(W.QWidget if W else object):
         self.indicators = {}
         self.pages = {}
         self.gates = {}
+        # Pages whose function this system's client does not have yet.
+        self.missing = {}
         for name, make in (
             ("Login", self.login_page),
             ("Folders", self.folders_page),
@@ -379,7 +405,9 @@ class Window(W.QWidget if W else object):
             layout.setSpacing(12)
             layout.addWidget(text(name, "heading"))
             make(layout)
-            if name in ("Agent commands", "Remote desktop", "Remote terminal"):
+            if client.WINDOWS and name in WINDOWS_LATER:
+                self.missing[name] = self.gate(page, WINDOWS_LATER[name])
+            elif name in ("Agent commands", "Remote desktop", "Remote terminal"):
                 self.gates[name] = self.gate(page)
             scroll = W.QScrollArea()
             scroll.setWidgetResizable(True)
@@ -437,29 +465,38 @@ class Window(W.QWidget if W else object):
         if self.cfg["check_updates"]:
             self.check_update(True)
 
-    def gate(self, page):
-        """Cover a page that only works on a registered computer."""
+    def gate(self, page, missing=None):
+        """Cover a page that only works on a registered computer.
+
+        missing covers it for good instead, with that sentence: a function
+        this system's client does not have yet.
+        """
         cover = W.QFrame(page)
         cover.setObjectName("gate")
         box = W.QVBoxLayout(cover)
         box.setSpacing(12)
         box.addStretch()
-        title = text("Register this computer first", "section")
-        note = text("The dashboard can only reach a registered computer.", "subtle")
+        title = text(
+            "Not available on Windows yet" if missing else "Register this computer first",
+            "section",
+        )
+        note = text(missing or "The dashboard can only reach a registered computer.", "subtle")
+        note.setWordWrap(True)
         for item in (title, note):
             item.setAlignment(C.Qt.AlignCenter)
             box.addWidget(item)
-        box.addWidget(
-            button("Open Preferences", self.go_registration, True),
-            alignment=C.Qt.AlignHCenter,
-        )
+        if not missing:
+            box.addWidget(
+                button("Open Preferences", self.go_registration, True),
+                alignment=C.Qt.AlignHCenter,
+            )
         box.addStretch()
         page.installEventFilter(self)
         return cover
 
     def eventFilter(self, watched, event):
         if event.type() == C.QEvent.Resize:
-            for cover in self.gates.values():
+            for cover in (*self.gates.values(), *self.missing.values()):
                 if cover.parent() is watched:
                     # The page's heading stays readable above the cover.
                     cover.setGeometry(watched.rect().adjusted(0, 70, 0, 0))
@@ -471,6 +508,10 @@ class Window(W.QWidget if W else object):
             if closed:
                 cover.setGeometry(cover.parent().rect().adjusted(0, 70, 0, 0))
                 cover.raise_()
+        for cover in self.missing.values():
+            cover.setVisible(True)
+            cover.setGeometry(cover.parent().rect().adjusted(0, 70, 0, 0))
+            cover.raise_()
 
     def go_registration(self):
         self.go("Preferences")
@@ -503,7 +544,7 @@ class Window(W.QWidget if W else object):
         )
 
     def report(self, message, error=False):
-        self.notice.setText(str(message)[:350])
+        self.notice.setText(wording(str(message))[:350])
         self.notice.setObjectName("warning" if error else "notice")
         self.notice.style().polish(self.notice)
         self.notice_bar.setVisible(bool(self.notice.text()))
@@ -580,6 +621,8 @@ class Window(W.QWidget if W else object):
         )
         self.remember = checkbox("Also save password in the Linux keyring")
         self.remember.clicked.connect(self.prepare_keyring)
+        # There is no keyring tool here; the saved sign-in above covers restarts.
+        self.remember.setVisible(not client.WINDOWS)
         self.forget_password_btn = button("Forget password", self.forget_password)
         self.username.textChanged.connect(self.login_changed)
         p.addWidget(self.remember)
@@ -603,7 +646,7 @@ class Window(W.QWidget if W else object):
         )
         if saved or self.remember.isHidden():
             self.remember.setChecked(saved)
-        self.remember.setVisible(not saved)
+        self.remember.setVisible(not saved and not client.WINDOWS)
         self.forget_password_btn.setVisible(saved)
 
     def prepare_keyring(self, enabled):
@@ -4164,6 +4207,10 @@ def run():
         client.launch({**cfg, **site})
         return
     app = W.QApplication(sys.argv)
+    if client.WINDOWS:
+        # The same look as on Linux, where the styles were made: the native
+        # Windows style draws tick boxes and number fields the sheet hides.
+        app.setStyle("Fusion")
     app.setApplicationName("Allmachine")
     app.setDesktopFileName("allmachine")
     app.setQuitOnLastWindowClosed(False)

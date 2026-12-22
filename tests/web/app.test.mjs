@@ -306,7 +306,7 @@ test("the chat page shows who wrote from where, and what was written only as tex
     groups: [{name: "general", kind: "general", last: 2, messages: 2}, {name: "website", kind: "project", last: 9, messages: 4}],
     messages: [
       {id: 1, group: "general", time: 1700000000, name: "builder", kind: "machine", origin: "pop-os-ws", text: "<img src=x onerror=alert(1)>", mine: false},
-      {id: 2, group: "general", time: 1700000060, name: "owner", kind: "person", origin: "owner", text: "line one\nline two", mine: true},
+      {id: 2, group: "general", time: 1700000060, name: "owner", kind: "person", origin: "owner", text: "@claude line one\nline two", mine: true},
     ],
     last: 2,
   });
@@ -319,8 +319,12 @@ test("the chat page shows who wrote from where, and what was written only as tex
   assert.equal(first.children[0].children[1].textContent, "computer pop-os-ws");
   // Markup in a message is text, never an element.
   assert.equal(first.children[1].textContent, "<img src=x onerror=alert(1)>");
-  assert.equal(first.children[1].children.length, 0);
+  assert.equal(first.children[1].children.every(node => node.tagName !== "IMG"), true);
   assert.equal(second.children[0].children[1].textContent, "person");
+  // A mention is set apart, and is still only text.
+  assert.equal(second.children[1].children[0].className, "chat-mention");
+  assert.equal(second.children[1].children[0].textContent, "@claude");
+  assert.match(second.children[1].textContent, /^@claude line one/);
   assert.match(second.className, /mine/);
   // The other group has something new; the open one does not.
   const [general, website] = web.$("#chatGroups").children;

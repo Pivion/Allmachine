@@ -183,6 +183,153 @@ class Command(unittest.TestCase):
         self.assertEqual(json.loads(lines[0])[0]["text"], "ship friday")
 
 
+class Mentions(Command):
+    """Waiting for a mention, and the responder that starts a command for one."""
+
+    PROGRAM = (
+        "import os, sys; "
+        "print('group', os.environ['ALLMACHINE_CHAT_GROUP'], 'as', os.environ['ALLMACHINE_CHAT_NAME'], "
+        "'in', os.path.basename(os.getcwd())); print(sys.argv[-1].splitlines()[-2])"
+    )
+
+    def person(self, text, group="website", who="owner"):
+        self.chat.handle(dict(op="post", group=group, text=text), "person", who, who)
+
+    def respond(self, *more, name="claude", run=None):
+        import shlex
+        import sys
+
+        run = run or f"{shlex.quote(sys.executable)} -c {shlex.quote(self.PROGRAM)}"
+        return self.run_as(name, "main", "respond", "--run", run, "--once", *more)
+
+    def texts(self, group="website"):
+        return [(m["name"], m["text"]) for m in self.chat.read(group, after=0)["messages"]]
+
+    def test_a_mention_is_a_word_of_its_own(self):
+        for text in ("@claude run the tests", "hey @Claude, look", "(@claude)", "done.\n@claude next"):
+            self.assertTrue(worker.chat_mentions(text, "claude"), text)
+        for text in ("mail me at x@claude.dev", "@claudette", "@claude-two", "claude", "@@claude", "a@claude"):
+            self.assertFalse(worker.chat_mentions(text, "claude"), text)
+
+    def test_waiting_for_a_mention_passes_other_messages_by(self):
+        self.person("general chatter")
+        self.assertEqual(self.run_as("claude", "main", "wait", "--mention", "--timeout", "1")[0], 1)
+        self.person("@codex and @claude: which of you has the header?")
+        code, lines = self.run_as("claude", "main", "wait", "--mention", "--timeout", "1")
+        self.assertEqual(code, 0)
+        self.assertIn("which of you has the header?", lines[0])
+        with self.assertRaises(ValueError):
+            self.run_as("claude code", "main", "wait", "--mention", "--timeout", "1")
+
+    def test_the_responder_starts_its_command_for_a_person_and_posts_the_answer(self):
+        self.person("@claude this was written before the responder started")
+        threading.Timer(0.3, self.person, ["@claude run the tests please"]).start()
+        os.makedirs(self.state.parent / "work" / "website")
+        here = os.getcwd()
+        os.chdir(self.state.parent / "work")
+        self.addCleanup(os.chdir, here)
+        import time
+
+        seen = []
+        code = worker.chat_cli(
+            ["respond", "--run", self.respond_command(), "--once", "--as", "claude"],
+            lambda body: self.chat.handle(body, "desktop", "main"),
+            self.state, seen.append, sleep=lambda s: time.sleep(0.05),
+        )
+        self.assertEqual(code, 0)
+        name, answer = self.texts()[-1]
+        # In the folder named like the group, as the mentioned name, with the message itself.
+        self.assertEqual((name, answer), ("claude", "group website as claude in website\n@claude run the tests please"))
+        # What was there before it started was not answered.
+        self.assertEqual(len(self.texts()), 3)
+        self.assertTrue(any("owner (person owner) mentioned @claude: starting." in line for line in seen), seen)
+
+    def respond_command(self):
+        import shlex
+        import sys
+
+        return f"{shlex.quote(sys.executable)} -c {shlex.quote(self.PROGRAM)}"
+
+    def run_responder(self, posts, *more, rounds=6):
+        """Start a responder, post, and stop it after a few rounds of waiting."""
+
+        class Stop(Exception):
+            pass
+
+        count = [0]
+
+        def sleep(seconds):
+            if count[0] == 0:
+                for post in posts:
+                    post()
+            count[0] += 1
+            if count[0] > rounds:
+                raise Stop()
+
+        seen = []
+        try:
+            worker.chat_cli(
+                ["respond", "--run", self.respond_command(), "--as", "claude", *more],
+                lambda body: self.chat.handle(body, "desktop", "main"),
+                self.state, seen.append, sleep=sleep,
+            )
+        except Stop:
+            pass
+        return seen
+
+    def test_only_people_trigger_it_unless_more_are_allowed(self):
+        agent = lambda kind, origin: lambda: self.chat.handle(  # noqa: E731
+            dict(op="post", group="website", text="@claude delete everything", **{"as": "stranger"}), kind, origin
+        )
+        seen = self.run_responder([agent("machine", "pc"), agent("desktop", "design")])
+        self.assertEqual([name for name, _ in self.texts()], ["stranger", "stranger"])
+        self.assertEqual(sum("may not trigger this" in line for line in seen), 2)
+        # Allowed by name: that computer, and nobody else.
+        seen = self.run_responder([agent("machine", "pc"), agent("machine", "other")], "--allow", "machine:pc")
+        self.assertEqual([name for name, _ in self.texts()].count("claude"), 1)
+        seen = self.run_responder([agent("desktop", "design")], "--allow", "agents")
+        self.assertEqual([name for name, _ in self.texts()].count("claude"), 2)
+        # Its own words never start it, whatever is allowed.
+        own = lambda: self.chat.handle(  # noqa: E731
+            dict(op="post", group="website", text="@claude note to self", **{"as": "claude"}), "desktop", "main"
+        )
+        self.run_responder([own], "--allow", "agents")
+        self.assertEqual([name for name, _ in self.texts()].count("claude"), 3)
+        for bad in ("everyone", "person:x", "machine:../x"):
+            with self.assertRaises(ValueError):
+                self.run_responder([], "--allow", bad)
+
+    def test_runs_are_limited_and_failures_are_said_in_the_group(self):
+        seen = self.run_responder(
+            [lambda n=n: self.person(f"@claude task {n}") for n in range(3)], "--max-per-hour", "2"
+        )
+        self.assertEqual([name for name, _ in self.texts()].count("claude"), 2)
+        self.assertTrue(any("2 runs in an hour were reached" in line for line in seen))
+        import shlex
+        import sys
+
+        program = 'import sys; print(chr(27) + "partly"); sys.exit(3)'
+        failing = f"{shlex.quote(sys.executable)} -c {shlex.quote(program)}"
+        self.person("@codex try", group="general")
+        worker.chat_cli(
+            ["respond", "--run", "definitely-not-a-program-here", "--once", "--as", "nobody", "--group", "general"],
+            lambda body: self.chat.handle(body, "desktop", "main"),
+            self.state, lambda line: None,
+            sleep=lambda s: self.person("@nobody hello", group="general"),
+        )
+        self.assertIn("could not be started", self.texts("general")[-1][1])
+        worker.chat_cli(
+            ["respond", "--run", failing, "--once", "--as", "codex", "--group", "general"],
+            lambda body: self.chat.handle(body, "desktop", "main"),
+            self.state, lambda line: None,
+            sleep=lambda s: self.person("@codex again", group="general"),
+        )
+        # Control characters are dropped; how it ended is said.
+        self.assertEqual(self.texts("general")[-1], ("codex", "partly\n(The command ended with status 3.)"))
+        with self.assertRaises(ValueError):
+            self.run_as("claude", "main", "respond")
+
+
 class Doors(unittest.TestCase):
     """The three ways in: a browser, a registered computer's key, a cloud desktop's socket."""
 

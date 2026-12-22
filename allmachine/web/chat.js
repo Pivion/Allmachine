@@ -39,7 +39,12 @@ function messageNode(message){
   const node=el("article",undefined,"chat-message"+(message.mine?" mine":"")+" from-"+message.kind);
   const head=el("div",undefined,"chat-head");
   head.append(el("strong",message.name),el("span",origin(message),"chat-origin"),el("time",when(message.time)));
-  node.append(head,el("p",message.text));
+  // The text stays text; a mention is only set apart, never made into markup.
+  const body=el("p");
+  for(const part of message.text.split(/(@[A-Za-z0-9_.-]+)/)){
+    if(part)body.append(/^@[A-Za-z0-9_.-]+$/.test(part)?el("strong",part,"chat-mention"):document.createTextNode(part));
+  }
+  node.append(head,body);
   return node;
 }
 function drawGroups(){

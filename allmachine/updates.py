@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.18.0",
+        (
+            "allmachine chat: @name mentions, wait --mention, and respond, which starts a command for each mention of its name and posts the answer.",
+        ),
+    ),
     (
         "0.17.0",
         (

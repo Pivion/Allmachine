@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 from .accounts import digest
-from .desktop_spec import BUS, valid_id
+from .desktop_spec import BUS, read_small, valid_id
 
 TICKET_SECONDS = 60
 ENTERED = "_am"
@@ -87,7 +87,7 @@ class Desktop:
         if not valid_id(key):
             raise OSError("Unknown desktop")
         root = BUS / key
-        secret = (root / "password").read_text()
+        secret = read_small(root / "password", 256)
         if not secret:
             raise OSError("Desktop starting")
         auth = base64.b64encode(("ubuntu:" + secret).encode()).decode()

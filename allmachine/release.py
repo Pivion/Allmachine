@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.12.0"
+SERVER_VERSION = "0.12.1"
 # Where the source of this build can be obtained. The licence requires that
 # people who use a modified Allmachine over a network are offered its source:
 # if you run a changed version for others, point this at your own repository.
@@ -40,6 +40,14 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.12.1",
+        (
+            "Security: files a cloud desktop can write for the dashboard are read without following links, without waiting and with a size limit.",
+            "Security: a cloud desktop’s request is judged against its control level at the moment the change is made, so lowering a level takes effect at once.",
+            "Security: NFS shares are mounted without set-user-ID programs or device files, attaching one needs HTTPS, and the control log keeps to plain characters.",
+        ),
+    ),
     (
         "0.12.0",
         (

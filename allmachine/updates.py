@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import web_url
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.7.1",
+        (
+            "Cloud desktops has its own page that lists each desktop with an Open button, in place of the pop-up menu.",
+        ),
+    ),
     (
         "0.7.0",
         (

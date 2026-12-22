@@ -11,6 +11,7 @@ that desktop. Nothing here accepts a password, and the desktop never holds one.
 
 import asyncio
 import json
+import re
 import secrets
 import time
 from urllib.parse import urlsplit
@@ -19,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .accounts import digest, transaction
-from .desktop_spec import BUS, CONTROL_LEVELS
+from .desktop_spec import BUS, CONTROL_LEVELS, read_small
 from .sites import Site
 
 SERVICE = "desktop:"
@@ -209,7 +210,8 @@ class Control:
         with transaction(self.accounts.path) as db:
             db.execute(
                 "INSERT INTO control_log VALUES (?,?,?,?)",
-                (int(time.time()), key, action[:120], status),
+                # The text comes from a desktop: keep it to plain characters.
+                (int(time.time()), key, re.sub(r"[^ -~]", "?", action[:120]), status),
             )
             db.execute(
                 "DELETE FROM control_log WHERE rowid NOT IN (SELECT rowid FROM control_log ORDER BY rowid DESC LIMIT 500)"
@@ -267,7 +269,7 @@ class Control:
     @staticmethod
     def deploy_status():
         try:
-            return json.loads((BUS / "deploy.json").read_text()[:65536])
+            return json.loads(read_small(BUS / "deploy.json", 65536))
         except (OSError, ValueError):
             return dict(state="none", step="No deployment has run since the last one was cleared.")
 

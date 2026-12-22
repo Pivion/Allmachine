@@ -20,6 +20,7 @@ from allmachine.desktop_spec import (
     MOUNTS,
     WORKSPACE,
     check_limits,
+    read_small,
     valid_id,
 )
 
@@ -880,8 +881,12 @@ class Controller:
                 state = engine("GET", "/containers/" + new + "/json")["State"]
                 if state.get("Health", {}).get("Status") == "healthy":
                     break
-                if progress.is_file() and progress.read_text().startswith("Failed"):
-                    raise RuntimeError(progress.read_text()[:145])
+                try:
+                    note = read_small(progress, 600)
+                except OSError:
+                    note = ""
+                if note.startswith("Failed"):
+                    raise RuntimeError(note[:145])
                 if not state["Running"] or state.get("Restarting"):
                     raise RuntimeError(
                         "Desktop startup failed. Check the manager logs."

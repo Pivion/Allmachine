@@ -749,6 +749,52 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(opened["status"], 200, opened)
         self.assertEqual(self.d.items[plain]["access"], "shared")
 
+    def test_limits_are_judged_on_the_state_the_change_is_made_to(self):
+        # A request checked a moment before an administrator lowered the
+        # desktop's level must not be applied with the level it had then.
+        make = dict(op="create", name="Low", access="admin", options=OPTIONS)
+        low = self.post("desktops", make).json()["id"]
+        other = self.post("desktops", dict(make, name="Other")).json()["id"]
+        self.give(low, "desktops", "Low")
+        self.give(other, "admin", "Other")
+        seen = {}
+
+        def limit(request, items):
+            seen["level"] = items[low]["options"]["control"]
+            from allmachine.control import guard
+
+            return guard(request, items, seen["level"])
+
+        with self.assertRaises(PermissionError):
+            self.d.change(dict(op="stop", id=other), limit)
+        self.assertEqual(seen["level"], "desktops")
+        self.assertEqual(self.d.items[other]["options"]["control"], "admin")
+
+    def test_bridge_files_are_not_followed_or_waited_on(self):
+        import os
+
+        from allmachine import desktop_spec
+
+        folder = Path(self.path).parent / "bridge"
+        folder.mkdir()
+        secret = folder / "secret"
+        secret.write_text("accounts")
+        target = folder / "password"
+        target.symlink_to(secret)
+        with self.assertRaises(OSError):
+            desktop_spec.read_small(target, 64)
+        target.unlink()
+        os.mkfifo(target)
+        with self.assertRaises(OSError):
+            desktop_spec.read_small(target, 64)
+        target.unlink()
+        with target.open("wb") as out:
+            out.truncate(1 << 34)
+        self.assertEqual(len(desktop_spec.read_small(target, 64)), 64)
+        target.unlink()
+        target.write_text("hunter")
+        self.assertEqual(desktop_spec.read_small(target, 64), "hunter")
+
     def test_a_deleted_desktop_does_not_keep_its_control_level(self):
         make = dict(op="create", name="Gone", access="admin", options=OPTIONS)
         key = self.post("desktops", make).json()["id"]

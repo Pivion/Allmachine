@@ -167,7 +167,7 @@ class Shares(unittest.TestCase):
         self.assertEqual(name, "allmachine_nfs-media")
         self.assertEqual(
             payload["DriverOpts"],
-            dict(type="nfs", o="addr=nas.lan,nfsvers=4,rw,hard", device=":/tank/projects"),
+            dict(type="nfs", o="addr=nas.lan,nfsvers=4,rw,hard,nosuid,nodev", device=":/tank/projects"),
         )
         # The trial mount is read-only and gives up after a few seconds.
         probe, trial = single.probe("allmachine", "media", "nas.lan", "/tank/projects")

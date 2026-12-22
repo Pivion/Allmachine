@@ -1093,22 +1093,32 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         )
                     )
                 )
+            limit = None
             if user["name"].startswith(SERVICE):
-                # A cloud desktop signed in through its service account is
-                # held to the same limits as over its control channel.
-                try:
-                    body = guard(dict(body), managed.items)
-                except PermissionError as exc:
-                    raise HTTPException(403, str(exc)) from exc
-                except ValueError as exc:
-                    raise HTTPException(400, str(exc)) from exc
-            return JSONResponse(await run_in_threadpool(managed.change, body))
+                # A cloud desktop, over its control channel or its web
+                # session, is held to its level. The limit is applied inside
+                # the change, on the state the change is made to.
+                actor = user["name"][len(SERVICE) :]
+
+                def limit(request, items):
+                    held = items.get(actor, {}).get("options", {}).get("control", "off")
+                    return guard(request, items, held)
+
+            try:
+                return JSONResponse(await run_in_threadpool(managed.change, body, limit))
+            except PermissionError as exc:
+                raise HTTPException(403, str(exc)) from exc
         if action == "graphics" and graphics:
             changed = await run_in_threadpool(graphics.save, body, db_path)
             if changed:
                 # Finish the HTTP response before the supervisor stops this container.
                 asyncio.get_running_loop().call_later(1, graphics.restart)
             return JSONResponse(dict(restarting=changed))
+        if action in ("nfs", "server-update") and not site.secure and site.origin not in (
+            "http://127.0.0.1:8790",
+            "http://localhost:8790",
+        ):
+            raise HTTPException(403, "Use the HTTPS dashboard for this.")
         if action == "nfs" and managed:
             return JSONResponse(await run_in_threadpool(nfs_share, body))
         if action == "server-update" and releases:

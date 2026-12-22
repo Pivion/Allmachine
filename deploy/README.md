@@ -319,7 +319,7 @@ Because Allmachine writes to its locations, it guards against one failure a read
 With `ALLOW_NFS_MOUNTS=1` on the container, administrators see **NFS shares** under **Settings → Storage**. Enter a name, the NAS hostname or address and the export path. Docker mounts the export with NFS version 4, and it then appears among the mapped folders to choose as a location.
 
 - The export must allow the Docker host's address. A share that needs a password is mapped in on the host instead.
-- Only the server and the export path are accepted, and the mount options are fixed. Without the variable the dashboard cannot ask for any mount at all.
+- Only the server and the export path are accepted, and the mount options are fixed. Set-user-ID programs and device files on the share are ignored (`nosuid,nodev`), and attaching needs the HTTPS dashboard. Without the variable the dashboard cannot ask for any mount at all.
 - Before a share is attached, and again whenever the dashboard is replaced, the manager tries it for a few seconds in a throwaway container. An unreachable share is reported under **NFS shares** and left out, and the dashboard carries on without it. It is tried again every five minutes and whenever a share is attached or detached.
 - Attaching or detaching restarts the dashboard for a few seconds. Cloud desktops already running see a new share after they are recreated.
 - **Detach** is refused while a location uses the share. It removes the mount, never the files on the NAS.

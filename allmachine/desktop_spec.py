@@ -1,6 +1,8 @@
 """Shared validation for the dashboard and the isolated Docker controller."""
 
+import os
 import re
+import stat
 from pathlib import Path
 
 from .applications import validate_packages, validate_user_packages
@@ -14,6 +16,24 @@ LIMIT = 12
 # How far a cloud desktop may manage Allmachine itself. Each level includes
 # the ones before it; development adds a real web session on the dashboard.
 CONTROL_LEVELS = ("off", "read", "desktops", "machines", "admin", "development")
+
+
+def read_small(path, limit):
+    """Text of a small file that a cloud desktop may have written.
+
+    A desktop's bridge folder is writable from inside it, so its files can be
+    replaced with a link to something else, a pipe that never answers or
+    something huge. The file is opened without following a link and without
+    waiting, must be an ordinary file, and at most limit bytes are read.
+    Raises OSError otherwise.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Not a regular file")
+        return os.read(fd, limit).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
 
 
 def valid_id(key):

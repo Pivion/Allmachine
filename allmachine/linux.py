@@ -37,6 +37,8 @@ QLabel#heading{font-size:26px;font-weight:700;letter-spacing:-0.8px}
 QLabel#section{font-size:16px;font-weight:650}
 QFrame#gate{background:rgba(245,248,246,238)}
 QFrame#gate QLabel{background:transparent}
+QFrame#card{background:#e9f2ee;border-radius:10px}
+QFrame#card QLabel{background:transparent}
 QLabel#subtle{color:#536e65;font-size:13px}
 QLabel#notice{color:#185343;background:#e1f1ea;border-radius:8px;padding:10px}
 QLabel#warning{background:#ffeadc;color:#8e421f;border-radius:8px;padding:10px}
@@ -66,6 +68,7 @@ QFrame#sidebar QPushButton:checked,QFrame#sidebar QPushButton:hover{background:#
 QLabel#subtle,QTabBar::tab{color:#abc3bc}
 QLabel#notice{color:#a5edd4;background:#193d34}
 QFrame#gate{background:rgba(16,27,26,238)}
+QFrame#card{background:#182a27}
 QLabel#warning{background:#4b3023;color:#ffca9d}
 QPushButton,QLineEdit,QComboBox,QSpinBox,QListWidget,QPlainTextEdit,QToolTip{background:#192c29;border-color:#39564e;color:#e6f4ee;selection-background-color:#307c65;selection-color:white}
 QPushButton:hover{background:#28433c}
@@ -345,6 +348,7 @@ class Window(W.QWidget if W else object):
         for name, make in (
             ("Login", self.login_page),
             ("Folders", self.folders_page),
+            ("Cloud desktops", self.desktops_page),
             ("Remote desktop", self.remote_page),
             ("Remote terminal", self.terminal_page),
             ("Agent commands", self.worker_page),
@@ -380,9 +384,7 @@ class Window(W.QWidget if W else object):
         self.account = text("  Signed out", "subtle")
         nav.addWidget(self.account)
         self.web = button("Dashboard  ↗", self.open_dashboard)
-        self.desktop = button("Cloud desktops  ↗", self.choose_desktop)
         nav.addWidget(self.web)
-        nav.addWidget(self.desktop)
         nav.addWidget(text("  Client " + updates.VERSION, "subtle"))
         box.addWidget(sidebar)
         right = W.QVBoxLayout()
@@ -817,7 +819,7 @@ class Window(W.QWidget if W else object):
             else:
                 self.go_registration()
             self.report(
-                warning or "Signed in. Choose a folder or open the cloud desktop.",
+                warning or "Signed in. Choose a folder or open a cloud desktop.",
                 bool(warning),
             )
             self.sync()
@@ -1095,8 +1097,55 @@ class Window(W.QWidget if W else object):
             if self.portal
             else "  Disconnected"
         )
-        self.desktop.setEnabled(not self.portal or bool(self.profile.get("desktop")))
         self.fill_desktops(self.tray_desktops)
+        self.list_desktops()
+
+    def desktops_page(self, p):
+        p.addWidget(
+            text(
+                "Linux desktops that run on your server and open in the browser.",
+                "subtle",
+            )
+        )
+        self.desktop_rows = W.QVBoxLayout()
+        self.desktop_rows.setSpacing(8)
+        p.addLayout(self.desktop_rows)
+        self.desktop_note = text("", "subtle")
+        p.addWidget(self.desktop_note)
+        p.addStretch()
+
+    def list_desktops(self):
+        """Show one row per cloud desktop this account may open."""
+        choices = self.desktop_choices()
+        if not self.portal:
+            # Not signed in: the server's default desktop can still be opened.
+            choices = [("Cloud desktop", True)]
+        shown = [(name, str(target)) for name, target in choices]
+        if getattr(self, "desktops_shown", None) == shown:
+            return
+        self.desktops_shown = shown
+        while self.desktop_rows.count():
+            item = self.desktop_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for name, target in choices:
+            card = W.QFrame()
+            card.setObjectName("card")
+            line_ = W.QHBoxLayout(card)
+            line_.setContentsMargins(14, 10, 10, 10)
+            label = text(name, "section")
+            line_.addWidget(label, 1)
+            open_ = button("Open  ↗", lambda _=False, t=target: self.open_site(t), True)
+            open_.setAccessibleName("Open " + name)
+            line_.addWidget(open_)
+            self.desktop_rows.addWidget(card)
+        self.desktop_note.setText(
+            ""
+            if choices and self.portal
+            else "Sign in to see every cloud desktop you may open."
+            if not self.portal
+            else "This account has no cloud desktop to open."
+        )
 
     def desktop_choices(self):
         """Cloud desktops this account may open, as (name, address path)."""
@@ -1117,14 +1166,6 @@ class Window(W.QWidget if W else object):
             menu.addAction(name).triggered.connect(
                 lambda _=False, t=target: self.open_site(t)
             )
-
-    def choose_desktop(self):
-        choices = self.desktop_choices()
-        if len(choices) < 2:
-            return self.open_site(choices[0][1] if choices else True)
-        menu = W.QMenu(self)
-        self.fill_desktops(menu)
-        menu.exec(self.desktop.mapToGlobal(self.desktop.rect().topLeft()))
 
     def open_site(self, desktop=False):
         if desktop and self.portal and not self.profile.get("desktop"):
@@ -1799,7 +1840,7 @@ class Window(W.QWidget if W else object):
         self.local_btn.setEnabled(not browser)
         if not item:
             self.source_text.setText(
-                "Browser-only mode. Open the dashboard or desktop from the sidebar."
+                "Browser-only mode. Open the dashboard from the sidebar, or a desktop under Cloud desktops."
                 if browser
                 else "No shared folders available. Add a folder from this PC or check dashboard storage settings."
                 if self.portal

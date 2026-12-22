@@ -11,7 +11,15 @@ from starlette.exceptions import HTTPException
 from .accounts import transaction
 from .applications import Catalog
 from .common import label
-from .desktop_spec import BUS, CONTROL, LIMIT, check_limits, prefix, valid_id
+from .desktop_spec import (
+    BUS,
+    CONTROL,
+    LIMIT,
+    check_limits,
+    prefix,
+    read_small,
+    valid_id,
+)
 
 
 def manager(request):
@@ -128,7 +136,7 @@ class Desktops:
             if item.get("deleted") or not item["options"].get("software"):
                 continue
             try:
-                found = json.loads((BUS / key / "packages.json").read_text()[:32768])
+                found = json.loads(read_small(BUS / key / "packages.json", 32768))
                 options = self.catalog.options(
                     dict(
                         item["options"],
@@ -211,7 +219,7 @@ class Desktops:
         progress = self.progress
         if progress:
             try:
-                note = (BUS / progress["id"] / "install.txt").read_text()[:240]
+                note = read_small(BUS / progress["id"] / "install.txt", 960)[:240]
                 if note != "Ready":
                     progress = dict(progress, step=note)
             except OSError:
@@ -236,7 +244,7 @@ class Desktops:
             return None
         options = self.items["main"]["options"]
         try:
-            probe = json.loads((BUS / "main" / "graphics-status.json").read_text())
+            probe = json.loads(read_small(BUS / "main" / "graphics-status.json", 65536))
         except (OSError, ValueError):
             probe = None
         return dict(
@@ -321,11 +329,20 @@ class Desktops:
             self.pending = None
             self.lock.release()
 
-    def change(self, body):
+    def change(self, body, limit=None):
+        """Apply one desktop action.
+
+        limit, for a request made by a cloud desktop, takes the request and
+        the current desktops and returns the request it is allowed to make.
+        It runs here, under the lock, so it always judges the state the
+        change is applied to and not one read a moment earlier.
+        """
         if not self.lock.acquire(timeout=2):
             raise HTTPException(409, "The desktop manager is busy. Try again shortly.")
         deferred = False
         try:
+            if limit:
+                body = limit(dict(body), self.items)
             self.refresh()
             op = body.get("op")
             self.last_error = ""

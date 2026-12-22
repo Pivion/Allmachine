@@ -56,7 +56,7 @@ def share(project, key, server, export):
         Name=name,
         Driver="local",
         DriverOpts=dict(
-            type="nfs", o=f"addr={server},nfsvers=4,rw,hard", device=":" + export
+            type="nfs", o=f"addr={server},nfsvers=4,rw,hard,nosuid,nodev", device=":" + export
         ),
         Labels={
             "lt.allmachine.project": project,
@@ -82,7 +82,7 @@ def probe(project, key, server, export):
         Name=f"{project}_nfsprobe-{key}",
         DriverOpts=dict(
             type="nfs",
-            o=f"addr={server},nfsvers=4,ro,soft,timeo=50,retrans=1",
+            o=f"addr={server},nfsvers=4,ro,soft,timeo=50,retrans=1,nosuid,nodev",
             device=":" + export,
         ),
         Labels={"lt.allmachine.project": project, NFS + ".probe": key},

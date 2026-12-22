@@ -17,6 +17,9 @@ function integrationControls(){
   $("#temporaryKind").hidden=!admin||!secure;
   if(installKind==="temporary"&&(!admin||!secure||editingDevice))installKind="client";
   const temporary=installKind==="temporary";
+  // The Windows client is installed with a PowerShell command and cannot yet
+  // offer the terminal, remote desktop or dashboard configuration.
+  const windows=installKind==="windows"&&!editingDevice;
   const cli=installKind==="cli", editing=!!editingDevice;
   const setup=admin&&secure&&($("#configureInstall").checked||temporary);
   $("#integrationsTitle").textContent=editing?"Configure "+editingDevice.name:"Integrations";
@@ -24,7 +27,9 @@ function integrationControls(){
     tab.setAttribute("aria-pressed",tab.dataset.kind===installKind);
     tab.disabled=editing;
   }
-  $("#integrationDownload").hidden=editing||setup;
+  $("#integrationDownload").hidden=editing||setup||windows;
+  $("#terminalRow").hidden=windows;
+  if(windows){installField("terminal").checked=false;installField("desktop").checked=false;installField("remote_config").checked=false;installField("remote_updates").checked=false;}
   $("#machineIdRow").hidden=temporary;
   $("#temporaryHours").hidden=!temporary;
   $("#startupRow").hidden=temporary;
@@ -33,7 +38,7 @@ function integrationControls(){
   $("#installSummary").textContent="Linux · Python 3.11+ · "+current.client_version;
   $("#personalize").hidden=!secure||!admin||editing||temporary;
   $("#deviceIdentity").hidden=editing;
-  $("#permissionsInstall").hidden=editing||temporary;
+  $("#permissionsInstall").hidden=editing||temporary||windows;
   $("#installConsent").hidden=editing;
   $("#installSettings").hidden=!setup&&!editing;
   for(const key of ["id","name"]){
@@ -47,12 +52,13 @@ function integrationControls(){
     "Single use · Run it within 60 minutes while you stay signed in. Send it privately: whoever runs it registers that computer.":
     "Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.";
   if(cli)installField("desktop").checked=false;
-  $("#guiOnly").hidden=cli;
-  $("#startupLabel").textContent=cli?"Start with systemd user services":"Start at desktop login";
+  $("#guiOnly").hidden=cli||windows;
+  $("#startupLabel").textContent=cli?"Start with systemd user services":windows?"Start when signing in to Windows":"Start at desktop login";
   $("#machineSettings").hidden=editing||!admin;
   $("#copyInstall").hidden=!secure;
   $("#copyInstall").textContent=editing?"Save configuration":temporary?"Copy temporary command":"Copy install command";
-  $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":temporary?
+  $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":
+    windows?"Run the command in PowerShell on the Windows PC, as the person who will use it. It installs for that user only, without administrator rights, and needs Python 3.11 or newer, which it can fetch with winget. Find Allmachine in the Start menu.":temporary?
     "Run in a terminal on the computer, as the Linux user to work as. It needs Python 3.11+, installs nothing and leaves nothing behind. The computer appears under Machines until it ends: Ctrl+C there, the time above, or End now on its card. It gets no access to the dashboard or to cloud desktops.":editing?
     "The client applies changes on its next check. Disabling access can close an active session.":
     (cli?(setup?"Starts a systemd user service where available. ":"")+"Use allmachine config-menu over SSH to manage this server.":
@@ -95,10 +101,14 @@ integrationForm.onsubmit=async event=>{
     const link=await request("install-link",{kind:installKind,setup});
     if(serial!==installSerial||!integrationDialog.open)return;
     const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
-    const cmd="curl -fsS --proto '=https' -H "+quote("Authorization: Allmachine-Install "+link.token)+" "+quote(link.url)+" | sh";
+    // PowerShell doubles a quote inside quotes; the token and address have none.
+    const single=s=>"'"+s.replaceAll("'","''")+"'";
+    const cmd=installKind==="windows"?
+      "irm "+single(link.url)+" -Headers @{Authorization="+single("Allmachine-Install "+link.token)+"} | iex":
+      "curl -fsS --proto '=https' -H "+quote("Authorization: Allmachine-Install "+link.token)+" "+quote(link.url)+" | sh";
     $("#installCommand").textContent=cmd;
     $("#installResult").hidden=false;
-    try{await navigator.clipboard.writeText(cmd);note.textContent=installKind==="temporary"?"Copied. Run it in a terminal on the computer to use.":"Copied. Paste into the target machine’s terminal.";}
+    try{await navigator.clipboard.writeText(cmd);note.textContent=installKind==="temporary"?"Copied. Run it in a terminal on the computer to use.":installKind==="windows"?"Copied. Paste into PowerShell on the Windows PC.":"Copied. Paste into the target machine’s terminal.";}
     catch{note.textContent="Select and copy the command below.";}
     if(serial===installSerial){note.hidden=false;$("#installCommand").scrollIntoView({block:"nearest"});}
   }catch(error){note.textContent=error.message;note.hidden=false;}

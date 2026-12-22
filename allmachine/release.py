@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.19.1"
+SERVER_VERSION = "0.20.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.20.0",
+        (
+            "Integrations has a Windows option: a PowerShell command that installs the Windows client for one user, without administrator rights, and can register the PC during installation.",
+            "The Windows client so far has its window and tray, registration, agent commands and start at sign-in. Folders, the remote terminal and remote desktop are not available on Windows yet.",
+        ),
+    ),
     (
         "0.19.1",
         (

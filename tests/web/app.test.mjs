@@ -207,3 +207,26 @@ test("Integrations lists the Proxmox hosts and each desktop's permissions on the
   assert.equal(web.$("#proxmoxHosts").children[0].textContent, "Add a Proxmox host");
   assert.equal(web.$("#proxmoxForm").hidden, true);
 });
+
+test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
+  const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
+  web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
+  web.run('installKind="windows";integrationControls()');
+  assert.equal(web.$("#terminalRow").hidden, true);
+  assert.equal(web.$("#guiOnly").hidden, true);
+  assert.equal(web.$("#permissionsInstall").hidden, true);
+  assert.equal(web.$("#integrationDownload").hidden, true);
+  assert.equal(web.$("#startupLabel").textContent, "Start when signing in to Windows");
+  assert.match(web.$("#installHelp").textContent, /PowerShell/);
+  web.reply(200, {url: "https://work.example.org/api/install", token: "tok-123"});
+  web.$("#integrationsDialog").open = true;
+  await web.$("#integrationForm").onsubmit({preventDefault() {}});
+  assert.equal(
+    web.$("#installCommand").textContent,
+    "irm 'https://work.example.org/api/install' -Headers @{Authorization='Allmachine-Install tok-123'} | iex",
+  );
+  assert.equal(web.sent[0].body.kind, "windows");
+  // The temporary option still has its own text.
+  web.run('installKind="temporary";integrationControls()');
+  assert.match(web.$("#installHelp").textContent, /installs nothing/);
+});

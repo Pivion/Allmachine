@@ -143,6 +143,30 @@ def launch(config):
 
 
 WINDOWS = os.name == "nt"
+# The system this client runs on, as its texts name it.
+SYSTEM = "Windows" if WINDOWS else "Linux"
+
+
+def config_dir():
+    """Where this user's settings and registration are kept."""
+    if WINDOWS:
+        roaming = os.environ.get("APPDATA") or str(Path.home() / "AppData/Roaming")
+        return Path(roaming) / "Allmachine"
+    return Path.home() / ".config/allmachine"
+
+
+def app_dir():
+    """Where the installed client and what it downloads live."""
+    if WINDOWS:
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")
+        return Path(local) / "Allmachine"
+    return Path.home() / ".local/share/allmachine"
+
+
+def console():
+    """The terminal a person is sitting at, for a question only they may answer."""
+    names = ("CONOUT$", "CONIN$") if WINDOWS else ("/dev/tty", "/dev/tty")
+    return open(names[0], "w", encoding="utf-8"), open(names[1], encoding="utf-8")
 
 
 def private_json(path, data):
@@ -540,11 +564,13 @@ STATE = None
 
 
 def data_dir():
-    return STATE / "data" if STATE else Path.home() / ".local/share/allmachine"
+    return STATE / "data" if STATE else app_dir()
 
 
 def state_dir():
-    return STATE / "state" if STATE else Path.home() / ".local/state/allmachine"
+    if STATE:
+        return STATE / "state"
+    return app_dir() / "state" if WINDOWS else Path.home() / ".local/state/allmachine"
 
 
 def tools_dir():
@@ -796,7 +822,7 @@ def local_folder(root):
         raise ValueError(
             "Select a specific local folder with a short name. The whole home folder cannot be shared."
         )
-    prefs = Path.home() / ".config/allmachine/preferences.json"
+    prefs = config_dir() / "preferences.json"
     link_folders = [Path.home() / DEFAULT_LINK_FOLDER]
     if prefs.exists():
         custom = json.loads(prefs.read_text()).get("shortcut_folder")
@@ -1571,7 +1597,7 @@ def provision(path, kind, target, prepare=None, approved=False):
     """
     from .common import device_settings
 
-    if os.geteuid() == 0:
+    if not WINDOWS and os.geteuid() == 0:
         raise ValueError("Install and run Allmachine as an unprivileged user.")
     if target.exists() or target.is_symlink():
         raise ValueError(
@@ -1606,7 +1632,7 @@ def provision(path, kind, target, prepare=None, approved=False):
     )
     if use["commands"] or use["terminal"] or use["desktop"]:
         print(
-            "Remote access allows control of this Linux account, including files outside projects.",
+            f"Remote access allows control of this {SYSTEM} account, including files outside projects.",
             flush=True,
         )
     if use["remote_updates"]:
@@ -1618,7 +1644,7 @@ def provision(path, kind, target, prepare=None, approved=False):
         print(
             "Dashboard administrators can change settings later, including automatic startup, monitoring, unrestricted agent commands, remote terminal"
             + (" and desktop control" if kind == "client" else "")
-            + ", even if currently off. This grants access to this Linux account. Folder controls can connect shared folders and publish subfolders of locally approved parents.",
+            + f", even if currently off. This grants access to this {SYSTEM} account. Folder controls can connect shared folders and publish subfolders of locally approved parents.",
             flush=True,
         )
     if approved:
@@ -1635,10 +1661,8 @@ def provision(path, kind, target, prepare=None, approved=False):
         )
     ):
         try:
-            with (
-                open("/dev/tty", "w", encoding="utf-8") as tty,
-                open("/dev/tty", "r", encoding="utf-8") as reply,
-            ):
+            out, answer = console()
+            with out as tty, answer as reply:
                 tty.write(
                     "Approve these settings on this machine? Type yes to continue: "
                 )
@@ -1649,8 +1673,11 @@ def provision(path, kind, target, prepare=None, approved=False):
             raise ValueError(
                 "Run from an interactive terminal to approve these permissions."
             ) from exc
-    if (use["terminal"] or use["remote_config"]) and (
-        missing := terminal_requirements()
+    # On Windows the terminal and desktop are not built yet: nothing to prepare.
+    if (
+        not WINDOWS
+        and (use["terminal"] or use["remote_config"])
+        and (missing := terminal_requirements())
     ):
         setup_tools(missing, terminal=True, screen=True)
     if prepare and (use["desktop"] or use["remote_config"]):
@@ -1761,6 +1788,15 @@ def launcher_running(config, base):
     """
     try:
         pid = int((config / "launcher.lock").read_text().split()[0])
+        if WINDOWS:
+            listed = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            ).stdout.lower()
+            return f'"{pid}"' in listed and "python" in listed
         folder = Path("/proc") / str(pid)
         return folder.stat().st_uid == os.getuid() and os.fsencode(
             str(base / "run.py")
@@ -1771,14 +1807,19 @@ def launcher_running(config, base):
 
 def setup_gui(path):
     home = Path.home()
-    base = home / ".local/share/allmachine"
-    config = home / ".config/allmachine"
+    base = app_dir()
+    config = config_dir()
     if launcher_running(config, base):
         raise ValueError(
-            "Quit the current client with allmachine quit before enrolling this computer."
+            "Quit Allmachine from its tray icon before enrolling this computer."
+            if WINDOWS
+            else "Quit the current client with allmachine quit before enrolling this computer."
         )
     machine = provision(
-        path, "client", config / "machine.json", prepare=prepare_graphical_tools
+        path,
+        "client",
+        config / "machine.json",
+        prepare=None if WINDOWS else prepare_graphical_tools,
     )
     settings = machine["managed"]["settings"]
     prefs = config / "preferences.json"
@@ -1794,11 +1835,18 @@ def setup_gui(path):
     )
     private_json(prefs, values)
     gui_autostart(settings["autostart"])
-    py = base / "venv/bin/python"
+    if WINDOWS:
+        py = base / "venv/Scripts/pythonw.exe"
+        detached = dict(
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        py = base / "venv/bin/python"
+        detached = dict(start_new_session=True)
     subprocess.Popen(
         [str(py) if py.is_file() else sys.executable, str(base / "run.py")],
         cwd=home,
-        start_new_session=True,
+        **detached,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1812,7 +1860,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 def windows_start_command(base=None, python=None):
     """What starts the client on Windows without a console window."""
     base = Path(base or Path(__file__).resolve().parents[1])
-    python = Path(python or sys.executable)
+    own = base / "venv/Scripts/pythonw.exe"
+    python = Path(python or (own if own.is_file() else sys.executable))
     windowed = python.with_name("pythonw.exe")
     return f'"{windowed if windowed.is_file() else python}" "{base / "run.py"}"'
 

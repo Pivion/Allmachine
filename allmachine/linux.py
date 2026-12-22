@@ -4193,7 +4193,7 @@ class Window(W.QWidget if W else object):
 def run():
     base = Path(__file__).resolve().parents[1]
     site = json.loads((base / "site.json").read_text())
-    folder = Path.home() / ".config/allmachine"
+    folder = client.config_dir()
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
     if W is None:
         from tkinter import messagebox

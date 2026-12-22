@@ -138,6 +138,23 @@ class PortableClient(unittest.TestCase):
             self.assertEqual(linux.wording(kept), kept)
             self.assertIsNone(linux.wording(None))
 
+    def test_settings_and_program_folders_follow_the_system(self):
+        from pathlib import Path
+
+        from allmachine import client
+
+        with patch.object(client, "WINDOWS", False):
+            self.assertEqual(client.config_dir(), Path.home() / ".config/allmachine")
+            self.assertEqual(client.app_dir(), Path.home() / ".local/share/allmachine")
+        roaming, local = str(Path("/tmp/r")), str(Path("/tmp/l"))
+        with patch.object(client, "WINDOWS", True), patch.dict(
+            "os.environ", {"APPDATA": roaming, "LOCALAPPDATA": local}
+        ):
+            self.assertEqual(client.config_dir(), Path(roaming) / "Allmachine")
+            self.assertEqual(client.app_dir(), Path(local) / "Allmachine")
+            self.assertEqual(client.data_dir(), Path(local) / "Allmachine")
+            self.assertEqual(client.tools_dir(), Path(local) / "Allmachine" / "transport")
+
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client
 

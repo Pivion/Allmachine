@@ -332,6 +332,8 @@ def install_script(kind, payload, config=None, approved=False):
     sits at its terminal, so the settings are approved on the command line
     instead of being typed there.
     """
+    if kind == "windows":
+        return windows_install_script(payload, config)
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     stage = (
@@ -394,4 +396,105 @@ pathlib.Path("client.pyz").write_bytes(data)' <<'ALLMACHINE_PAYLOAD'
     {stage}
 }}
 install_allmachine
+"""
+
+
+def windows_install_script(payload, config=None):
+    """The same installation for Windows, as a PowerShell script.
+
+    Per user, without administrator rights: the client goes to
+    %LOCALAPPDATA%\\Allmachine with a Python environment of its own. All
+    bytes are verified before anything is unpacked.
+    """
+    encoded = base64.encodebytes(payload).decode("ascii")
+    digest = hashlib.sha256(payload).hexdigest()
+    profile = ""
+    if config:
+        profile = base64.b64encode(json.dumps(config).encode()).decode()
+    return f"""$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Install-Allmachine {{
+    function Test-Python($exe) {{
+        if (-not $exe -or -not (Test-Path $exe) -or $exe -like '*\\WindowsApps\\*') {{ return $false }}
+        & $exe -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>$null
+        return $LASTEXITCODE -eq 0
+    }}
+    function Find-Python {{
+        $found = @()
+        foreach ($name in 'python.exe', 'python3.exe') {{
+            $found += @(Get-Command $name -All -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Source }})
+        }}
+        foreach ($root in "$env:LOCALAPPDATA\\Programs\\Python", $env:ProgramFiles) {{
+            $found += @(Get-ChildItem "$root\\Python3*\\python.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object {{ $_.FullName }})
+        }}
+        foreach ($exe in $found) {{ if (Test-Python $exe) {{ return $exe }} }}
+        return $null
+    }}
+    $python = Find-Python
+    if (-not $python) {{
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {{
+            throw 'Install Python 3.11 or newer from python.org, then copy a fresh install command.'
+        }}
+        Write-Host 'Python 3.11 or newer is needed. Installing Python 3.12 for this user with winget.'
+        winget install --id Python.Python.3.12 -e --source winget --scope user --silent --accept-package-agreements --accept-source-agreements | Out-Null
+        $python = Find-Python
+        if (-not $python) {{ throw 'Python could not be installed. Install Python 3.11 or newer, then copy a fresh install command.' }}
+    }}
+    $payload = @'
+{encoded}'@
+    $bytes = [Convert]::FromBase64String(($payload -replace '\\s', ''))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLower()
+    if ($hash -ne '{digest}') {{ throw 'Incomplete Allmachine download' }}
+    $app = Join-Path $env:LOCALAPPDATA 'Allmachine'
+    $work = Join-Path $env:TEMP ('allmachine-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {{
+        [IO.File]::WriteAllBytes("$work\\client.zip", $bytes)
+        Expand-Archive -Path "$work\\client.zip" -DestinationPath $work
+        $source = Join-Path $work 'Allmachine'
+        New-Item -ItemType Directory -Force -Path $app | Out-Null
+        Copy-Item (Join-Path $source 'allmachine') $app -Recurse -Force
+        foreach ($name in 'site.json', 'run.py', 'LICENSE') {{
+            if (Test-Path (Join-Path $source $name)) {{ Copy-Item (Join-Path $source $name) $app -Force }}
+        }}
+        $own = Join-Path $app 'venv\\Scripts\\python.exe'
+        if (-not (Test-Path $own)) {{
+            Write-Host 'Setting up Qt for Python in a private environment.'
+            & $python -m venv (Join-Path $app 'venv')
+            if ($LASTEXITCODE -ne 0) {{ throw 'The Python environment could not be created.' }}
+        }}
+        & $own -m pip install --quiet --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1'
+        if ($LASTEXITCODE -ne 0) {{ throw 'Qt for Python could not be installed. Check the internet connection and try again.' }}
+        $windowed = Join-Path $app 'venv\\Scripts\\pythonw.exe'
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Allmachine.lnk'))
+        $link.TargetPath = $windowed
+        $link.Arguments = '"' + (Join-Path $app 'run.py') + '"'
+        $link.WorkingDirectory = $app
+        $link.Description = 'Allmachine'
+        $link.Save()
+        Write-Host 'Installed Allmachine in your Start menu.'
+        $profile64 = '{profile}'
+        Push-Location $app
+        try {{
+            if ($profile64) {{
+                $setup = Join-Path $work 'setup.json'
+                [IO.File]::WriteAllBytes($setup, [Convert]::FromBase64String($profile64))
+                $env:ALLMACHINE_SETUP = $setup
+                & $own -c 'import os; from allmachine.client import setup_gui; setup_gui(os.environ[''ALLMACHINE_SETUP''])'
+                if ($LASTEXITCODE -ne 0) {{ throw 'This computer was not registered. The client is installed; register it under Preferences.' }}
+            }} else {{
+                Start-Process -FilePath $windowed -ArgumentList ('"' + (Join-Path $app 'run.py') + '"') -WorkingDirectory $app
+                Write-Host 'Allmachine started. Register this computer under Preferences.'
+            }}
+        }} finally {{
+            Pop-Location
+            Remove-Item Env:ALLMACHINE_SETUP -ErrorAction SilentlyContinue
+        }}
+    }} finally {{
+        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+}}
+Install-Allmachine
 """

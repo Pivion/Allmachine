@@ -235,6 +235,39 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("time", late.ended)
         self.assertEqual(late.folders.available(), [])
 
+    def test_windows_gets_a_powershell_installer_with_the_same_guarantees(self):
+        import hashlib
+        import re
+
+        headers = self.download(dict(kind="windows"))
+        raw = self.browser.get("/api/install", headers=headers)
+        self.assertEqual(raw.status_code, 200)
+        text = raw.text
+        self.assertIn("function Install-Allmachine", text)
+        self.assertNotIn("#!/bin/sh", text)
+        self.assertNotIn(KEY, text)
+        # Every byte is checked before anything is unpacked.
+        blob = text.split("$payload = @'\n")[1].split("'@")[0]
+        payload = base64.b64decode(blob)
+        self.assertIn("'" + hashlib.sha256(payload).hexdigest() + "'", text)
+        names = ZipFile(io.BytesIO(payload)).namelist()
+        self.assertIn("Allmachine/allmachine/linux.py", names)
+        self.assertIn("Allmachine/run.py", names)
+        self.assertIn("$profile64 = ''", text)
+        self.assertEqual(self.browser.get("/api/install", headers=headers).status_code, 403)
+        # Registered during installation: the same one-use profile, as the graphical client.
+        wanted = self.profile(commands=True, autostart=True)
+        headers = self.download(dict(kind="windows", setup=wanted))
+        text = self.browser.get("/api/install", headers=headers).text
+        data = json.loads(base64.b64decode(re.search(r"\$profile64 = '([A-Za-z0-9+/=]+)'", text)[1]))
+        self.assertEqual((data["kind"], data["id"], data["server"]), ("client", "new-machine", URL))
+        claim = dict(code=data.pop("code"), setup={k: v for k, v in data.items() if k != "server"})
+        self.assertEqual(self.post("device-enroll", claim, who=self.browser)["id"], "new-machine")
+        # What Windows cannot do yet is not offered.
+        for later in ("terminal", "desktop"):
+            other = dict(self.profile(**{later: True}), id="another")
+            self.post("install-link", dict(kind="windows", setup=other), 400)
+
     def test_install_authority_and_expiry(self):
         self.operator()
         self.post(

@@ -1124,7 +1124,7 @@ rm -f "$f"
             if not site.secure or not sites.permits("client_access", user):
                 raise HTTPException(403, "Use an authorized HTTPS dashboard.")
             kind = body.get("kind")
-            if kind not in ("client", "cli", "temporary"):
+            if kind not in ("client", "cli", "temporary", "windows"):
                 raise HTTPException(400, "Choose a client.")
             if kind == "temporary" and body.get("setup") is None:
                 raise HTTPException(400, "Check the temporary machine's settings.")
@@ -1146,7 +1146,15 @@ rm -f "$f"
                         403,
                         "Administrator access and a primary HTTPS address are required.",
                     )
-                setup = devices.options(kind, body["setup"])
+                # The Windows client is the graphical client on another system.
+                setup = devices.options("client" if kind == "windows" else kind, body["setup"])
+                if kind == "windows" and any(
+                    setup["settings"][name] for name in ("terminal", "desktop")
+                ):
+                    raise HTTPException(
+                        400,
+                        "The remote terminal and remote desktop are not available on Windows yet.",
+                    )
             # A temporary command is often sent to someone else to run.
             valid = TEMPORARY_COMMAND if kind == "temporary" else 600
             installers[digest(token)] = (now + valid, origin, digest(sid), kind, setup)

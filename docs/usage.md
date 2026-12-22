@@ -47,7 +47,9 @@ Each card is a registered computer. The server itself is not listed here; the pa
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
 - The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
 
-Machines are not added here. Open **Integrations**, pick **Wayland or Xorg** or **Headless** and run the install command on the computer, or register it under **Preferences → Registration** in its client.
+Machines are not added here. Open **Integrations**, pick **Wayland or Xorg**, **Headless** or **Windows** and run the install command on the computer, or register it under **Preferences → Registration** in its client.
+
+The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program) and start at sign-in. Folders, the remote terminal and remote desktop are not available on Windows yet, and their pages say so. The **Windows** install command is pasted into PowerShell; it installs for that user only, without administrator rights, into `%LOCALAPPDATA%\Allmachine` with a Python environment of its own, and keeps settings in `%APPDATA%\Allmachine`. It needs Python 3.11 or newer and fetches Python 3.12 with `winget` if there is none.
 
 #### A temporary machine
 

@@ -2317,7 +2317,7 @@ class Window(W.QWidget if W else object):
                     return self.finish_quit(None)
                 self.close_shares()
                 self.lock.unlock()
-                os.execv(sys.executable, [sys.executable, str(self.base / "run.py")])
+                client.relaunch(self.base)
 
             def ready(info):
                 if op == "update" and not info:
@@ -4031,7 +4031,7 @@ class Window(W.QWidget if W else object):
         def restart(_):
             self.close_shares()
             self.lock.unlock()
-            os.execv(sys.executable, [sys.executable, str(self.base / "run.py")])
+            client.relaunch(self.base)
 
         def failed(exc):
             self.installing = False

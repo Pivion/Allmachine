@@ -28,7 +28,9 @@ function integrationControls(){
     tab.disabled=editing;
   }
   $("#integrationDownload").hidden=editing||setup||windows;
-  if(windows){installField("remote_config").checked=false;installField("remote_updates").checked=false;}
+  // The Windows client takes updates requested here, but not yet configuration.
+  $("#remoteConfigRow").hidden=windows;
+  if(windows)installField("remote_config").checked=false;
   $("#machineIdRow").hidden=temporary;
   $("#temporaryHours").hidden=!temporary;
   $("#startupRow").hidden=temporary;
@@ -37,7 +39,7 @@ function integrationControls(){
   $("#installSummary").textContent="Linux · Python 3.11+ · "+current.client_version;
   $("#personalize").hidden=!secure||!admin||editing||temporary;
   $("#deviceIdentity").hidden=editing;
-  $("#permissionsInstall").hidden=editing||temporary||windows;
+  $("#permissionsInstall").hidden=editing||temporary;
   $("#installConsent").hidden=editing;
   $("#installSettings").hidden=!setup&&!editing;
   for(const key of ["id","name"]){

@@ -268,6 +268,36 @@ class IntegrationTests(unittest.TestCase):
         both = dict(self.profile(terminal=True, desktop=True), id="another")
         self.download(dict(kind="windows", setup=both))
 
+    def test_packages_cut_from_the_client_still_define_everything_they_use(self):
+        """The headless and temporary packages are the client with sections
+        cut out. A name used in what is left but defined in what was cut only
+        fails when that line runs, on someone's server."""
+        import ast
+        import builtins
+
+        from allmachine import download
+
+        for desktop in (False, True):
+            package = download.cli_package(URL, desktop=desktop)
+            source = ZipFile(io.BytesIO(package[package.index(b"PK") :])).read("allmachine/client.py")
+            tree = ast.parse(source)
+            defined = set(dir(builtins)) | {"__file__"}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    defined.add(node.name)
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    defined.update(a.asname or a.name.split(".")[0] for a in node.names)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    defined.add(node.id)
+                elif isinstance(node, ast.arg):
+                    defined.add(node.arg)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    defined.add(node.name)
+            used = {
+                n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+            }
+            self.assertEqual(sorted(used - defined), [], "desktop sharing kept" if desktop else "headless")
+
     def test_install_authority_and_expiry(self):
         self.operator()
         self.post(

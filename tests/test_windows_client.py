@@ -231,6 +231,56 @@ class PortableClient(unittest.TestCase):
             self.assertEqual(links.add("Projects", dict(root="Z:/", mount="Z:/")), Path("Z:/"))
             self.assertEqual(client.Share("https://work.example.org", "a" * 64, "me").title, "Allmachine")
 
+    def test_a_saved_sign_in_is_written_and_read_back(self):
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import client
+
+        url = "https://work.example.org"
+        record = dict(id="k1", secret="s" * 64, server=url, user="me")
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder)
+            self.assertIsNone(client.saved_login(config, url))
+            client.private_json(client.login_path(config), record)
+            # Read on the system this runs on, by whatever rules it has for a private file.
+            self.assertEqual(client.saved_login(config, url, "me")["secret"], "s" * 64)
+            self.assertIsNone(client.saved_login(config, "https://other.example.org"))
+            self.assertIsNone(client.saved_login(config, url, "someone-else"))
+            client.forget_saved(config, record)
+            self.assertFalse(client.login_path(config).exists())
+
+    def test_an_update_replaces_the_six_files_and_keeps_nothing_half_done(self):
+        import hashlib
+        import io
+        import tempfile
+        from pathlib import Path
+        from zipfile import ZipFile
+
+        from allmachine import updates
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / "site.json").write_text("{}")
+            (base / "allmachine").mkdir()
+            for name in updates.MODULES:
+                (base / "allmachine" / name).write_text("OLD = 1\n")
+            packed = io.BytesIO()
+            with ZipFile(packed, "w") as archive:
+                for name in updates.MODULES:
+                    archive.writestr(name, "NEW = 2\n")
+            data = packed.getvalue()
+            info = dict(version="999.0.0", sha256=hashlib.sha256(data).hexdigest())
+            with patch.object(updates, "read", return_value=data):
+                updates.install("https://work.example.org", info, base)
+            self.assertEqual(sorted(p.name for p in (base / "allmachine").iterdir()), sorted(updates.MODULES))
+            self.assertEqual((base / "allmachine" / "client.py").read_text(), "NEW = 2\n")
+            self.assertEqual(sorted(p.name for p in base.iterdir()), ["allmachine", "site.json"])
+            # A package that is not the announced one changes nothing.
+            with patch.object(updates, "read", return_value=data + b"x"), self.assertRaises(ValueError):
+                updates.install("https://work.example.org", info, base)
+            self.assertEqual((base / "allmachine" / "client.py").read_text(), "NEW = 2\n")
+
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client
 

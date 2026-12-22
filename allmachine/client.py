@@ -46,6 +46,54 @@ from .common import (
 )
 from .updates import VERSION, DirectOnly
 
+# What differs between Linux and Windows. Kept above everything else: the
+# headless package is this file with later sections cut out.
+WINDOWS = os.name == "nt"
+# The system this client runs on, as its texts name it.
+SYSTEM = "Windows" if WINDOWS else "Linux"
+
+
+def relaunch(base):
+    """Start the client again from its files on disk and leave this copy.
+
+    After an update the code in memory is the old one. Linux replaces the
+    running program in place. Windows has no such thing: there a new one is
+    started on its own and this one ends.
+    """
+    if not WINDOWS:
+        os.execv(sys.executable, [sys.executable, str(Path(base) / "run.py")])
+    subprocess.Popen(
+        [sys.executable, str(Path(base) / "run.py")],
+        cwd=str(base),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+    )
+    os._exit(0)
+
+
+def config_dir():
+    """Where this user's settings and registration are kept."""
+    if WINDOWS:
+        roaming = os.environ.get("APPDATA") or str(Path.home() / "AppData/Roaming")
+        return Path(roaming) / "Allmachine"
+    return Path.home() / ".config/allmachine"
+
+
+def app_dir():
+    """Where the installed client and what it downloads live."""
+    if WINDOWS:
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")
+        return Path(local) / "Allmachine"
+    return Path.home() / ".local/share/allmachine"
+
+
+def console():
+    """The terminal a person is sitting at, for a question only they may answer."""
+    names = ("CONOUT$", "CONIN$") if WINDOWS else ("/dev/tty", "/dev/tty")
+    return open(names[0], "w", encoding="utf-8"), open(names[1], encoding="utf-8")
+
 
 def launch(config):
     import tkinter as tk
@@ -140,33 +188,6 @@ def launch(config):
         ttk.Button(bar, text="Preferences", command=change).pack(side="left")
     root.mainloop()
     return bool(prefs)
-
-
-WINDOWS = os.name == "nt"
-# The system this client runs on, as its texts name it.
-SYSTEM = "Windows" if WINDOWS else "Linux"
-
-
-def config_dir():
-    """Where this user's settings and registration are kept."""
-    if WINDOWS:
-        roaming = os.environ.get("APPDATA") or str(Path.home() / "AppData/Roaming")
-        return Path(roaming) / "Allmachine"
-    return Path.home() / ".config/allmachine"
-
-
-def app_dir():
-    """Where the installed client and what it downloads live."""
-    if WINDOWS:
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData/Local")
-        return Path(local) / "Allmachine"
-    return Path.home() / ".local/share/allmachine"
-
-
-def console():
-    """The terminal a person is sitting at, for a question only they may answer."""
-    names = ("CONOUT$", "CONIN$") if WINDOWS else ("/dev/tty", "/dev/tty")
-    return open(names[0], "w", encoding="utf-8"), open(names[1], encoding="utf-8")
 
 
 def private_json(path, data):
@@ -289,16 +310,23 @@ def login_path(config):
 
 def saved_login(config, server, user=None, machine=None):
     """Only read a regular, user-private file for the exact trusted origin."""
+    path = login_path(config)
     try:
-        fd = os.open(login_path(config), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if WINDOWS:
+            # The settings folder is the person's own on Windows, by its place
+            # in the profile. A link standing in for the file is not followed.
+            if os.lstat(path).st_file_attributes & 0x400:
+                raise ValueError("Check the saved client sign-in: it is a link.")
+            fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+        else:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
+            or (not WINDOWS and (info.st_uid != os.getuid() or info.st_mode & 0o077))
             or info.st_size > 4096
         ):
             raise ValueError("Check permissions on the saved client sign-in.")
@@ -2555,7 +2583,7 @@ def display_choice(machine, *, create=False):
             raise ValueError("The display settings directory must not be a symlink.")
         if directory.exists():
             info = directory.stat()
-            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            if not WINDOWS and (info.st_uid != os.getuid() or info.st_mode & 0o077):
                 raise ValueError("The display settings directory must be private.")
     return state / "tigervnc" / "restoretoken"
 

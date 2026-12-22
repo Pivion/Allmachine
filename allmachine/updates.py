@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.13.1",
+        (
+            "Signing in works in the Windows client: it failed with an error about O_NOFOLLOW.",
+            "The Windows client restarts properly after installing an update.",
+            "Headless Linux: the remote terminal and installing with registration work again. They were broken in 0.9.3 to 0.13.0.",
+        ),
+    ),
     (
         "0.13.0",
         (
@@ -207,7 +215,7 @@ def read(origin, endpoint, limit):
         Request(
             address + "/api/" + endpoint,
             headers={
-                "User-Agent": f"Allmachine-Launcher/{VERSION} (Linux)",
+                "User-Agent": f"Allmachine-Launcher/{VERSION} ({'Windows' if os.name == 'nt' else 'Linux'})",
                 PROTOCOL_HEADER: str(PROTOCOL),
                 "Accept": "application/json, application/zip",
             },
@@ -284,7 +292,7 @@ def install(origin, info, base):
         or target.is_symlink()
         or any(p.name not in (*MODULES, "__pycache__") for p in target.iterdir())
     ):
-        raise ValueError("Install the standard Linux client before updating.")
+        raise ValueError("Install the standard client from the dashboard before updating.")
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         staged = Path(tmp) / "new"
         staged.mkdir()

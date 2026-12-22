@@ -11,35 +11,49 @@ function clearInstaller(){
 }
 function integrationControls(){
   clearInstaller();
-  const cli=installKind==="cli", editing=!!editingDevice;
   const admin=current.me.role==="admin"&&!current.demo;
   const secure=location.protocol==="https:"&&!current.demo;
-  const setup=admin&&secure&&$("#configureInstall").checked;
+  // A temporary machine is always set up here, by an administrator, over HTTPS.
+  $("#temporaryKind").hidden=!admin||!secure;
+  if(installKind==="temporary"&&(!admin||!secure||editingDevice))installKind="client";
+  const temporary=installKind==="temporary";
+  const cli=installKind==="cli", editing=!!editingDevice;
+  const setup=admin&&secure&&($("#configureInstall").checked||temporary);
   $("#integrationsTitle").textContent=editing?"Configure "+editingDevice.name:"Integrations";
   for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
     tab.setAttribute("aria-pressed",tab.dataset.kind===installKind);
     tab.disabled=editing;
   }
   $("#integrationDownload").hidden=editing||setup;
+  $("#machineIdRow").hidden=temporary;
+  $("#temporaryHours").hidden=!temporary;
+  $("#startupRow").hidden=temporary;
   $("#download").href=cli?"/api/cli":"/api/client";
   $("#download").textContent=cli?"Download CLI":"Download Linux client";
   $("#installSummary").textContent="Linux · Python 3.11+ · "+current.client_version;
-  $("#personalize").hidden=!secure||!admin||editing;
+  $("#personalize").hidden=!secure||!admin||editing||temporary;
   $("#deviceIdentity").hidden=editing;
-  $("#permissionsInstall").hidden=editing;
+  $("#permissionsInstall").hidden=editing||temporary;
   $("#installConsent").hidden=editing;
   $("#installSettings").hidden=!setup&&!editing;
   for(const key of ["id","name"]){
-    installField(key).required=setup&&!editing;
-    installField(key).disabled=!setup||editing;
+    installField(key).required=setup&&!editing&&!(temporary&&key==="id");
+    installField(key).disabled=!setup||editing||(temporary&&key==="id");
   }
+  $("#installConsent").textContent=temporary?
+    "The person at that computer is shown what you chose and has to type yes. One command per computer.":
+    "Approve remote access on the destination machine. Use one command per machine.";
+  $("#installValidity").textContent=temporary?
+    "Single use · Run it within 60 minutes while you stay signed in. Send it privately: whoever runs it registers that computer.":
+    "Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.";
   if(cli)installField("desktop").checked=false;
   $("#guiOnly").hidden=cli;
   $("#startupLabel").textContent=cli?"Start with systemd user services":"Start at desktop login";
   $("#machineSettings").hidden=editing||!admin;
   $("#copyInstall").hidden=!secure;
-  $("#copyInstall").textContent=editing?"Save configuration":"Copy install command";
-  $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":editing?
+  $("#copyInstall").textContent=editing?"Save configuration":temporary?"Copy temporary command":"Copy install command";
+  $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":temporary?
+    "Run in a terminal on the computer, as the Linux user to work as. It needs Python 3.11+, installs nothing and leaves nothing behind. The computer appears under Machines until it ends: Ctrl+C there, the time above, or End now on its card. It gets no access to the dashboard or to cloud desktops.":editing?
     "The client applies changes on its next check. Disabling access can close an active session.":
     (cli?(setup?"Starts a systemd user service where available. ":"")+"Use allmachine config-menu over SSH to manage this server.":
     "Run the command in a terminal on the Linux desktop. Find Allmachine in the application menu.");
@@ -64,7 +78,7 @@ integrationForm.oninput=clearInstaller;
 integrationForm.onsubmit=async event=>{
   event.preventDefault();
   const serial=++installSerial;
-  const {id,name,remote_config,remote_updates,...services}=formValues(integrationForm);
+  const {id,name,hours,remote_config,remote_updates,...services}=formValues(integrationForm);
   const note=$("#integrationNotice");
   note.hidden=true;
   $("#copyInstall").disabled=true;
@@ -75,14 +89,16 @@ integrationForm.onsubmit=async event=>{
       await settings("Saved. Waiting for the client to apply changes.");
       return;
     }
-    const setup=$("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates}}:undefined;
+    const {metrics,commands,terminal,desktop,timeout}=services;
+    const setup=installKind==="temporary"?{name,hours:Number(hours),settings:{metrics,commands,terminal,desktop,timeout}}:
+      $("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates}}:undefined;
     const link=await request("install-link",{kind:installKind,setup});
     if(serial!==installSerial||!integrationDialog.open)return;
     const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
     const cmd="curl -fsS --proto '=https' -H "+quote("Authorization: Allmachine-Install "+link.token)+" "+quote(link.url)+" | sh";
     $("#installCommand").textContent=cmd;
     $("#installResult").hidden=false;
-    try{await navigator.clipboard.writeText(cmd);note.textContent="Copied. Paste into the target machine’s terminal.";}
+    try{await navigator.clipboard.writeText(cmd);note.textContent=installKind==="temporary"?"Copied. Run it in a terminal on the computer to use.":"Copied. Paste into the target machine’s terminal.";}
     catch{note.textContent="Select and copy the command below.";}
     if(serial===installSerial){note.hidden=false;$("#installCommand").scrollIntoView({block:"nearest"});}
   }catch(error){note.textContent=error.message;note.hidden=false;}

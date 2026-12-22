@@ -995,6 +995,279 @@ class Runtime:
         (CONFIG / "state.json").unlink(missing_ok=True)
 
 
+class NoFolders:
+    """A temporary machine connects and shares no folders."""
+
+    once = None
+    tunnels = {}
+    publishers = {}
+
+    def available(self):
+        return []
+
+    def mount(self, identity):
+        raise ValueError("No matching connected folder.")
+
+
+def duration(seconds):
+    seconds = max(0, int(seconds))
+    hours, minutes = seconds // 3600, seconds % 3600 // 60
+    if hours >= 48:
+        return f"{hours // 24} days"
+    if hours:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    return f"{max(1, minutes)} min"
+
+
+class TemporaryRuntime(Runtime):
+    """A machine that is registered only while this process runs.
+
+    Nothing is installed and nothing is saved in the home folder: the key
+    stays in memory and tools go to the folder the command was started in.
+    """
+
+    def __init__(self, machine, expires):
+        self.machine = machine
+        self.expires = expires
+        self.folders = NoFolders()
+        self.stop = threading.Event()
+        self.worker_thread = None
+        self.term_thread = None
+        self.screen_thread = None
+        self.screen = None
+        self.work_options = None
+        self.terminal_status = "Off"
+        self.worker_status = "Off"
+        self.desktop_status = "Off"
+        self.terminal_sudo = False
+        self.ended = "Ended here."
+
+    def apply(self):
+        super().apply()
+        wanted = options(self.machine)["desktop"] and not self.stop.is_set()
+        if not wanted or (self.screen_thread and self.screen_thread.is_alive()):
+            return
+        screen = self.screen = client.ScreenShare()
+
+        def share():
+            try:
+                screen.serve(
+                    self.machine, None, lambda msg: self.notify("desktop", msg)
+                )
+            except Exception as exc:
+                self.notify("desktop", str(exc))
+                # A desktop that cannot be shared stays off for this run.
+                self.machine["managed"]["settings"]["desktop"] = False
+
+        self.screen_thread = threading.Thread(target=share, daemon=True)
+        self.screen_thread.start()
+
+    def poll(self):
+        if time.time() >= self.expires:
+            self.ended = "The time set for this session is over."
+            self.stop.set()
+            return
+        try:
+            reply = client.Portal(self.machine["server"]).call(
+                "device-temporary",
+                dict(machine=self.machine["machine"], key=self.machine["token"]),
+            )
+            self.expires = min(self.expires, int(reply["expires"]))
+        except PermissionError:
+            self.ended = "The session was ended from the dashboard."
+            self.stop.set()
+
+    def run(self):
+        def leave(*_):
+            if self.stop.is_set():
+                # Asked twice: do not wait for a running command any longer.
+                self.goodbye()
+                os._exit(130)
+            self.stop.set()
+
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, leave)
+        self.apply()
+        next_poll = time.monotonic() + 12
+        while not self.stop.wait(1):
+            if time.monotonic() >= next_poll:
+                next_poll = time.monotonic() + 12
+                try:
+                    self.poll()
+                except (OSError, ValueError, KeyError) as exc:
+                    print("Server:", exc, flush=True)
+            if not self.stop.is_set():
+                self.apply()
+
+    def close(self):
+        self.stop.set()
+        if self.screen:
+            self.screen.stop()
+        if self.screen_thread:
+            self.screen_thread.join(8)
+        self.stop_terminal()
+        self.stop_worker()
+        self.goodbye()
+
+    def goodbye(self):
+        try:
+            # Tell the server now, so the machine does not linger as offline.
+            client.Portal(self.machine["server"]).call(
+                "device-temporary",
+                dict(
+                    op="end",
+                    machine=self.machine["machine"],
+                    key=self.machine["token"],
+                ),
+            )
+        except (OSError, ValueError, PermissionError):
+            pass
+
+
+def temporary_tools(use, server):
+    """Get what the chosen services need into the session's own folder.
+
+    Nothing here asks for administrator rights or changes the system. A
+    service whose tools cannot be had this way is left out, with the reason.
+    """
+    left_out = {}
+    need = set()
+    if use["terminal"]:
+        need.update(client.terminal_requirements())
+    if use["desktop"] and not client.websocket_client():
+        need.add("websockets")
+    if need:
+        print("Fetching " + " and ".join(sorted(need)) + " into this session’s folder.", flush=True)
+        try:
+            import venv
+
+            venv.create(client.tools_dir(), with_pip=True)
+            subprocess.run(
+                [
+                    str(client.tools_dir() / "bin/python"),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--quiet",
+                    "--disable-pip-version-check",
+                    "websockets==15.0.1",
+                    *(["terminado==0.19.0"] if "terminado" in need else []),
+                ],
+                check=True,
+                timeout=240,
+            )
+            importlib.invalidate_caches()
+        except (ImportError, OSError, subprocess.SubprocessError):
+            pass
+    if use["terminal"] and client.terminal_requirements():
+        left_out["terminal"] = (
+            "Python’s venv and pip are needed to fetch it without installing anything."
+        )
+    if use["desktop"]:
+        try:
+            missing = client.screen_requirements()
+            if "cosmic_vnc" in missing:
+                client.install_cosmic_vnc(server)
+            elif "ubuntu_wayland_vnc" in missing:
+                client.install_ubuntu_vnc()
+            missing = client.screen_requirements()
+            if missing:
+                raise ValueError(
+                    "This computer has no TigerVNC screen server ("
+                    + ("w0vncserver for Wayland" if client.wayland() else "x0vncserver for X11")
+                    + ") and one cannot be fetched for it without installing."
+                    if set(missing) - {"websockets"}
+                    else "Python’s venv and pip are needed to fetch it without installing anything."
+                )
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError, BadZipFile) as exc:
+            left_out["desktop"] = str(exc)
+    return left_out
+
+
+def temporary(profile):
+    """Register this computer for a while, from a folder that is removed after."""
+    if os.getuid() == 0:
+        raise ValueError("Run this as the Linux user whose account is to be used, not as root.")
+    if not profile:
+        raise ValueError("Copy a temporary machine command from the dashboard.")
+    data = json.loads(Path(profile).read_text())
+    Path(profile).unlink()
+    server = client.address(data.pop("server"))
+    code = data.pop("code")
+    if (
+        data.get("kind") != "temporary"
+        or not label(data.get("id"))
+        or not label(data.get("name"))
+        or type(data.get("hours")) is not int
+    ):
+        raise ValueError("Invalid temporary machine command.")
+    use = device_settings(data["settings"], "temporary", install=True)
+    client.STATE = Path.cwd() / "session"
+    client.STATE.mkdir(mode=0o700)
+    names = dict(
+        commands="agent commands (any command as your Linux user)",
+        terminal="a remote terminal (a shell as your Linux user)",
+        desktop="remote desktop (seeing and controlling this screen)",
+    )
+    asked = [names[k] for k in names if use[k]]
+    print(flush=True)
+    print(f"{server} asks to use this computer as “{data['name']}”", flush=True)
+    print(f"for up to {duration(data['hours'] * 3600)}, with:", flush=True)
+    for line in asked or ["presence only: it shows as online, nothing else"]:
+        print("  - " + line, flush=True)
+    print(
+        "Whoever runs that server can then act as your Linux account on this computer,\n"
+        "including files outside any project. Nothing is installed. It ends when you\n"
+        "press Ctrl+C or close this terminal, when the time is up, or when they end it.",
+        flush=True,
+    )
+    try:
+        with (
+            open("/dev/tty", "w", encoding="utf-8") as tty,
+            open("/dev/tty", "r", encoding="utf-8") as reply,
+        ):
+            tty.write("Allow this? Type yes to continue: ")
+            tty.flush()
+            if reply.readline().strip().lower() != "yes":
+                raise ValueError("Not allowed. Nothing was registered.")
+    except OSError as exc:
+        raise ValueError("Run this in an interactive terminal to allow it.") from exc
+    # Registered first: the command's code is only good for a short while.
+    result = client.Portal(server).call("device-enroll", dict(code=code, setup=data))
+    if result["id"] != data["id"] or result["url"] != server:
+        raise ValueError("Unexpected registration response.")
+    machine = dict(
+        server=server,
+        machine=data["id"],
+        name=data["name"],
+        token=result["key"],
+        certificate=None,
+        managed=dict(
+            kind="temporary",
+            grants=use,
+            settings={k: use[k] for k in (*DEVICE_SWITCHES, "timeout")},
+            applied=0,
+            checked=0,
+        ),
+    )
+    runtime = TemporaryRuntime(machine, int(result["expires"]))
+    try:
+        for service, reason in temporary_tools(use, server).items():
+            use[service] = machine["managed"]["settings"][service] = False
+            print(f"Left out: {names[service].split(' (')[0]}. {reason}", flush=True)
+        print(
+            f"Connected as “{data['name']}”. Ends in "
+            f"{duration(runtime.expires - time.time())} or when you press Ctrl+C.",
+            flush=True,
+        )
+        runtime.run()
+    finally:
+        print("Ending. Waiting for any running command to finish.", flush=True)
+        runtime.close()
+    print(runtime.ended + " This computer is no longer registered.", flush=True)
+    return 0
+
+
 def run(machine, args):
     if os.getuid() == 0:
         raise ValueError("Run as a non-root Linux user.")
@@ -1029,6 +1302,11 @@ def parser(*, graphical=False):
     sub = top.add_subparsers(dest="action", required=True)
     if not graphical:
         p = sub.add_parser("install", help="Install for this Linux user")
+        p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
+        p = sub.add_parser(
+            "temporary",
+            help="Register for a while with a command copied from the dashboard",
+        )
         p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
     p = sub.add_parser("register", help="Register with an admin account")
     p.add_argument("--server")
@@ -1186,6 +1464,8 @@ def dispatch(args):
         if os.getuid() == 0:
             raise ValueError("Run the installer as an unprivileged user.")
         return install(args.profile)
+    if action == "temporary":
+        return temporary(args.profile)
     if action == "tools":
         return install_tools(
             terminal=args.terminal, mount=args.mount, publish=args.publish

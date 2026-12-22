@@ -226,6 +226,12 @@ function renderWorkers(reset=true){
 // Management for one machine card on the home page. Admins only.
 function machineAdminControls(m){
   if(!adminData?.configuration||m.id==="vm")return null;
+  if(m.expires){
+    // A temporary machine has nothing to edit or rotate: it can only be ended.
+    return {notes:[],buttons:[actionButton("End now",async()=>{
+      if(await ask("End "+m.name+" now? Its terminal and remote desktop close and running commands are marked interrupted. To use that computer again, send a new command.","End now"))await workerAction({op:"end",id:m.id});
+    },"remove")]};
+  }
   const notes=[],buttons=[
     actionButton("Edit",()=>editWorker(m)),
     actionButton("Rotate key",async()=>{

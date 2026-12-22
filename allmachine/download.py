@@ -271,8 +271,12 @@ Public License, version 3; see the LICENSE file.
     return data.getvalue()
 
 
-def cli_package(origin):
-    """A Python zip application. Only an HTTPS address is personalized."""
+def cli_package(origin, desktop=False):
+    """A Python zip application. Only an HTTPS address is personalized.
+
+    desktop keeps the desktop sharing part of the client, for a temporary
+    machine, which runs from this one file and may share its screen.
+    """
     data = io.BytesIO()
     data.write(b"#!/usr/bin/env python3\n")
     with ZipFile(data, "w") as archive:
@@ -306,7 +310,8 @@ else:
         ):
             source = launcher_source(name)
             if name == "client.py":
-                source = source.split(b"# Desktop sharing only.")[0]
+                if not desktop:
+                    source = source.split(b"# Desktop sharing only.")[0]
                 source = (
                     source[: source.index(b"def launch(config):")]
                     + source[source.index(b"def private_json(") :]
@@ -327,6 +332,9 @@ def install_script(kind, payload, config=None):
     stage = (
         """python3 -I client.pyz install"""
         if kind == "cli"
+        # Runs from the temporary folder until it ends. Nothing is installed.
+        else """python3 -I client.pyz temporary"""
+        if kind == "temporary"
         else """python3 -I -m zipfile -e client.pyz .
     cd Allmachine
     sh install.sh"""
@@ -337,7 +345,7 @@ def install_script(kind, payload, config=None):
         profile = f"""python3 -I -c 'import base64,pathlib,sys;pathlib.Path("setup.json").write_bytes(base64.b64decode(sys.stdin.read()))' <<'ALLMACHINE_PROFILE'
 {blob}
 ALLMACHINE_PROFILE"""
-        if kind == "cli":
+        if kind in ("cli", "temporary"):
             stage += " --profile setup.json"
         else:
             stage += """
@@ -366,6 +374,9 @@ install_allmachine() {{
     fi
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
+    # Ctrl+C or a closed terminal still ends through the line above, after
+    # the program has finished on its own.
+    trap 'exit 130' INT TERM HUP
     cd "$work"
     python3 -I -c 'import base64,hashlib,pathlib,sys
 data=base64.b64decode("".join(sys.stdin.read().split()),validate=True)

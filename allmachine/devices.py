@@ -11,6 +11,12 @@ from . import registry
 from .accounts import digest, transaction
 from .common import DEVICE_SWITCHES, device_settings, label
 
+# A temporary machine registers for at most this long.
+TEMPORARY_HOURS = 168
+# Seconds a copied command for one stays usable before it is run.
+TEMPORARY_COMMAND = 3600
+TEMPORARY_SETTINGS = ("metrics", "commands", "terminal", "desktop", "timeout")
+
 # Only send fixed update states. No file names, commands or exception text.
 UPDATE_STATES = (
     "job",
@@ -35,7 +41,44 @@ class Devices:
                 "CREATE TABLE IF NOT EXISTS device_profiles(machine TEXT PRIMARY KEY,profile TEXT NOT NULL)"
             )
 
+    def temporary(self, data):
+        """What an administrator chose for a machine that registers for a while.
+
+        The ID is made here, and the run can never start by itself, be
+        reconfigured or be updated from the dashboard.
+        """
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"name", "hours", "settings"}
+            or not label(data["name"])
+            or type(data["hours"]) is not int
+            or not 1 <= data["hours"] <= TEMPORARY_HOURS
+            or not isinstance(data["settings"], dict)
+            or set(data["settings"]) != set(TEMPORARY_SETTINGS)
+        ):
+            raise HTTPException(400, "Check the temporary machine's settings.")
+        chosen = dict(
+            data["settings"],
+            worker=True,
+            autostart=False,
+            remote_config=False,
+            remote_updates=False,
+        )
+        try:
+            values = device_settings(chosen, "temporary", install=True)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return dict(
+            id="temp-" + secrets.token_hex(4),
+            name=data["name"],
+            kind="temporary",
+            hours=data["hours"],
+            settings=values,
+        )
+
     def options(self, kind, data):
+        if kind == "temporary":
+            return self.temporary(data)
         if not isinstance(data, dict) or set(data) != {"id", "name", "settings"}:
             raise HTTPException(400, "Check the installation settings.")
         key = data["id"]
@@ -88,6 +131,15 @@ class Devices:
             raise HTTPException(403, "The installation is no longer authorized.")
         if setup != body.get("setup"):
             raise HTTPException(400, "The installation settings changed.")
+        if setup["kind"] == "temporary":
+            # No profile is kept: there is nothing to configure or update later.
+            ends = int(time.time()) + setup["hours"] * 3600
+            result = registry.manage(
+                self.queue,
+                dict(op="create", id=setup["id"], name=setup["name"]),
+                expires=ends,
+            )
+            return dict(result, expires=ends)
         result = registry.manage(
             self.queue, dict(op="create", id=setup["id"], name=setup["name"])
         )

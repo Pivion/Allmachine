@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.9.0",
+        (
+            "A computer can be registered for a while with one command from the dashboard, without installing the client: it runs from a temporary folder and leaves nothing behind.",
+        ),
+    ),
     (
         "0.8.2",
         (

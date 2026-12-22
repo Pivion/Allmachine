@@ -49,6 +49,17 @@ Each card is a registered computer. The server itself is not listed here; the pa
 
 Machines are not added here. Open **Integrations**, pick **Wayland or Xorg** or **Headless** and run the install command on the computer, or register it under **Preferences → Registration** in its client.
 
+#### A temporary machine
+
+To work on a computer once, without installing anything on it, an administrator opens **Integrations → Temporary**, gives it a name, ticks what is needed (agent commands, remote terminal, remote desktop), picks how long it may last, from one hour to seven days, and copies the command. It is one line with the server's address in it and works once, within an hour.
+
+Whoever runs that line in a terminal on the computer is shown what was asked for and has to type `yes`. The computer then appears under **Machines** marked **Temporary** with the time it has left, and its terminal, remote desktop and agent commands work like those of any machine. It ends when the person there presses Ctrl+C or closes the terminal, when the time is up, or when an administrator chooses **End now** on its card. After that its key no longer works and it is gone from the list; commands still running are marked interrupted.
+
+- **Nothing is installed.** The client runs from a temporary folder that is removed at the end. No program, service, key or setting is left in the home folder, and it does not start again by itself.
+- **No way into Allmachine.** The computer gets a machine key, not an account: it cannot open the dashboard, cloud desktops, projects or other machines. It shares and mounts no folders.
+- **It needs Python 3.11 or newer.** The remote terminal also needs Python's `venv` and `pip`, to fetch its two packages into the temporary folder. Remote desktop needs a TigerVNC screen server: one already on the computer, or the one that can be fetched for Ubuntu and Pop!_OS on Wayland and for COSMIC. A service that cannot be had this way is left out and the terminal says so; the rest still runs.
+- **Send the command privately.** Until it is used, anyone who runs it registers their computer under that name. It gives the server's operators the Linux account it is run as, for as long as it lasts.
+
 ### Projects
 
 Each direct child folder of a storage location is a project. A location can be a folder in the server's data folder, any folder the host maps in, or an NFS share an administrator attached under **Settings → Storage** where the host allows it. A card shows where it is stored, which machines have it connected and which mount it on demand.

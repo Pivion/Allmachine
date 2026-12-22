@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import time
 
 from starlette.exceptions import HTTPException
 
@@ -19,6 +20,10 @@ def key_hash(key):
 def authorized(info, auth):
     if not info or not isinstance(auth, str) or not auth.startswith("Bearer "):
         return False
+    if info.get("expires") and time.time() >= info["expires"]:
+        # A temporary machine's key stops working at its end time, on every
+        # channel, because every channel asks here.
+        return False
     expected = info.get("key_hash")
     if not expected and "token" in info:
         expected = key_hash(info["token"])
@@ -28,7 +33,10 @@ def authorized(info, auth):
 def load_registry(db, machines):
     db.execute("""CREATE TABLE IF NOT EXISTS workers (
         id TEXT PRIMARY KEY, name TEXT, screen TEXT, key_hash TEXT)""")
-    for row in db.execute("SELECT id,name,screen,key_hash FROM workers"):
+    if "expires" not in [row["name"] for row in db.execute("PRAGMA table_info(workers)")]:
+        # Set only for a temporary machine: when its registration ends.
+        db.execute("ALTER TABLE workers ADD COLUMN expires INTEGER")
+    for row in db.execute("SELECT id,name,screen,key_hash,expires FROM workers"):
         machine = row["id"]
         if row["name"] is None:
             machines.pop(machine, None)
@@ -36,14 +44,86 @@ def load_registry(db, machines):
             machines[machine] = dict(
                 name=row["name"], screen=row["screen"], key_hash=row["key_hash"]
             )
+            if row["expires"]:
+                machines[machine]["expires"] = row["expires"]
 
 
-def manage(queue, body, *, launcher_session=None):
+def forget(queue, machine):
+    """Drop what the server holds in memory about a machine that is gone."""
+    queue.live.pop(machine, None)
+    queue.metrics.pop(machine, None)
+    queue.systems.pop(machine, None)
+    queue.monitoring.discard(machine)
+    queue.agents.observe(machine, None)
+
+
+def retire(queue, db, machine):
+    """End a temporary machine now: its key, its jobs and its record.
+
+    Unlike removing a permanent machine this does not wait for jobs, because
+    an ended machine can no longer report them. They are marked interrupted.
+    """
+    now = int(time.time())
+    for row in db.execute(
+        "SELECT id FROM jobs WHERE machine=? AND status IN ('queued','running')",
+        (machine,),
+    ).fetchall():
+        queue.agents.pending.pop(row["id"], None)
+        db.execute(
+            "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
+            (now, row["id"]),
+        )
+        db.execute("INSERT OR IGNORE INTO job_stops VALUES (?, 'canceled')", (row["id"],))
+    # No tombstone: a temporary ID is random and never comes from workers.toml.
+    db.execute("DELETE FROM workers WHERE id=?", (machine,))
+    db.execute("DELETE FROM device_profiles WHERE machine=?", (machine,))
+    queue.machines.pop(machine, None)
+    forget(queue, machine)
+
+
+def sweep(queue):
+    """Remove temporary machines whose time is up. Cheap when there are none."""
+    now = time.time()
+    due = [
+        key
+        for key, info in list(queue.machines.items())
+        if info.get("expires") and now >= info["expires"]
+    ]
+    if not due:
+        return
+    with transaction(queue.path) as db:
+        for key in due:
+            if key in queue.machines:
+                retire(queue, db, key)
+
+
+def end(queue, machine, key):
+    """A temporary machine saying goodbye with its own key."""
+    info = queue.machines.get(machine) if label(machine) else None
+    if (
+        not info
+        or not info.get("expires")
+        or not isinstance(key, str)
+        or not authorized(info, "Bearer " + key)
+    ):
+        raise HTTPException(401, "Registration revoked.")
+    with transaction(queue.path) as db:
+        if machine in queue.machines:
+            retire(queue, db, machine)
+    return dict(ended=True)
+
+
+def manage(queue, body, *, launcher_session=None, expires=None):
+    """Create, change or remove a machine registration.
+
+    expires is given only by the server's own enrolment of a temporary
+    machine, never taken from the request.
+    """
     op, machine = body.get("op"), body.get("id")
     if (
         not label(machine)
         or machine == "vm"
-        or op not in ("create", "update", "rotate", "delete")
+        or op not in ("create", "update", "rotate", "delete", "end")
     ):
         raise HTTPException(400, "Choose a machine and a valid action.")
     if op == "create" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", machine):
@@ -60,6 +140,15 @@ def manage(queue, body, *, launcher_session=None):
             item = {}
         elif not item:
             raise HTTPException(404, "Unknown machine.")
+        if op == "end":
+            if not item.get("expires"):
+                raise HTTPException(400, "Only a temporary machine can be ended.")
+            retire(queue, db, machine)
+            return result
+        if op == "rotate" and item.get("expires"):
+            raise HTTPException(
+                400, "A temporary machine has no key to replace. Create a new command."
+            )
         if (
             op in ("rotate", "delete")
             and db.execute(
@@ -73,7 +162,8 @@ def manage(queue, body, *, launcher_session=None):
         if op == "delete":
             # A tombstone also retires a worker from a pre-existing workers.toml.
             db.execute(
-                "INSERT OR REPLACE INTO workers VALUES (?,NULL,NULL,NULL)", (machine,)
+                "INSERT OR REPLACE INTO workers(id,name,screen,key_hash) VALUES (?,NULL,NULL,NULL)",
+                (machine,),
             )
             queue.machines.pop(machine)
         else:
@@ -94,11 +184,14 @@ def manage(queue, body, *, launcher_session=None):
                 result = dict(id=machine, key=key, url=queue.sites.network["primary"])
             else:
                 digest = item.get("key_hash") or key_hash(item["token"])
+            ends = expires if op == "create" else item.get("expires")
             db.execute(
-                "INSERT OR REPLACE INTO workers VALUES (?,?,?,?)",
-                (machine, name, screen, digest),
+                "INSERT OR REPLACE INTO workers(id,name,screen,key_hash,expires) VALUES (?,?,?,?,?)",
+                (machine, name, screen, digest, ends),
             )
             queue.machines[machine] = dict(name=name, screen=screen, key_hash=digest)
+            if ends:
+                queue.machines[machine]["expires"] = ends
         if op != "update":
             db.execute("DELETE FROM device_profiles WHERE machine=?", (machine,))
             db.execute("DELETE FROM launcher_logins WHERE machine=?", (machine,))
@@ -108,9 +201,5 @@ def manage(queue, body, *, launcher_session=None):
                   id IN (SELECT login FROM launcher_sessions WHERE token=?)""",
                     (machine, launcher_session),
                 )
-            queue.live.pop(machine, None)
-            queue.metrics.pop(machine, None)
-            queue.systems.pop(machine, None)
-            queue.monitoring.discard(machine)
-            queue.agents.observe(machine, None)
+            forget(queue, machine)
     return result

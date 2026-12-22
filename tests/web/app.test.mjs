@@ -140,3 +140,34 @@ test("machine usage lists only the figures a machine reports", () => {
   assert.equal(web.run("activeJob")({status: "running"}), true);
   assert.equal(web.run("activeJob")({status: "success"}), false);
 });
+
+test("a temporary machine's remaining time reads in the largest useful unit", () => {
+  const web = page("app.js");
+  const left = web.run("timeLeft");
+  assert.equal(left(1000 + 30, 1000), "ends in under a minute");
+  assert.equal(left(1000 + 25 * 60, 1000), "ends in 25 min");
+  assert.equal(left(1000 + 4 * 3600, 1000), "ends in 4 h");
+  assert.equal(left(1000 + 4 * 3600 + 20 * 60, 1000), "ends in 4 h 20 min");
+  assert.equal(left(1000 + 72 * 3600, 1000), "ends in 3 days");
+  assert.equal(left(900, 1000), "ends in under a minute");
+});
+
+test("the temporary option asks for a name, services and a time, nothing else", () => {
+  const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
+  web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
+  web.run('installKind="temporary";integrationControls()');
+  // Served over HTTPS to an administrator in the stand-in page.
+  assert.equal(web.$("#temporaryKind").hidden, false);
+  assert.equal(web.$("#temporaryHours").hidden, false);
+  assert.equal(web.$("#startupRow").hidden, true);
+  assert.equal(web.$("#permissionsInstall").hidden, true);
+  assert.equal(web.$("#personalize").hidden, true);
+  assert.equal(web.$("#integrationDownload").hidden, true);
+  assert.equal(web.$("#copyInstall").textContent, "Copy temporary command");
+  assert.match(web.$("#installHelp").textContent, /installs nothing/);
+  // Someone who is not an administrator is not offered it.
+  web.run('current={me:{role:"operator"},client_version:"0.0.0"}');
+  web.run("integrationControls()");
+  assert.equal(web.$("#temporaryKind").hidden, true);
+  assert.equal(web.run("installKind"), "client");
+});

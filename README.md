@@ -137,6 +137,8 @@ The Linux client runs on each computer you add, with a window on desktops and a 
 
 Everything a machine offers is a separate switch on that machine, and everything is off until you turn it on: agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
 
+To use a computer once without installing anything on it, **Integrations → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
+
 ### Staying up to date
 
 **What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. The dashboard tells administrators when a newer signed server release is published on the stable or the edge channel. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.

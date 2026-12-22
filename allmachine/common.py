@@ -118,7 +118,7 @@ DEVICE_GRANTS = ("remote_config", "remote_updates")
 
 
 def device_settings(values, kind, *, install=False, grants=None):
-    if kind not in ("client", "cli") or not isinstance(values, dict):
+    if kind not in ("client", "cli", "temporary") or not isinstance(values, dict):
         raise ValueError("Choose a Linux client.")
     flags = DEVICE_SWITCHES + (DEVICE_GRANTS if install else ())
     if set(values) != {*flags, "timeout"} or any(
@@ -129,6 +129,12 @@ def device_settings(values, kind, *, install=False, grants=None):
         raise ValueError("Choose a command time limit from 0 to 86400 seconds.")
     if kind == "cli" and values["desktop"]:
         raise ValueError("Headless servers do not support remote desktop.")
+    if kind == "temporary" and any(
+        values.get(k) for k in ("autostart", *DEVICE_GRANTS)
+    ):
+        # Nothing about a temporary machine outlives its run or is changed
+        # from the dashboard afterwards.
+        raise ValueError("A temporary machine cannot start by itself or be reconfigured.")
     # A registered client is always present while it runs. The old switch stays
     # in the settings for older clients and is always on.
     values = dict(values, worker=True)

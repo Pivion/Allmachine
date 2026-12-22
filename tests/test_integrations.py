@@ -96,6 +96,145 @@ class IntegrationTests(unittest.TestCase):
             self.browser.get("/api/install", headers=headers).status_code, 403
         )
 
+    def temporary(self, **changes):
+        setup = dict(
+            name="Borrowed laptop",
+            hours=2,
+            settings=dict(
+                metrics=True, commands=True, terminal=True, desktop=True, timeout=600
+            ),
+        )
+        setup.update(changes)
+        return dict(kind="temporary", setup=setup)
+
+    def start_temporary(self, **changes):
+        headers = self.download(self.temporary(**changes))
+        raw = self.browser.get("/api/install", headers=headers)
+        self.assertEqual(raw.status_code, 200)
+        # It runs from the throwaway folder. Nothing is installed.
+        self.assertIn("python3 -I client.pyz temporary --profile setup.json", raw.text)
+        self.assertNotIn("client.pyz install", raw.text)
+        blob = raw.text.split("<<'ALLMACHINE_PROFILE'\n")[1].splitlines()[0]
+        data = json.loads(base64.b64decode(blob))
+        self.assertEqual(data.pop("server"), URL)
+        claim = dict(code=data.pop("code"), setup=data)
+        machine = self.post("device-enroll", claim, who=self.browser)
+        self.post("device-enroll", claim, 403, who=self.browser)
+        return data, machine
+
+    def listed(self):
+        return {m["id"]: m for m in self.admin.get("/api/state").json()["machines"]}
+
+    def test_temporary_machine_registers_for_a_while_and_then_is_gone(self):
+        self.operator()
+        self.post("install-link", self.temporary(), 403, self.browser)
+        self.post("install-link", dict(kind="temporary"), 400)
+        for bad in (
+            dict(hours=0),
+            dict(hours=169),
+            dict(hours="2"),
+            dict(name=""),
+            dict(settings=dict(metrics=True, commands=True)),
+            dict(
+                settings=dict(
+                    metrics=True,
+                    commands=True,
+                    terminal=False,
+                    desktop=False,
+                    timeout=600,
+                    autostart=True,
+                )
+            ),
+        ):
+            self.post("install-link", self.temporary(**bad), 400)
+        before = time.time()
+        setup, machine = self.start_temporary()
+        key = machine["id"]
+        self.assertTrue(key.startswith("temp-"))
+        self.assertEqual((setup["kind"], setup["hours"]), ("temporary", 2))
+        # It can never start by itself or be changed from the dashboard later.
+        for never in ("autostart", "remote_config", "remote_updates"):
+            self.assertFalse(setup["settings"][never])
+        self.assertAlmostEqual(machine["expires"], before + 7200, delta=30)
+        self.assertEqual(self.listed()[key]["expires"], machine["expires"])
+        self.assertIsNone(self.listed()["testpc"]["expires"])
+        who = dict(machine=key, key=machine["key"])
+        self.assertEqual(
+            self.post("device-temporary", who, who=self.browser)["expires"],
+            machine["expires"],
+        )
+        self.post("device-temporary", dict(who, key="x" * 48), 401, self.browser)
+        # The key opens machine channels only: no page and no API of a person.
+        guest = self.new_browser()
+        for auth in ("Bearer " + machine["key"], machine["key"]):
+            reply = guest.get("/api/state", headers={"authorization": auth})
+            self.assertEqual(reply.status_code, 401)
+        guest.cookies.set("__Host-allmachine", machine["key"])
+        self.assertEqual(guest.get("/api/state").status_code, 401)
+        self.assertEqual(guest.get("/api/settings").status_code, 401)
+        # No key to replace, and a permanent machine cannot be ended this way.
+        self.post("machine", dict(op="rotate", id=key), 400)
+        self.post("machine", dict(op="end", id="testpc"), 400)
+        self.assertIn("testpc", self.listed())
+        # When its time is up the key stops working everywhere and it is removed.
+        with patch("allmachine.registry.time.time", return_value=before + 7300):
+            self.post("device-temporary", who, 401, self.browser)
+            self.assertNotIn(key, self.listed())
+        self.assertNotIn(key, self.listed())
+        self.post("device-temporary", who, 401, self.browser)
+        fresh = create_app(dict(url=URL, machines={}), self.root / "db.sqlite")
+        # A restart does not bring it back.
+        self.assertNotIn(key, fresh.state.queue.machines)
+
+    def test_temporary_machine_ends_from_either_side(self):
+        _, first = self.start_temporary()
+        _, second = self.start_temporary(hours=168)
+        self.assertNotEqual(first["id"], second["id"])
+        leaving = dict(machine=first["id"], key=first["key"], op="end")
+        self.post("device-temporary", dict(leaving, key="y" * 48), 401, self.browser)
+        self.assertEqual(self.post("device-temporary", leaving, who=self.browser), dict(ended=True))
+        self.assertNotIn(first["id"], self.listed())
+        self.post("device-temporary", leaving, 401, self.browser)
+        self.operator()
+        self.post("machine", dict(op="end", id=second["id"]), 403, self.browser)
+        self.post("machine", dict(op="end", id=second["id"]))
+        self.assertNotIn(second["id"], self.listed())
+        check = dict(machine=second["id"], key=second["key"])
+        self.post("device-temporary", check, 401, self.browser)
+
+    def test_temporary_package_can_share_a_desktop_and_the_headless_one_cannot(self):
+        from allmachine import download
+
+        def source(package):
+            data = package[package.index(b"PK") :]
+            return ZipFile(io.BytesIO(data)).read("allmachine/client.py")
+
+        self.assertIn(b"class ScreenShare", source(download.cli_package(URL, desktop=True)))
+        self.assertNotIn(b"class ScreenShare", source(download.cli_package(URL)))
+
+    def test_temporary_run_stops_at_its_time_and_when_ended_elsewhere(self):
+        self.assertEqual(headless.duration(4 * 3600), "4 h")
+        self.assertEqual(headless.duration(5400), "1 h 30 min")
+        self.assertEqual(headless.duration(20), "1 min")
+        self.assertEqual(headless.duration(72 * 3600), "3 days")
+        machine = dict(server=URL, machine="temp-1", token="k" * 48)
+        run = headless.TemporaryRuntime(machine, time.time() + 600)
+        with patch.object(headless.client, "Portal") as portal:
+            portal.return_value.call.return_value = dict(expires=int(time.time()) + 300)
+            run.poll()
+            self.assertFalse(run.stop.is_set())
+            # The server's end time wins when it is earlier.
+            self.assertLess(run.expires, time.time() + 301)
+            portal.return_value.call.side_effect = PermissionError("revoked")
+            run.poll()
+        self.assertTrue(run.stop.is_set())
+        self.assertIn("dashboard", run.ended)
+        late = headless.TemporaryRuntime(machine, time.time() - 1)
+        late.poll()
+        self.assertTrue(late.stop.is_set())
+        self.assertIn("time", late.ended)
+        self.assertEqual(late.folders.available(), [])
+
     def test_install_authority_and_expiry(self):
         self.operator()
         self.post(

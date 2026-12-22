@@ -35,7 +35,7 @@ from .accounts import (
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
 from .desktops import Desktops as ManagedDesktops
-from .devices import Devices
+from .devices import TEMPORARY_COMMAND, Devices
 from .download import (
     cli_package,
     client_zip,
@@ -137,6 +137,7 @@ class Queue:
 
     def snapshot(self):
         self.update_local()
+        registry.sweep(self)
         now = int(time.time())
         with transaction(self.path) as db:
             self.agents.expire(db)
@@ -150,6 +151,8 @@ class Queue:
                         if self.storage.roots and key == "vm"
                         else info["name"],
                         screen=info.get("screen"),
+                        # Set for a temporary machine: when it ends by itself.
+                        expires=info.get("expires"),
                         online=now - seen < self.sites.general["offline_seconds"],
                         mounted=mounted,
                         monitoring=key in self.monitoring,
@@ -466,8 +469,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     def package(kind, user, origin):
         primary = sites.network["primary"]
         target = primary if sites.general["client_address"] == "primary" else origin
-        if kind == "cli":
-            return cli_package(primary if primary.startswith("https://") else target)
+        if kind in ("cli", "temporary"):
+            return cli_package(
+                primary if primary.startswith("https://") else target,
+                desktop=kind == "temporary",
+            )
         current = managed.default_url(user) if managed and user else desktop
         return client_zip(
             target,
@@ -944,9 +950,26 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
                 accounts.resume, body.get("secret"), site.origin, sites, lifetime
             )
             return session_response(site, token, lifetime)
-        if action in ("device-enroll", "device-poll") and not demo:
+        if action in ("device-enroll", "device-poll", "device-temporary") and not demo:
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to manage devices.")
+            if action == "device-temporary":
+                # A temporary machine asking how long it has, or leaving early.
+                machine, key = body.get("machine"), body.get("key")
+                if body.get("op") == "end":
+                    return JSONResponse(
+                        await run_in_threadpool(registry.end, queue, machine, key)
+                    )
+                info = queue.machines.get(machine) if label(machine) else None
+                if (
+                    not info
+                    or not info.get("expires")
+                    or not isinstance(key, str)
+                    or not registry.authorized(info, "Bearer " + key)
+                ):
+                    # 401, like any machine channel, so the client knows it is over.
+                    raise HTTPException(401, "Registration revoked.")
+                return JSONResponse(dict(expires=info["expires"]))
             if action == "device-enroll":
                 return JSONResponse(
                     await run_in_threadpool(devices.enroll, body, site.origin)
@@ -992,8 +1015,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
             if not site.secure or not sites.permits("client_access", user):
                 raise HTTPException(403, "Use an authorized HTTPS dashboard.")
             kind = body.get("kind")
-            if kind not in ("client", "cli"):
+            if kind not in ("client", "cli", "temporary"):
                 raise HTTPException(400, "Choose a client.")
+            if kind == "temporary" and body.get("setup") is None:
+                raise HTTPException(400, "Check the temporary machine's settings.")
             now = time.monotonic()
             for code, ticket in list(installers.items()):
                 if ticket[0] <= now:
@@ -1013,7 +1038,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
                         "Administrator access and a primary HTTPS address are required.",
                     )
                 setup = devices.options(kind, body["setup"])
-            installers[digest(token)] = (now + 600, origin, digest(sid), kind, setup)
+            # A temporary command is often sent to someone else to run.
+            valid = TEMPORARY_COMMAND if kind == "temporary" else 600
+            installers[digest(token)] = (now + valid, origin, digest(sid), kind, setup)
             return JSONResponse(dict(url=origin + "/api/install", token=token))
         if action in ("folder-sync", "device-folders") and not demo:
             if (

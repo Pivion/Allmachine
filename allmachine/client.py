@@ -521,8 +521,22 @@ def start_worker(cfg, stop, notify):
 
 
 # Folder transport is intentionally independent of the NAS protocol and address.
+# Where a client keeps the tools it downloads and the choices it saves. A
+# temporary machine points STATE at its own throwaway folder, so that nothing
+# is left in the home folder when it ends.
+STATE = None
+
+
+def data_dir():
+    return STATE / "data" if STATE else Path.home() / ".local/share/allmachine"
+
+
+def state_dir():
+    return STATE / "state" if STATE else Path.home() / ".local/state/allmachine"
+
+
 def tools_dir():
-    return Path.home() / ".local/share/allmachine/transport"
+    return data_dir() / "transport"
 
 
 def websocket_client():
@@ -1951,7 +1965,7 @@ def cosmic_session():
 
 
 def cosmic_directory():
-    return Path.home() / ".local/share/allmachine/tools" / updates.COSMIC_HELPER
+    return data_dir() / "tools" / updates.COSMIC_HELPER
 
 
 def screen_server():
@@ -1963,7 +1977,7 @@ def screen_server():
             return str(helper)
         return None
     prefix = "w0" if wayland() else "x0"
-    local = Path.home() / ".local/share/allmachine/tools" / (prefix + "vncserver")
+    local = data_dir() / "tools" / (prefix + "vncserver")
     return (
         # Debian and Ubuntu wrap the X11 server in a script that rejects raw RFB options.
         shutil.which(prefix.upper() + "tigervnc")
@@ -2030,7 +2044,7 @@ class VNCDownloadRedirect(HTTPRedirectHandler):
 
 
 def personal_tools():
-    tools = Path.home() / ".local/share/allmachine/tools"
+    tools = data_dir() / "tools"
     tools.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (
         tools.is_symlink()
@@ -2164,9 +2178,7 @@ def setup_screen(origin=None):
 def display_state(machine):
     # Keep TigerVNC's saved choice local and scoped to one registered computer.
     identity = json.dumps([machine["server"], machine["machine"]]).encode()
-    return (
-        Path.home() / ".local/state/allmachine" / hashlib.sha256(identity).hexdigest()
-    )
+    return state_dir() / hashlib.sha256(identity).hexdigest()
 
 
 def display_choice(machine, *, create=False):

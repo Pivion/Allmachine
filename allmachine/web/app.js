@@ -116,6 +116,14 @@ function askPassword(){
     field.focus();
   });
 }
+// How long a temporary machine has, in the largest unit that says something.
+function timeLeft(expires,now=Date.now()/1000){
+  const seconds=Math.max(0,Math.round(expires-now)),hours=Math.floor(seconds/3600),minutes=Math.floor(seconds%3600/60);
+  if(seconds<60)return "ends in under a minute";
+  if(hours>=48)return "ends in "+Math.floor(hours/24)+" days";
+  if(hours)return "ends in "+hours+" h"+(minutes?" "+minutes+" min":"");
+  return "ends in "+minutes+" min";
+}
 function resourceSummary(machine){
   if(!machine.online||!machine.metrics)return "";
   return [["cpu","CPU"],["memory","RAM"],["disk","Disk"]].filter(([key])=>Number.isInteger(machine.metrics[key])).map(([key,title])=>title+" "+machine.metrics[key]+"%").join(" · ");
@@ -361,6 +369,7 @@ function draw() {
     if(!reachable)card.classList.add("offline");
     card.classList.add("machine");
     card.append(line(machineStatus(m)));
+    if(m.expires)card.append(line("","ends"));
     const connected=Object.keys(m.projects).length,later=(m.on_demand||[]).length,shared=sharing(m).length;
     card.append(line([
       connected?connected+(connected===1?" project connected":" projects connected"):later?later+(later===1?" project on demand":" projects on demand"):"No projects connected",
@@ -381,6 +390,11 @@ function draw() {
     const note=[...$("#machines").children].find(node=>node.dataset.id===m.id)?.querySelector(".usage");
     const usage=resourceSummary(m)||"No usage data";
     if(note&&note.textContent!==usage)note.textContent=note.title=usage;
+    if(m.expires){
+      const ends=[...$("#machines").children].find(node=>node.dataset.id===m.id)?.querySelector(".ends");
+      const left="Temporary · "+timeLeft(m.expires);
+      if(ends&&ends.textContent!==left)ends.textContent=left;
+    }
   }
 
   // Projects

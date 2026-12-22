@@ -170,7 +170,7 @@ def test_damaged_or_missing_files_are_no_error(self):
 Write each commented case as its own `assertEqual` on `ChatUse` fields.
 
 - [ ] **Step 2:** Run `.venv/bin/python -m unittest tests.test_chat_sessions -v`. Expected: FAIL, no attribute `chat_agent`.
-- [ ] **Step 3: Implement.** A command is shared only if its program's base name (without `.exe`) and flags match and it holds none of the excluded ones above. `file()` accepts only a UUID. `Path.home()` is the default home; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured when no home is given. For Codex, `note` takes the model from the command, else from the last `turn_context` in the session file, else leaves `-m` out. `open(ID, app)`: `claude --resume ID`, `claude --desktop --resume ID`, `codex resume ID`, `xdg-open codex://threads/ID`. The two terminal forms (`app=False`) also get the command's model (`--model M`, `-m M`), and none of its other flags; add a test `test_the_terminal_keeps_the_model_and_no_permissions` that says so for both agents.
+- [ ] **Step 3: Implement.** A command is shared only if its program's base name (without `.exe`) and flags match and it holds none of the excluded ones above. `file()` accepts only a UUID. `Path.home()` is the default home; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured when no home is given. For Codex, `note` takes the model from the command, else from the last `turn_context` in the session file, else leaves `-m` out. `open(ID, app)`: `claude --resume ID`, `claude --desktop --resume ID` (replaced in Task 7 by the app's link), `codex resume ID`, `xdg-open codex://threads/ID`. The two terminal forms (`app=False`) also get the command's model (`--model M`, `-m M`), and none of its other flags; add a test `test_the_terminal_keeps_the_model_and_no_permissions` that says so for both agents.
 - [ ] **Step 4:** Run the same command. Expected: PASS.
 - [ ] **Step 5:** Commit `Chat: read and continue the sessions of Claude Code and Codex`.
 
@@ -319,6 +319,46 @@ def test_when_the_two_sides_part_the_agent_gets_the_lost_messages(self):
 
 ---
 
+### Task 10: Hand a mention to Codex's open app
+
+Added after the app tests, at the person's decision. It runs between Tasks 5 and 6.
+
+**Files:** Modify: `allmachine/worker.py`. Test: `tests/test_chat_sessions.py`, `class OpenApp`.
+
+**Measured facts (Codex 0.178.0):**
+- `codex exec resume` on a session open in the app ends with status 1, nothing on standard output, and `already has an active writer` on standard error. The file does not grow.
+- `codex app-server` speaks JSON lines on standard input and output: `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"allmachine","version":"0"},"capabilities":{"experimentalApi":true}}}`, then `{"method":"initialized"}`. Replies carry the `id` and `result` or `error`; other lines are notifications.
+- `thread/queue/add` with `{"threadId":ID,"clientUserMessageId":UUID,"input":[{"type":"text","text":PROMPT}]}` answers `{"queuedSubmission":{"id":Q,...}}`. The open app ran it within 8 seconds.
+- In the session file the turn has an `event_msg` with `payload.type` `item_completed`, `payload.item.type` `UserMessage`, `payload.item.client_id` the UUID given, and `payload.turn_id`. The answer is `payload.last_agent_message` of the `task_complete` with that `turn_id`.
+- `thread/queue/delete` with `{"threadId":ID,"queuedSubmissionId":Q}` answers `{"deleted":true}`, or `false` if it was already taken.
+
+**Interfaces:**
+- Consumes: the function that runs an agent, `ChatSessions`, `ChatUse`, and Task 5's waiting.
+- Produces: `CodexSessions.hand_over(session: str, prompt: str, until: float) -> tuple[str, str]`, state and answer. State: `"answered"`, `"not taken"`, `"unfinished"`, `"failed"`. `CHAT_TAKE = 60`.
+
+Exact text for `unfinished`: `(Still running in the Codex app, or waiting there for your approval. The answer will be in the app.)`
+
+- [ ] **Step 1:** Extend the stand-in `codex`: with a `writer` file beside a session, `exec resume` fails as measured; `app-server` answers the four calls, and depending on the file's content the "app" takes the message and answers, takes it and never finishes, or never takes it.
+- [ ] **Step 2: Write the failing tests:**
+
+```python
+def test_a_mention_is_answered_by_the_open_app(self):       # posted once; the record's mark is that turn; no note follows
+def test_the_prompt_is_never_an_argument(self):             # calls.jsonl of the stand-in; background included in the prompt
+def test_a_message_the_app_does_not_take_is_withdrawn(self): # after 60 s: delete was called, the mention waits, activity "waiting"
+def test_taken_at_the_last_moment_counts_as_taken(self):    # delete answers false: goes on waiting for the answer
+def test_an_unfinished_turn_says_where_the_answer_is(self): # --run-timeout over: the text above, once; finished later: its work is noted
+def test_a_restart_never_leaves_a_message_behind(self):     # responder stopped while queued and not taken: deleted
+def test_other_failures_are_said_as_before(self):           # status 1 without that error: today's answer, nothing handed over
+def test_claude_is_never_handed_over(self):
+```
+
+- [ ] **Step 3:** Run them. Expected: FAIL.
+- [ ] **Step 4: Implement.** Standard error of an agent's run is read, bounded, and used only to recognise this case. The app server is started like an agent (own group on POSIX, stopped as a tree) and lives only for the exchange. Look at the session file for the turn at most twice a second, reading only what was added.
+- [ ] **Step 5:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
+- [ ] **Step 6:** Commit `Chat: a mention goes to Codex's app when it has the session open`.
+
+---
+
 ### Task 6: The server knows the responders
 
 **Files:** Modify: `allmachine/chat.py`, `allmachine/server.py` (chat GET and POST). Test: `tests/test_chat.py`.
@@ -370,6 +410,7 @@ def test_opening_needs_a_session_that_is_free(self):       # no session: 409; wo
 
 **Interfaces:**
 - Consumes: Tasks 1, 5 and 6.
+- From the app tests: with `app=True` Claude opens by `xdg-open claude://resume?session=ID&cwd=FOLDER`, FOLDER percent-encoded (`claude --desktop` needs a terminal), so `open` gets the folder: `open(session, app, folder)`. A responder in a cloud desktop has no `DISPLAY`; `chat_responders.py` sets `:20` when it is missing. A first Claude turn also gets `--name "GROUP · chat"`, or the app's title is the start of our prompt.
 - Produces: `allmachine chat open NAME GROUP [--app]`; `CHAT_APPS = {"claude": "/usr/bin/claude-desktop", "codex": "/usr/bin/chatgpt"}`, without an entry Task 1 ruled out; responder setting `notes: bool`, default `True`.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -435,7 +476,7 @@ test("names are text", ...)                               // a name with "<b>" s
 
 **Files:** Modify: `docs/usage.md` ("Agent chat"), `deploy/container/allmachine/SKILL.md`, `AGENTS.md` (the `chat.py` entry), `allmachine/release.py`, `allmachine/updates.py`.
 
-- [ ] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; use one side at a time and return through Open session; the app uses its own permissions; one name answers in a group on one desktop only, and what the page says when a computer uses it too; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
+- [ ] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; what each app does while it has the session open: Codex's app takes the mention with its own permissions, Claude Desktop does not show chat turns and its agent hears of them at the next mention; use one side at a time and return through Open session; the app uses its own permissions; one name answers in a group on one desktop only, and what the page says when a computer uses it too; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
 - [ ] **Step 2:** Set server 0.29.0 and client 0.19.0 with one entry each. The server entry says a cloud desktop has to be recreated once.
 - [ ] **Step 3:** Run every check in AGENTS.md, "Verify the change", with independent ones side by side. Expected: all pass.
 - [ ] **Step 4:** Upgrade a temporary copy of the 0.18.0 client to 0.19.0. Expected: it installs and `allmachine chat --help` lists `open`.

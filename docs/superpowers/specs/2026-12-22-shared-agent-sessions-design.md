@@ -123,6 +123,17 @@ Added on 2026-12-22 at the person's request. Two responders of one name in one g
 - Saving a desktop's responders is refused when an enabled one has a name that an enabled responder of another desktop already uses in a common group. No groups means all groups, and names are compared without regard to case, as mentions are. The message names the other desktop. The check runs only when the responders change, so an existing clash does not block other settings.
 - Responders started by hand on a computer are not in any settings. When two running responders share a name in a group, the chat page says so and names both places. Both still answer: neither is silently switched off.
 
+### A session that is open in Codex's app
+
+Codex refuses a chat turn while its app has the session open, even an idle one. Decided by the person on 2026-12-22: the mention is then handed to the open app.
+
+- It runs there, visible in the app, with **the permissions set in that app session**, not the responder's. The guide says so. Who may trigger it stays the same.
+- The answer is read from the session file and posted like any other. Such a turn is the chat's own, not app use.
+- If the app does not take the message within a minute, it is withdrawn, and the mention waits as for a session in use. It must never run later, unasked.
+- A turn that waits for an approval in the app goes on waiting there. When the run's time is over, the group is told that the answer is in the app.
+
+Claude Desktop does not see turns the chat adds while it has the session open. There the two sides part, and the agent gets the lost messages at the next mention, as described above.
+
 ### Server and permissions
 
 - A responder reports its name, group, agent kind and state about every 10 seconds, also while a run is in progress. The server keeps this in memory only, ties it to the origin it established itself, and treats it as offline after 30 seconds. The reply carries waiting requests: open, or new session.

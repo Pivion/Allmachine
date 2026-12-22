@@ -102,8 +102,13 @@ class Adapters(unittest.TestCase):
             self.assertEqual(argv[-2], "--session-id", own)
         # A value that only looks like the option is none.
         self.assertIn("--name", self.agent("claude -p --append-system-prompt -n").turn(None, "website")[0])
-        # What cmd.exe reads even between quotes, where Windows starts the program through it.
-        self.assertEqual(self.agent("claude -p").turn(None, 'a"&b %PATH%')[0][-1], "a&b PATH \u00b7 chat")
+        # Who names a group may not run anything here: the name never reaches cmd.exe.
+        for program, named in (("claude.cmd", False), ("claude.BAT", False), ("claude.exe", True)):
+            with (
+                mock.patch.object(worker, "WINDOWS", True),
+                mock.patch.object(shutil, "which", lambda name, program=program: f"C:\\John D\\{program}"),
+            ):
+                self.assertEqual("--name" in self.agent("claude -p").turn(None, "a&whoami")[0], named, program)
 
     def test_a_note_can_change_nothing(self):
         # The command's own permissions are never taken over, only its model.
@@ -1272,12 +1277,18 @@ class Continuing(Responding):
     def test_a_command_the_windows_interpreter_runs_gets_only_the_mention(self):
         # Its arguments are read by cmd.exe, and others than who may ask wrote the background.
         self.program("other.cmd", "")
-        self.program("cmd.exe", "import sys\nprint(*sys.argv[1:4], file=open(sys.argv[0] + '.log', 'a'))\nprint(sys.argv[-1])")
+        self.program("cmd.exe", "import shlex, sys\nwords = shlex.split(sys.argv[-1][1:-1])\n"
+                                "print(*sys.argv[1:-1], words[0], file=open(sys.argv[0] + '.log', 'a'))\nprint(words[-1])")  # fmt: skip
         os.environ["COMSPEC"] = str(self.root / "bin/cmd.exe")
-        with mock.patch.object(worker, "WINDOWS", True):
+        real = subprocess.Popen
+
+        def popen(line, **options):  # Only Windows takes a whole line.
+            return real(line.split(" ", 4) if isinstance(line, str) else line, **options)
+
+        with mock.patch.object(worker, "WINDOWS", True), mock.patch.object(subprocess, "Popen", popen):
             for command in ("other.cmd -p", "other.cmd {prompt}"):
                 self.run_responder(self.agent_says("a & whoami", "x"), self.says("@claude a"), command=command)
-        self.assertEqual((self.root / "bin/cmd.exe.log").read_text().count(f"/d /c {shutil.which('other.cmd')}"), 2)
+        self.assertEqual((self.root / "bin/cmd.exe.log").read_text().count(f"/d /s /c {shutil.which('other.cmd')}"), 2)
         self.assertEqual(len(self.answers()), 2)
         for answer in self.answers():
             self.assertTrue(answer.startswith("You were mentioned"), answer)
@@ -2215,7 +2226,7 @@ class AppUse(Responding):
     def test_a_responder_shows_that_it_is_there(self):
         self.begin()
         old = self.now() - 1000
-        with mock.patch.object(worker, "CHAT_BEAT", 0.02):
+        with mock.patch.multiple(worker, CHAT_BEAT=0.02, CHAT_REPORT=0.02):
             os.utime(self.file, (old, old))
             touched = lambda: time.time() - self.file.stat().st_mtime < 100  # noqa: E731
             self.run_responder(lambda: self.assertTrue(eventually(touched)))

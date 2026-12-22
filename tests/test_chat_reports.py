@@ -13,6 +13,7 @@ from unittest import mock
 
 from allmachine import client, worker
 from tests.test_chat_sessions import (
+    AGENT,
     NONE,
     NOTE,
     RUNNING,
@@ -36,12 +37,12 @@ new.rename(Path.home() / "opened.json")
 
 @unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
 class Reporting(Responding):
-    """The real chat takes the reports, much more often than every ten seconds."""
+    """The real chat takes the reports, much more often than every three seconds."""
 
     def setUp(self):
         super().setUp()
-        self.assertEqual((worker.CHAT_BEAT, worker.CHAT_REFUSED), (10, 600))
-        self.often = mock.patch.object(worker, "CHAT_BEAT", 0.02)
+        self.assertEqual((worker.CHAT_REPORT, worker.CHAT_BEAT, worker.CHAT_REFUSED), (3, 10, 600))
+        self.often = mock.patch.multiple(worker, CHAT_REPORT=0.02, CHAT_BEAT=0.02)
         self.often.start()
         self.addCleanup(mock.patch.stopall)
 
@@ -56,6 +57,9 @@ class Reporting(Responding):
         if body["op"] == "responder" and self.requests:
             reply["requests"].append(self.requests.pop(0))
         return reply
+
+    def said(self, text):
+        return sum(text in line for line in self.seen)
 
     def reports(self):
         return [body for body in list(self.asked) if body["op"] == "responder"]
@@ -140,6 +144,7 @@ class Reports(Reporting):
         self.assertIn("xdg-open", worker._chat_no_app("claude"))
 
     def refusing(self, error):
+        """The way to a server that takes no reports while there is an error."""
         self.tries = 0
 
         def ask(body):
@@ -149,9 +154,6 @@ class Reports(Reporting):
             return self.ask(body)
 
         return ask
-
-    def said(self, text):
-        return sum(text in line for line in self.seen)
 
     def test_an_old_server_is_not_asked_again_soon(self):
         def tried(times):
@@ -187,6 +189,33 @@ class Reports(Reporting):
 
         self.run_responder(lambda: self.reported(sessions=[]), self.says("@claude a"), ask=ask)
         self.assertEqual((odd, self.answers()), ([], ["turn 1"]))
+
+    def test_reports_come_more_often_than_the_file_is_touched(self):
+        touched = []
+        with (
+            mock.patch.object(worker, "CHAT_BEAT", 10),
+            mock.patch.object(worker.ChatSessions, "touch", lambda sessions, when: touched.append(when)),
+        ):
+            self.run_responder(lambda: self.assertTrue(eventually(lambda: len(self.reports()) > 5)))
+        self.assertEqual(len(touched), 1)
+
+    def test_a_server_that_is_away_is_left_alone_for_ten_seconds(self):
+        def tried(times):
+            time.sleep(0.1)
+            self.assertEqual(self.tries, times)
+
+        with mock.patch.object(worker, "CHAT_BEAT", 10):
+            self.run_responder(lambda: tried(1), lambda: self.later(11), lambda: tried(2),
+                               ask=self.refusing([ConnectionError("not there")]))  # fmt: skip
+
+    def test_a_mistake_of_ours_is_logged_once_and_ends_nothing(self):
+        real = worker._chat_no_app
+        with mock.patch.object(worker, "_chat_no_app", side_effect=TypeError("odd")) as wrong:
+            self.run_responder(
+                self.says("@claude a"), lambda: self.assertTrue(eventually(lambda: wrong.call_count > 5)),
+                lambda: setattr(wrong, "side_effect", real), lambda: self.reported(sessions=["website"]),
+            )  # fmt: skip
+        self.assertEqual((self.answers(), self.said("TypeError('odd')")), (["turn 1"], 1), self.seen)
 
     def test_a_record_that_cannot_be_read_now_is_no_trouble_of_the_server(self):
         with mock.patch.object(worker.ChatSessions, "all", side_effect=PermissionError("not now")):
@@ -286,6 +315,49 @@ class StartingOver(Reporting):
 
         self.run_responder(self.says("@claude a"), full, self.new, nothing, self.says("@claude b"))
         self.assertEqual(self.answers(), ["turn 1", "turn 1"])
+
+    @for_both
+    def test_a_session_that_cannot_be_dropped_now_is_dropped_later(self):
+        real, full, tries = worker.ChatSessions.drop, [], []
+
+        def drop(sessions, group):
+            tries.append(group)
+            if full:
+                raise OSError("disk full")
+            real(sessions, group)
+
+        def look(done):
+            self.assertEqual((self.record() is None, self.said("starts a new session")), (done, int(done)))
+
+        with mock.patch.object(worker.ChatSessions, "drop", drop):
+            self.run_responder(
+                self.says(f"@{self.name} a"), self.app_starts, lambda: full.append(1), self.new, nothing, nothing,
+                lambda: look(False), full.clear, nothing, lambda: look(True), self.says(f"@{self.name} b"),
+            )  # fmt: skip
+        self.assertGreater(len(tries), 2)
+        # What the app did is told of once.
+        self.assertEqual(self.answers(), ["turn 1", NONE, "turn 1"])
+
+    def test_an_end_just_after_a_later_withdrawal_tells_nothing_untrue(self):
+        self.codex_app("ignores")
+        before, real, sessions = self.record(), worker._chat_server, worker.ChatSessions(self.state, "codex")
+        run = dict(ends=1, chats=1, process=0, after=1, undo=dict(given=1, ahead=[]))
+        sessions.put("website", dict(before, given=2, running=run))
+        sessions.hand(dict(client="c1", session=before["id"], folder=before["folder"], group="website", program="codex",
+                           since=self.now(), after=1, queued=True))  # fmt: skip
+        (self.home / "queue.json").write_text(json.dumps([dict(id="q1", input=[], clientUserMessageId="c1")]))
+
+        @contextlib.contextmanager
+        def server(argv, **options):
+            with real(argv, **options) as found:
+                yield found
+            raise SystemExit(143)
+
+        with mock.patch.object(worker, "_chat_server", server), self.assertRaises(SystemExit):
+            self.run_responder(nothing)
+        self.assertEqual(self.waiting(), ([], []))
+        self.run_responder(nothing, lambda: time.sleep(0.15), nothing, nothing)
+        self.assertEqual((self.answers(), self.record()), (["turn 1"], before))
 
     def test_a_run_of_a_killed_responder_is_waited_for(self):
         self.run_responder(self.says("@claude a"))
@@ -416,6 +488,35 @@ class Opening(Reporting):
             self.assertEqual(self.open(self.name, "website"), 3)
         self.assertEqual(call.call_args.args[0][1:], argv[1:])
         self.assertEqual(call.call_args.kwargs, dict(cwd=str(self.work)))
+
+    def test_the_open_command_uses_the_responders_program_and_model(self):
+        self.program("claude", AGENT.replace("args, mode = Path(sys.argv[0]).name, sys.argv[1:],",
+                                             "args, mode = 'claude', [a for a in sys.argv[1:] if a not in ('--model', 'opus')],"), "bin/other")
+        other = self.root / "bin/other/claude"
+        self.run_responder(self.says("@claude a"), command=f"{other} -p --model opus")
+        record = self.record()
+        self.assertEqual((self.answers(), record["program"], record["model"]), (["turn 1"], str(other), "opus"))
+        started = []
+
+        def opened():
+            with mock.patch.object(os, "execvp", lambda name, argv: started.append(argv)):
+                self.open("claude", "website")
+            return started.pop()
+
+        self.assertEqual(opened(), [str(other), "--resume", record["id"], "--model", "opus"])
+        # Continued by another command: that one is meant from now on.
+        self.run_responder(self.says("@claude b"))
+        self.assertEqual((self.record()["program"], "model" in self.record()), ("claude", False))
+        self.assertEqual(opened(), ["claude", "--resume", record["id"]])
+        # One that is gone, and a record of before.
+        sessions = worker.ChatSessions(self.state, "claude")
+        for changed in (dict(record, program=str(self.root / "gone/claude")),
+                        {k: v for k, v in record.items() if k not in ("program", "model")}):  # fmt: skip
+            sessions.put("website", changed)
+            self.assertEqual(opened()[0], "claude")
+        for wrong in (dict(program=7), dict(model=["x"])):
+            sessions.put("website", dict(record, **wrong))
+            self.assertEqual(self.record(), {})
 
     @for_both
     def test_the_open_command_can_open_the_app(self):

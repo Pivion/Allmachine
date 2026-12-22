@@ -138,7 +138,7 @@ class OpenApp(Responding):
             mock.patch.object(subprocess, "Popen", side_effect=OSError("seen enough")) as popen,
         ):
             self.assertEqual(agent.hand_over(self.record()["id"], "secret-word", time.monotonic() + 5)[0], "failed")
-        self.assertEqual(popen.call_args.args[0], ["cmd.exe", "/d", "/c", str(self.root / "bin/codex.cmd"), "app-server"])
+        self.assertEqual(popen.call_args.args[0], f'cmd.exe /d /s /c ""{self.root}/bin/codex.cmd" app-server"')
 
     def test_a_message_the_app_does_not_take_is_withdrawn(self):
         self.begin("ignores")

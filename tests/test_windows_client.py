@@ -4,8 +4,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from collections import deque
+from pathlib import Path
 from unittest.mock import patch
 
 from allmachine import worker
@@ -30,13 +32,39 @@ class PortableWorker(unittest.TestCase):
         with patch.object(worker, "WINDOWS", True), patch.dict("os.environ", {"COMSPEC": "C:\\Windows\\cmd.exe"}):
             self.assertEqual(
                 worker.command_line(["npm", "test", "a b"], found.get),
-                ["C:\\Windows\\cmd.exe", "/d", "/c", "C:\\node\\npm.CMD", "test", "a b"],
+                'C:\\Windows\\cmd.exe /d /s /c ""C:\\node\\npm.CMD" test "a b""',
             )
             self.assertEqual(
                 worker.command_line(["python", "-V"], found.get), ["C:\\Python\\python.exe", "-V"]
             )
             # Something that is not found is left for Windows to report.
             self.assertEqual(worker.command_line(["nothere"], found.get), ["nothere"])
+
+    def test_the_command_interpreter_keeps_every_word_together(self):
+        # With /s it takes away the first and the last quote and leaves the rest alone.
+        program = "C:\\Users\\John R&D\\npm\\claude.cmd"
+        with patch.object(worker, "WINDOWS", True), patch.dict("os.environ", {"COMSPEC": "C:\\My Windows\\cmd.exe"}):
+            for args, rest in (
+                ([], ""), (["-p"], " -p"), (["--tools", "", "-p"], ' --tools "" -p'), (["a b"], ' "a b"'),
+                (["", "a b", 'x="y"'], ' "" "a b" x=\\"y\\"'),
+            ):  # fmt: skip
+                line = worker.command_line(["claude", *args], {"claude": program}.get)
+                self.assertEqual(line, f'"C:\\My Windows\\cmd.exe" /d /s /c ""{program}"{rest}"')
+            # A program is started as it is, with a list that Python puts into quotes.
+            self.assertEqual(
+                worker.command_line(["claude", "", "a b"], {"claude": "C:\\My\\claude.exe"}.get), ["C:\\My\\claude.exe", "", "a b"]
+            )
+
+    @unittest.skipUnless(worker.WINDOWS, "the real command interpreter")
+    def test_a_script_gets_its_words_wherever_it_lies(self):
+        with tempfile.TemporaryDirectory(prefix="a b & c ") as folder:
+            script = Path(folder) / "show.cmd"
+            show = "import sys; print(sys.argv[1:])"
+            script.write_text(f'@"{sys.executable}" -c "{show}" %*\n')
+            for args in ([], ["-p"], ["--tools", "", "-p"], ["a b"], ["a b", "", "c d"]):
+                proc = worker.start([str(script), *args], None)
+                out, _ = proc.communicate(timeout=20)
+                self.assertEqual(out.decode().strip(), str(args))
 
     def test_a_windows_client_says_so(self):
         with patch.object(worker, "WINDOWS", True):

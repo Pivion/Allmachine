@@ -62,19 +62,33 @@ def command_environment(source=None):
     return {k: v for k, v in source.items() if k in ENVIRONMENT}
 
 
-def command_line(args, which=shutil.which):
-    """The arguments as this system can start them.
+def command_script(program, which=None):
+    """The .cmd or .bat file that this program is on Windows, or None.
 
-    Windows starts programs by file type: a .cmd or .bat file, which is how
-    many developer tools are installed, only runs through the command
-    interpreter, and a bare name has to be looked up first.
+    Many developer tools are installed as one. It only runs through the command
+    interpreter, which reads the arguments too and may run what is in them.
+    """
+    found = ((which or shutil.which)(program) or program) if WINDOWS else ""
+    return found if found.lower().endswith((".cmd", ".bat")) else None
+
+
+def command_line(args, which=None):
+    """The arguments as this system can start them: a list, or a whole line for
+    the command interpreter of Windows.
+
+    Windows starts programs by file type, and a bare name has to be looked up
+    first. The interpreter takes the first and the last quote of a line away,
+    whatever they belong to, so with /s it is given two that are there for that.
     """
     if not WINDOWS:
         return args
-    found = which(args[0]) or args[0]
-    if found.lower().endswith((".cmd", ".bat")):
-        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", found, *args[1:]]
-    return [found, *args[1:]]
+    script = command_script(args[0], which)
+    if script:
+        interpreter = subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe")])
+        # In quotes even without a space: a folder's name can hold an & too.
+        line = " ".join([f'"{script}"', *([subprocess.list2cmdline(args[1:])] if args[1:] else [])])
+        return f'{interpreter} /d /s /c "{line}"'
+    return [(which or shutil.which)(args[0]) or args[0], *args[1:]]
 
 
 def own_group():
@@ -441,6 +455,7 @@ CHAT_WAIT = 600  # seconds a mention waits for a session that is in use in the a
 CHAT_NOTE_WAIT = 90  # seconds a mention waits for the note of another agent here
 CHAT_NOTE_LIMIT = 300  # seconds the writing of a note may take
 CHAT_BEAT = 10  # seconds between two signs that a responder is there
+CHAT_REPORT = 3  # seconds between two reports, each of which can bring a person's request
 CHAT_REFUSED = 600  # seconds until a server that takes no reports is asked again
 CHAT_ALIVE = 30  # seconds after which one without a sign is taken as gone
 CHAT_TAKE = 60  # seconds an open app that does nothing else has to take a message
@@ -585,10 +600,10 @@ class ClaudeSessions(_ChatAgent):
             return [*self.command, "--output-format", "json", "--resume", session], session
         known, name = str(uuid.uuid4()), []
         options = {option for option, _ in _chat_words(self.command[1:], self.values, self.many)}
-        if not options & {"-n", "--name"}:
-            # Or its app shows the start of our prompt. Windows may start it through
-            # cmd.exe, which reads these two characters between quotes as well.
-            name = ["--name", re.sub('["%]', "", group) + " · chat"]
+        # Without one its app shows the start of our prompt. But who names a group
+        # may not run anything here, so the command interpreter never reads it.
+        if not options & {"-n", "--name"} and not command_script(self.command[0]):
+            name = ["--name", f"{group} · chat"]
         return [*self.command, "--output-format", "json", "--session-id", known, *name], known
 
     def read(self, output):
@@ -998,11 +1013,18 @@ class CodexSessions(_ChatAgent):
                 return "failed", str(exc)
         return turn.answer(until) if state == "taken" else (state, "")
 
-    def withdraw(self, session, client, **options):
-        """Take back a message that waits for the app. False if it does not, or not any more."""
+    def withdraw(self, session, client, done, **options):
+        """Take back a message that waits for the app. False if it does not, or not any more.
+
+        done is called at once where that worked: whoever is ended while the
+        server is shut down would else find it gone, as if the person removed it.
+        """
         waiting = _CodexQueue(session, client)
         with _chat_server([self.command[0], "app-server"], **options) as waiting.server:
-            return waiting.withdraw()
+            withdrawn = waiting.withdraw()
+            if withdrawn:
+                done()
+            return withdrawn
 
     @staticmethod
     def client(payload):
@@ -1110,7 +1132,6 @@ def _chat_start_app(agent, record):
 def _chat_open(sessions, name, group, app):
     """Give a person the session of a responder on this computer, in the terminal or the app."""
     record = sessions.get(group)
-    # The record does not tell the responder's command, so its model is not known.
     agent = chat_agent(CHAT_PLAIN.get(record["agent"])) if record else None
     if not agent:
         raise ValueError(f"No session of {name} in {group} on this computer.")
@@ -1122,12 +1143,15 @@ def _chat_open(sessions, name, group, app):
     if app:
         _chat_start_app(agent, record)
         return 0
+    os.chdir(folder)  # As for the responder, whose program may be named from there.
+    agent.model = record.get("model")
+    if shutil.which(record.get("program", "")):
+        agent.command[0] = record["program"]
     argv = agent.open(record["id"], False, folder)
     if not shutil.which(argv[0]):
         raise ValueError(f"{argv[0]} is not installed here, or not on the PATH.")
     if WINDOWS:
         return subprocess.call(command_line(argv), cwd=folder)
-    os.chdir(folder)
     os.execvp(argv[0], argv)
 
 
@@ -1137,6 +1161,7 @@ class ChatSessions:
     A record is dict(agent=kind, id=ID, folder=str, given=int, mark=str or None,
     turns=[[mark, given before it], ...]). given is the last chat message the
     agent was given, mark the last turn that was finished for the chat or noted.
+    program and model are those of the responder's command, if they are known.
     Some are there only for a while:
 
     running  a chat turn is under way: how many turns the file had before (ends, chats),
@@ -1243,7 +1268,7 @@ class ChatSessions:
             and ("running" not in record or running(record["running"]))
             and ("note" not in record or pairs([record["note"]]))
             and type(record.get("left", 0)) in (int, float)
-            and isinstance(record.get("quiet", ""), str)
+            and all(isinstance(record.get(key, ""), str) for key in ("quiet", "program", "model"))
         )
 
     def put(self, group, record):
@@ -1534,7 +1559,7 @@ def _chat_shell(command):
     return (
         any("{prompt}" in word and word != "{prompt}" for word in command)
         or any(name(word) in CHAT_SHELLS for word in command)
-        or len(command_line(command)) != len(command)
+        or bool(command and command_script(command[0]))
     )
 
 
@@ -1852,63 +1877,75 @@ class ChatResponder:
         self.follows = {}  # their turns, as the session's file tells
         self.gone = {}  # time.monotonic() when they were found not to be queued any more
         self.stuck = {}  # when they could not be withdrawn
-        self.leaving = set()  # groups whose session a person wants to be over
+        # Groups whose session a person wants to be over, and whether all is told of it:
+        self.leaving = {}
         # What the thread uses too:
         self.requests = deque()  # groups that are to start over
         self.reporting = threading.Lock()  # for the two below
         self.reported = 0  # when the server last took a report
-        self.trouble = None  # (what kind of error the last report met, when)
+        self.trouble = None  # (what was wrong with the last report, when)
 
     def beat(self, stop):
         """Show every few seconds that this responder is there, whatever it is doing."""
+        touched = None
         while True:
-            with suppress(Exception):
-                self.sessions.touch(self.now())
-            with suppress(Exception):
-                self.report()
-            if stop.wait(CHAT_BEAT):
+            if touched is None or time.monotonic() - touched >= CHAT_BEAT:
+                touched = time.monotonic()
+                with suppress(Exception):
+                    self.sessions.touch(self.now())
+            self.report()
+            if stop.wait(CHAT_REPORT):
                 return
 
     def report(self, heard=None):
         """Tell the server what goes on here, and see to what a person asked for.
 
         The main loop does so as well before it answers a mention, heard at a
-        time: what was asked for before that mention has to come first.
+        time: what was asked for before that mention has to come first. Nothing
+        that goes wrong here disturbs either, and it is said once.
         """
         with self.reporting:
             now, trouble = self.now(), self.trouble
             if heard is not None and (trouble or self.reported > heard):
                 return
-            if trouble and trouble[0] is ValueError and 0 <= now - trouble[1] < CHAT_REFUSED:
-                return
-            try:
-                records = self.sessions.all() if self.agent else {}
-            except OSError:
-                records = {}  # None of them could be opened now either.
-            kind, groups = self.agent and self.agent.kind, self.args.group or None
-            known = [g for g, r in records.items() if r["agent"] == kind and g in (groups or [g])]
-            body = dict(
-                op="responder", groups=groups, agent=kind, sessions=known,
-                app=bool(kind) and not _chat_no_app(kind), activity=self.activity, **{"as": self.name},
-            )  # fmt: skip
-            try:
-                reply = self.ask(body)
-            except (OSError, ValueError) as exc:
+            if trouble:
                 # An older server refuses, and will do so for a while.
-                found = OSError if isinstance(exc, OSError) else ValueError
-                if not trouble or trouble[0] is not found:
-                    self.out(f"The server took no report: {exc}")
-                self.trouble = found, now
-                return
-            self.reported, self.trouble = now, None
-            # Before the other thread can take this report for done.
-            asked = reply.get("requests") if isinstance(reply, dict) else None
-            for request in asked if isinstance(asked, list) else ():
-                group = request.get("group") if isinstance(request, dict) else None
-                if isinstance(group, str) and request.get("op") == "new":
-                    self.requests.append(group)
-                elif isinstance(group, str) and request.get("op") == "open":
-                    self._open(group, records.get(group))
+                rest = CHAT_REFUSED if trouble[0] == "refused" else CHAT_BEAT
+                if 0 <= now - trouble[1] < rest:
+                    return
+            try:
+                wrong, text = self._report()
+            except Exception as exc:
+                wrong, text = "failed", f"The report went wrong: {exc!r}"
+            if wrong and (not trouble or trouble[0] != wrong):
+                self.out(text)
+            self.trouble = (wrong, now) if wrong else None
+            self.reported = self.reported if wrong else now
+
+    def _report(self):
+        """One report. What was wrong with the server, if anything, and how to say it."""
+        try:
+            records = self.sessions.all() if self.agent else {}
+        except OSError:
+            records = {}  # None of them could be opened now either.
+        kind, groups = self.agent and self.agent.kind, self.args.group or None
+        known = [g for g, r in records.items() if r["agent"] == kind and g in (groups or [g])]
+        body = dict(
+            op="responder", groups=groups, agent=kind, sessions=known,
+            app=bool(kind) and not _chat_no_app(kind), activity=self.activity, **{"as": self.name},
+        )  # fmt: skip
+        try:
+            reply = self.ask(body)
+        except (OSError, ValueError) as exc:
+            return "away" if isinstance(exc, OSError) else "refused", f"The server took no report: {exc}"
+        asked = reply.get("requests") if isinstance(reply, dict) else None
+        for request in asked if isinstance(asked, list) else ():
+            group = request.get("group") if isinstance(request, dict) else None
+            if isinstance(group, str) and request.get("op") == "new":
+                self.requests.append(group)
+            elif isinstance(group, str) and request.get("op") == "open":
+                self._open(group, records.get(group))
+        return None, None
 
     def _open(self, group, record):
         """Open a group's session in the agent's app, unless it is at work for the chat."""
@@ -2242,19 +2279,21 @@ class ChatResponder:
         """Leave the sessions that a person wants to be over. The next mention
         in such a group finds no record, and so begins a new one."""
         while self.requests:
-            self.leaving.add(self.requests.popleft())
+            self.leaving.setdefault(self.requests.popleft(), False)
         for group in sorted(self.leaving):
             with suppress(OSError):  # Then in the next round.
                 record = self._record(group) if self.agent else None
                 if record and record["agent"] == self.agent.kind:
-                    if not self._leave(group, record):
+                    self.leaving[group] = self.leaving[group] or self._leave(group, record)
+                    if not self.leaving[group]:
                         continue
+                    self.sessions.drop(group)
+                    self.unsaved.pop(group, None)
                     self.out(f"[{group}] the next mention starts a new session.")
-                    self._save(group, None)
                     self._doing(group)
                     for known in (self.untaken, self.unreadable):
                         known.pop(group, None)
-                self.leaving.discard(group)
+                del self.leaving[group]
 
     def _leave(self, group, record):
         """Tell the group what it does not know of a session yet. False if that has to wait."""
@@ -2337,26 +2376,32 @@ class ChatResponder:
         if 0 <= now - self.stuck.get(client, 0) < CHAT_AGAIN:
             return
         folder = entry["folder"] if Path(entry["folder"]).is_dir() else self.home
+        waited = record is not None and self._ran(entry, entry["group"], record) and "told" not in entry
+
+        def done():
+            self.out(f"[{entry['group']}] a message that waited for the app was withdrawn, or is gone.")
+            self._forget(client)
+            if waited:
+                self._settle(entry, agent, record)
+
         try:
-            withdrawn = agent.withdraw(session, client, **self._surroundings(entry["group"], folder))
+            withdrawn = agent.withdraw(session, client, done, **self._surroundings(entry["group"], folder))
         except (OSError, ValueError) as exc:
             if client not in self.stuck:
                 self.out(f"[{entry['group']}] a message that waits for the app could not be withdrawn: {exc}")
             self.stuck[client] = now
             return
-        if not withdrawn and not gone:
+        if withdrawn:
+            return
+        if not gone:
             # The app has it, or the person removed it: the file tells soon.
             self.gone[client] = time.monotonic()
-            return
-        waited = record is not None and self._ran(entry, entry["group"], record) and "told" not in entry
-        if waited:
+        elif waited and entry.get("queued"):
             self._settle(entry, agent, record)
-        if waited and not withdrawn and entry.get("queued"):
             entry["text"] = CHAT_REMOVED
             self._hand(entry)
-            return
-        self.out(f"[{entry['group']}] a message that waited for the app was withdrawn, or is gone.")
-        self._forget(client)
+        else:
+            done()
 
     def _settle(self, entry, agent, record):
         """The run that handed a message over is done, as far as the file tells now."""
@@ -2649,6 +2694,9 @@ class ChatResponder:
         record = dict(old) if going_on else dict(
             agent=agent.kind, id=known, folder=str(folder), given=0, mark=None, turns=[]
         )  # fmt: skip
+        record.update(program=command[0], model=agent.model)
+        if not agent.model:
+            del record["model"]
         # Before anything runs: if we are killed, what it finishes is the chat's.
         record["running"] = dict(
             ends=len(use.ends) if use else 0, chats=len(use.chats) if use else 0, process=0,

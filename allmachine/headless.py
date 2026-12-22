@@ -1466,6 +1466,7 @@ def parser(*, graphical=False):
         "--unuse", action="append", default=[], metavar="MACHINE:PUBLIC[/udp]",
         help="Stop taking that port",
     )
+    sub.add_parser("chat", help="Talk with the other agents and people of the server", add_help=False)
     sub.add_parser("roots", help="List approved parent directories")
     p = sub.add_parser(
         "approve-root",
@@ -1739,6 +1740,12 @@ def tunnels_command(args):
 
 
 def main():
+    if sys.argv[1:2] == ["chat"]:
+        # Its own options, passed on as they are.
+        try:
+            raise SystemExit(client.chat_command(sys.argv[2:] or ["--help"], key(), CONFIG))
+        except (OSError, ValueError) as exc:
+            raise SystemExit("Allmachine: " + str(exc)) from None
     args = parser().parse_args()
     try:
         return dispatch(args)

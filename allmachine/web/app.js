@@ -65,6 +65,7 @@ function authView(locked) {
   if(locked) $("#preferences").hidden=true;
   $(".shell").hidden=locked || !$("#preferences").hidden;
   $("#integrations").hidden=locked||!current?.can_download;
+  $("#chatLink").hidden=locked||!current?.can_chat;
   if((locked||!current?.can_download) && $("#integrationsDialog").open)$("#integrationsDialog").close();
   $("#settings").hidden=locked || current?.demo;
   $("#logout").hidden=locked || current?.demo;

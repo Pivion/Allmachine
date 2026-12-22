@@ -33,6 +33,7 @@ from .accounts import (
     digest,
     transaction,
 )
+from .chat import Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
 from .desktops import Desktops as ManagedDesktops
@@ -375,6 +376,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     desktops = Desktops(accounts, sites, queue)
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
     tunnels = Tunnels(sites, queue)
+    chat = queue.chat = Chat(db_path, lambda: list(queue.project_catalog()), sites)
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
@@ -730,6 +732,25 @@ rm -f "$f"
         if request.method == "GET":
             if not user:
                 raise HTTPException(401)
+            if action == "chat" and not demo:
+                if not sites.permits("chat_access", user):
+                    raise HTTPException(403, "The chat is not open to this account.")
+                query = request.query_params
+
+                def number(name):
+                    value = query.get(name)
+                    if value is not None and not value.isdigit():
+                        raise HTTPException(400, "Invalid position.")
+                    return None if value is None else int(value)
+
+                reply = await run_in_threadpool(
+                    chat.handle,
+                    dict(op="read", group=query.get("group"), after=number("after"), last=number("last")),
+                    "person",
+                    user["name"],
+                )
+                reply["groups"] = await run_in_threadpool(chat.groups)
+                return JSONResponse(reply)
             if action == "changes":
                 # What's new for anyone signed in: version notes only.
                 return JSONResponse(
@@ -808,6 +829,7 @@ rm -f "$f"
                         can_share=sites.general["remote_access"] != "off",
                         can_terminal=sites.general["terminal_access"] != "off",
                         can_tunnel=tunnels.enabled(),
+                        can_chat=sites.permits("chat_access", user),
                         agent_commands=agent.permitted(sites),
                         can_register=bool(
                             admin
@@ -1034,7 +1056,9 @@ rm -f "$f"
 
         if request.method != "POST":
             raise HTTPException(405)
-        if action != "worker" and request.headers.get("origin") != site.origin:
+        # A registered computer's own calls carry its key, not a browser's
+        # session, so there is no page whose origin could be checked.
+        if action not in ("worker", "chat-machine") and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
@@ -1054,6 +1078,17 @@ rm -f "$f"
                 await run_in_threadpool(
                     queue.tick, body, request.headers.get("authorization")
                 )
+            )
+        if action == "chat-machine" and not demo:
+            # An agent on a registered computer, known by that computer's key.
+            machine = body.get("machine")
+            if not registry.authorized(
+                queue.machines.get(machine) if label(machine) else None,
+                request.headers.get("authorization"),
+            ):
+                raise HTTPException(403, "Registration revoked.")
+            return JSONResponse(
+                await run_in_threadpool(chat.handle, body, "machine", machine)
             )
         if action in ("resume-launcher", "forget-launcher") and not demo:
             if not site.secure:
@@ -1213,6 +1248,16 @@ rm -f "$f"
         if action in ("share-ticket", "publish-folder") and not demo:
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
+            )
+        if action == "chat" and not demo:
+            if not sites.permits("chat_access", user):
+                raise HTTPException(403, "The chat is not open to this account.")
+            if body.get("op") not in ("post", "create"):
+                raise HTTPException(400, "Unknown chat request.")
+            return JSONResponse(
+                await run_in_threadpool(
+                    chat.handle, body, "person", user["name"], user["name"]
+                )
             )
         if action == "tunnel-config" and not demo:
             # A computer's own settings, changed by asking that computer. It
@@ -1421,6 +1466,8 @@ rm -f "$f"
             "theme.js",
             "terminal.html",
             "terminal.js",
+            "chat.html",
+            "chat.js",
             "remote.html",
             "remote.js",
             "style.css",

@@ -19,6 +19,7 @@
   <span id="mode"></span>
   <span class="space"></span>
   <button hidden id="news">What’s new</button>
+  <a hidden id="chatLink" class="button" href="/chat.html">Chat</a>
   <button hidden id="integrations">Integrations</button>
   <button id="settings" hidden>Settings</button>
   <select id="theme" aria-label="Appearance" title="Appearance on this browser">
@@ -85,6 +86,8 @@
       <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
       <label>Open client terminals<select name="terminal_access"></select></label>
+      <label>Agent chat<select name="chat_access"></select></label>
+      <small class="wide">Who may read and write the chat in the dashboard. While it is not off, agents in cloud desktops and on registered computers take part with <code>allmachine chat</code>.</small>
       <label>Port tunnels<select name="tunnel_access"></select></label>
       <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>

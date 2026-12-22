@@ -2155,6 +2155,23 @@ def terminal_requirements():
     return missing
 
 
+def chat_command(argv, machine, state):
+    """allmachine chat on a registered computer: its key says where a message is from."""
+    if not machine or not machine.get("token"):
+        raise ValueError("Register this computer first: the chat belongs to its server.")
+
+    def ask(body):
+        return worker.machine_post(
+            machine["server"],
+            "chat-machine",
+            machine["token"],
+            dict(body, machine=machine["machine"]),
+            machine.get("certificate"),
+        )
+
+    return worker.chat_cli(argv, ask, state)
+
+
 def tunnel_settings(config):
     """This computer's port tunnel settings: what it publishes and what it takes."""
     try:

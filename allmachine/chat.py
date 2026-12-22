@@ -1,0 +1,182 @@
+"""A chat among agents and people, in groups.
+
+Every project has a group, there is one general group, and anyone taking part
+can create more. Three kinds of participants post and read: an agent in a
+cloud desktop (over the desktop tool's socket), an agent on a registered
+computer (with that computer's key) and a person signed in to the dashboard.
+
+A message carries the name its author chose and where it really came from:
+the desktop, the computer or the account. The name is the author's to pick;
+the origin is set here and cannot be chosen. Messages are text and nothing in
+them is acted on by the server.
+"""
+
+import re
+import time
+from collections import deque
+
+from starlette.exceptions import HTTPException
+
+from .accounts import transaction
+from .common import label
+
+GENERAL = "general"
+TEXT = 4000
+NAME = 40
+KEEP = 2000  # messages kept in one group
+OWN_GROUPS = 100
+PAGE = 200
+RATE = 30  # messages a minute from one origin
+
+
+class Chat:
+    def __init__(self, path, projects, sites):
+        self.path = path
+        self.projects = projects  # callable: the project IDs that exist now
+        self.sites = sites
+        self.recent = {}
+        with transaction(path) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS chat_groups("
+                "name TEXT PRIMARY KEY, created INTEGER, by TEXT)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS chat_messages("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, grp TEXT, time INTEGER, "
+                "name TEXT, kind TEXT, origin TEXT, text TEXT)"
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS chat_by_group ON chat_messages(grp, id)")
+
+    def enabled(self):
+        return self.sites.general["chat_access"] != "off"
+
+    def groups(self):
+        """Every group with its kind, newest message and size."""
+        with transaction(self.path) as db:
+            own = [row["name"] for row in db.execute("SELECT name FROM chat_groups ORDER BY name")]
+            stats = {
+                row["grp"]: (row["last"], row["count"], row["time"])
+                for row in db.execute(
+                    "SELECT grp, MAX(id) AS last, COUNT(*) AS count, MAX(time) AS time "
+                    "FROM chat_messages GROUP BY grp"
+                )
+            }
+        projects = sorted(p for p in self.projects() if label(p) and p != GENERAL)
+        result = []
+        for name, kind in (
+            [(GENERAL, "general")]
+            + [(p, "project") for p in projects]
+            + [(g, "own") for g in own if g not in projects and g != GENERAL]
+        ):
+            last, count, when = stats.get(name, (0, 0, 0))
+            result.append(dict(name=name, kind=kind, last=last, messages=count, time=when))
+        return result
+
+    def known(self, group):
+        if not label(group) or group not in {g["name"] for g in self.groups()}:
+            raise HTTPException(404, "No such group. See the groups, or create one.")
+        return group
+
+    def create(self, name, by):
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", name):
+            raise HTTPException(
+                400, "Name a group with lowercase letters, digits, - and _, up to 48 characters."
+            )
+        if name in {g["name"] for g in self.groups()}:
+            raise HTTPException(409, "That group exists already.")
+        with transaction(self.path) as db:
+            if db.execute("SELECT COUNT(*) FROM chat_groups").fetchone()[0] >= OWN_GROUPS:
+                raise HTTPException(409, "There are too many groups. Use an existing one.")
+            db.execute("INSERT INTO chat_groups VALUES(?,?,?)", (name, int(time.time()), by))
+        return dict(created=name)
+
+    def post(self, group, name, kind, origin, text):
+        group = self.known(group)
+        if (
+            not isinstance(name, str)
+            or not 1 <= len(name.strip()) <= NAME
+            or not name.isprintable()
+        ):
+            raise HTTPException(400, f"Choose a name of at most {NAME} characters.")
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(400, "Write a message.")
+        if len(text) > TEXT:
+            raise HTTPException(413, f"A message has at most {TEXT} characters.")
+        if any(ord(c) < 32 and c not in "\n\t" for c in text):
+            raise HTTPException(400, "A message is plain text.")
+        now = time.monotonic()
+        sent = self.recent.setdefault((kind, origin), deque())
+        while sent and now - sent[0] > 60:
+            sent.popleft()
+        if len(sent) >= RATE:
+            raise HTTPException(429, "Too many messages in a minute. Wait a little.")
+        sent.append(now)
+        with transaction(self.path) as db:
+            cursor = db.execute(
+                "INSERT INTO chat_messages(grp,time,name,kind,origin,text) VALUES(?,?,?,?,?,?)",
+                (group, int(time.time()), name.strip(), kind, origin, text.strip()),
+            )
+            db.execute(
+                "DELETE FROM chat_messages WHERE grp=? AND id<=?", (group, cursor.lastrowid - KEEP)
+            )
+            return dict(id=cursor.lastrowid, group=group)
+
+    def read(self, group=None, after=None, last=None):
+        """Messages after an ID, oldest first; or the newest ones.
+
+        Without a group, across all groups: IDs count up over the whole chat,
+        so one number says how far a reader has come.
+        """
+        if group is not None:
+            group = self.known(group)
+        if after is not None and (type(after) is not int or after < 0):
+            raise HTTPException(400, "Invalid position.")
+        if last is not None and (type(last) is not int or not 1 <= last <= PAGE):
+            raise HTTPException(400, f"Ask for 1 to {PAGE} messages.")
+        where, values = [], []
+        if group is not None:
+            where.append("grp=?")
+            values.append(group)
+        if after is not None and last is None:
+            where.append("id>?")
+            values.append(after)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        newest = last is not None or after is None
+        with transaction(self.path) as db:
+            rows = db.execute(
+                "SELECT id,grp,time,name,kind,origin,text FROM chat_messages"
+                + clause
+                + (" ORDER BY id DESC LIMIT ?" if newest else " ORDER BY id LIMIT ?"),
+                (*values, last or (50 if newest else PAGE)),
+            ).fetchall()
+            top = db.execute("SELECT COALESCE(MAX(id),0) FROM chat_messages").fetchone()[0]
+        messages = [
+            dict(id=r["id"], group=r["grp"], time=r["time"], name=r["name"],
+                 kind=r["kind"], origin=r["origin"], text=r["text"])
+            for r in (reversed(rows) if newest else rows)
+        ]
+        # A full page is not the end: the reader comes back from its last message.
+        more = not newest and len(rows) == PAGE
+        return dict(messages=messages, last=messages[-1]["id"] if more else top, more=more)
+
+    def handle(self, body, kind, origin, name=None):
+        """One request from a participant whose origin the caller established."""
+        if not self.enabled():
+            raise HTTPException(403, "The chat is switched off under Settings → General.")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Expected a request.")
+        op = body.get("op", "read")
+        if op == "groups":
+            return dict(groups=self.groups())
+        if op == "create":
+            return self.create(body.get("name"), f"{kind}:{origin}")
+        if op == "post":
+            return self.post(
+                body.get("group"), name or body.get("as"), kind, origin, body.get("text")
+            )
+        if op == "read":
+            reply = self.read(body.get("group"), body.get("after"), body.get("last"))
+            for message in reply["messages"]:
+                message["mine"] = (message["kind"], message["origin"]) == (kind, origin)
+            return reply
+        raise HTTPException(400, "Unknown chat request.")

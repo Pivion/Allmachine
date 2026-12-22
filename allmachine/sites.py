@@ -79,6 +79,7 @@ DEFAULTS = dict(
     remote_access="admin",
     terminal_access="admin",
     tunnel_access="admin",
+    chat_access="operator",
     agent_commands=True,
     agent_context=True,
     client_address="current",
@@ -109,6 +110,7 @@ def validate_general(data):
         "remote_access",
         "terminal_access",
         "tunnel_access",
+        "chat_access",
     ):
         roles = ("operator", "admin", "off")
         if data[key] not in roles and not (

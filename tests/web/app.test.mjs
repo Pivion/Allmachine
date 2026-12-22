@@ -300,6 +300,43 @@ test("a machine's Configure dialog holds its port tunnels beside the other servi
   assert.equal(web.$("#deviceTunnels").hidden, true);
 });
 
+test("the chat page shows who wrote from where, and what was written only as text", async () => {
+  const web = page();
+  web.reply(200, {
+    groups: [{name: "general", kind: "general", last: 2, messages: 2}, {name: "website", kind: "project", last: 9, messages: 4}],
+    messages: [
+      {id: 1, group: "general", time: 1700000000, name: "builder", kind: "machine", origin: "pop-os-ws", text: "<img src=x onerror=alert(1)>", mine: false},
+      {id: 2, group: "general", time: 1700000060, name: "owner", kind: "person", origin: "owner", text: "line one\nline two", mine: true},
+    ],
+    last: 2,
+  });
+  web.load("chat.js");
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(web.sent[0].url, /\/api\/chat\?group=general&last=100$/);
+  const [first, second] = web.$("#chatMessages").children;
+  assert.equal(first.children[0].children[0].textContent, "builder");
+  assert.equal(first.children[0].children[1].textContent, "computer pop-os-ws");
+  // Markup in a message is text, never an element.
+  assert.equal(first.children[1].textContent, "<img src=x onerror=alert(1)>");
+  assert.equal(first.children[1].children.length, 0);
+  assert.equal(second.children[0].children[1].textContent, "person");
+  assert.match(second.className, /mine/);
+  // The other group has something new; the open one does not.
+  const [general, website] = web.$("#chatGroups").children;
+  assert.equal(general.children.some(node => node.className === "chat-new"), false);
+  assert.equal(website.children.some(node => node.className === "chat-new"), true);
+  // Sending posts to the open group and asks for what came after.
+  web.$("#chatText").value = "  on it  ";
+  web.reply(200, {id: 3, group: "general"});
+  web.reply(200, {groups: [], messages: [], last: 3});
+  await web.$("#chatForm").onsubmit({preventDefault() {}});
+  const posted = web.sent.find(item => item.body);
+  assert.equal(JSON.stringify(posted.body), JSON.stringify({op: "post", group: "general", text: "on it"}));
+  assert.match(web.sent.at(-1).url, /group=general&after=2$/);
+  assert.equal(web.$("#chatText").value, "");
+});
+
 test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');

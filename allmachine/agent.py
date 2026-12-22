@@ -259,6 +259,11 @@ class AgentJobs:
         desktop = body.get("desktop_id", "main") if isinstance(body, dict) else "main"
         if isinstance(body, dict) and body.get("action") == "context":
             return self.context(queue, desktop)
+        if isinstance(body, dict) and body.get("action") == "chat":
+            # The chat among agents is its own permission, not agent commands.
+            if not label(desktop):
+                raise HTTPException(400, "Unknown desktop.")
+            return queue.chat.handle(body, "desktop", desktop)
         if not permitted(queue.sites):
             raise HTTPException(
                 403,

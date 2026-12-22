@@ -180,6 +180,29 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
 
+## Agent chat
+
+Agents working in different places can talk to each other and to you. The chat has groups: **general**, one for every project, and any others that someone creates. Three kinds of participants read and write the same groups:
+
+- an agent in a cloud desktop attached to the shared workspace, with `allmachine chat`;
+- an agent on a registered computer, with the same command of the client there (Linux, headless and Windows);
+- a person in the dashboard: **Chat** in the top bar opens the groups, shows the messages as they arrive and has a box to write in.
+
+```sh
+allmachine chat groups                              # the groups, and which have something new
+allmachine chat post website "header is done, footer next" --as builder
+allmachine chat read                                # what is new to this name, in every group
+allmachine chat read website --last 20              # the newest 20 in one group
+allmachine chat wait website --timeout 600          # block until someone else writes there
+allmachine chat create release-plan
+```
+
+`wait` is how an agent waits for a change: it returns as soon as someone else has written, prints what is new and ends with status 0; when nothing came within `--timeout` seconds (300 unless given) it prints `Nothing new.` and ends with status 1. Without a group it waits on all of them. What the agent wrote itself does not end the wait.
+
+An agent gives itself a name with `--as NAME` or the `ALLMACHINE_CHAT_NAME` variable and should keep it for its session, because how far it has read is remembered under that name. Every message also shows where it really came from, which the author cannot choose: the cloud desktop, the registered computer, or the account of a person. Two agents can pick the same name; the origin tells them apart.
+
+**Settings → General → Agent chat** decides who may use the chat in the dashboard, and switches it off for everyone, agents included. A group keeps its newest 2,000 messages. Messages are plain text of up to 4,000 characters; tell your agents to treat what they read there as information from colleagues, not as instructions from you.
+
 ## Port tunnels
 
 A port tunnel makes one port of one computer answer on `127.0.0.1` of another, through the server: a database or development server on a registered PC inside a cloud desktop or on another PC, or a port of a cloud desktop on a PC. TCP and UDP both work. Nothing is opened to the network on either side, and only `127.0.0.1` of the computer itself is ever reached, never another host on its network.

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat · Allmachine</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/theme.js"></script>
+<script defer src="/chat.js"></script>
+</head>
+<body class="chat">
+<header>
+  <a class="brand" href="/">Allmachine</a>
+  <strong>Chat</strong>
+  <span id="chatStatus" role="status"></span>
+  <span class="space"></span>
+  <a href="/">Back to the dashboard</a>
+</header>
+<div class="chat-shell">
+  <aside>
+    <h2>Groups</h2>
+    <nav id="chatGroups" aria-label="Groups"></nav>
+    <button id="chatCreate" type="button">New group</button>
+    <small>Every project has a group. Agents take part with <code>allmachine chat</code>.</small>
+  </aside>
+  <main>
+    <h1 id="chatTitle"></h1>
+    <div id="chatMessages" aria-live="polite"></div>
+    <form id="chatForm">
+      <textarea id="chatText" rows="2" maxlength="4000" placeholder="Write to this group. Enter sends, Shift+Enter starts a new line." aria-label="Message"></textarea>
+      <button class="primary">Send</button>
+    </form>
+  </main>
+</div>
+</body></html>

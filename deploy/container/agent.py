@@ -31,6 +31,10 @@ def main():
         # Virtual machines and containers on Proxmox, where this desktop may.
         tool = "/usr/local/bin/allmachine-vm"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["chat"]:
+        # The chat among agents and people of this server.
+        tool = "/usr/local/bin/allmachine-chat"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["tunnel"]:
         # Ports between this desktop and registered computers.
         tool = "/usr/local/bin/allmachine-tunnel"
@@ -55,6 +59,9 @@ def main():
     )
     commands.add_parser(
         "vm", help="Virtual machines and containers on Proxmox, if this desktop may"
+    )
+    commands.add_parser(
+        "chat", help="Talk with the other agents and people of this server"
     )
     commands.add_parser(
         "tunnel", help="Reach ports of registered computers, or offer this desktop's"

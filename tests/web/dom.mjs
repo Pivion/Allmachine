@@ -226,6 +226,8 @@ export function page(...scripts) {
     run: source => vm.runInContext(source, context),
     $: selector => document.querySelector(selector),
     reply: (status, body = {}) => replies.push({status, body}),
+    // Loads one more script, after replies for its first requests were queued.
+    load: name => vm.runInContext(readFileSync(WEB + name, "utf8"), context, {filename: name}),
     // Moves the clock on and runs the timers that came due.
     wait(seconds) {
       clock += seconds * 1000;

@@ -8,6 +8,10 @@ A published release is a prebuilt image plus a small signed manifest. An install
 | --- | --- |
 | `release.json` | Version, channel, the image as `ghcr.io/pivion/allmachine@sha256:<digest>` and the notes |
 | `release.json.sig` | A 64-byte Ed25519 signature over the exact bytes of `release.json` |
+| `release.txt` | The version alone. An installation reads this first |
+| `release-<version>.json` and `.sig` | The same manifest and signature under a name that carries the version |
+
+An installation from 0.15.0 on reads `release.txt` and then the two files named after that version. A download address that is halfway through a new release can then never hand out the manifest of one release beside the signature of another. Installations older than that read `release.json` and `release.json.sig`, which stay published for them.
 
 An installation accepts a manifest only if the signature matches one of the public keys in `UPDATE_KEYS` in `allmachine/release.py`, the image is `UPDATE_IMAGE` with a digest, the version is newer than the one running, and the channel in the manifest is the channel it follows. The download location and the registry are therefore not trusted: neither can substitute other code.
 

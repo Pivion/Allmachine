@@ -98,6 +98,15 @@ class Layout(unittest.TestCase):
         ):
             self.assertIn(item, payload["Env"])
 
+    def test_dev_account_reaches_the_dashboard_only_when_set(self):
+        _, payload, _ = self.build()
+        self.assertFalse([e for e in payload["Env"] if e.startswith("DEV_ACCOUNT")])
+        _, payload, _ = self.build("DEV_ACCOUNT=dev:a-long-test-password")
+        self.assertIn("DEV_ACCOUNT=dev:a-long-test-password", payload["Env"])
+        for bad in ("dev", "dev:short", ":a-long-test-password", "a b:a-long-test-password"):
+            with self.assertRaisesRegex(ValueError, "development builds only"):
+                self.build("DEV_ACCOUNT=" + bad)
+
     def test_machine_folders_is_the_only_switch_that_adds_privileges(self):
         _, payload, _ = self.build("MACHINE_FOLDERS=1")
         host = payload["HostConfig"]

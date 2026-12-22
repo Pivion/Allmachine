@@ -1,12 +1,11 @@
 "use strict";
 let setup=false;
 function status(text){
-  $("#notice").hidden=!text;
-  $("#notice").textContent=text;
+  showNotice(text);
   showError("");
 }
 function failure(e){
-  $("#notice").hidden=true;
+  showNotice("");
   showError(e.message);
 }
 function choice(container) {

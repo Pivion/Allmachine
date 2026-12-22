@@ -1,9 +1,14 @@
 """Install Ubuntu packages on behalf of the desktop user.
 
-The desktop session cannot become root. This helper runs beside it as root and
-accepts a short list of operations on exact package names over a local socket.
-It takes no commands, URLs, versions or repositories, and it uses the package
-sources the image already trusts.
+This helper runs beside the desktop session as root and accepts a short list
+of operations on exact package names over a local socket. It takes no
+commands, URLs, versions or repositories, and it uses the package sources the
+image already trusts.
+
+That keeps what gets installed predictable. It is not a wall between the
+desktop user and root: the desktop image leaves most system files owned by
+the desktop user, so the container, not this helper, is what confines a
+desktop.
 """
 
 import json

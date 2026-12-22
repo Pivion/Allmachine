@@ -152,7 +152,7 @@ Run any command with `--help` for its options.
 | Operator | Viewer access, the shared cloud desktop, agent commands and job output |
 | Admin | Operator access, folder mounts, storage, cloud desktops, machines and users |
 
-An administrator creates users, changes roles, resets passwords and removes accounts in **Settings**. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
+An administrator creates users, changes roles, resets passwords and removes accounts in **Settings**. Creating an administrator, promoting someone to one, resetting an administrator's password, raising a cloud desktop's control level and attaching an NFS share each ask for your own password first. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
 
 After ten unsuccessful sign-ins to one account from one address within a minute, that account is held for a minute; other accounts are not affected. Behind a reverse proxy every visitor shares the proxy's address.
 

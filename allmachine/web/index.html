@@ -205,6 +205,14 @@
   <textarea id="askCopy" readonly rows="5" aria-labelledby="askTitle" hidden></textarea>
   <div class="controls"><button type="button" id="askNo">Cancel</button><button type="button" id="askYes" class="primary">Continue</button></div>
 </dialog>
+<dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <form id="confirmForm">
+  <h2 id="confirmTitle">Confirm with your password</h2>
+  <p id="confirmText">This gives more control over Allmachine, so it needs your own password.</p>
+  <label>Your password<input id="confirmPassword" type="password" autocomplete="current-password" required></label>
+  <div class="controls"><button type="button" id="confirmNo">Cancel</button><button class="primary">Confirm</button></div>
+  </form>
+</dialog>
 <dialog id="updateDialog" aria-labelledby="updateTitle">
   <h2 id="updateTitle">Server updates</h2>
   <p id="updateCurrent"></p>

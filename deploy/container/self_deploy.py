@@ -307,7 +307,7 @@ def single_backup(workdir, label):
         origin.close()
 
 
-def single_switch(workdir, image, dashboard, tag, previous, done):
+def single_switch(workdir, image, dashboard, tag, previous, done, marker):
     """Start the manager from the image now under its name; go back if that fails.
 
     Compose starts the manager again, and the new manager replaces the
@@ -340,6 +340,8 @@ def single_switch(workdir, image, dashboard, tag, previous, done):
             finished=int(time.time()),
         )
         raise SystemExit(1) from None
+    # Written last, so a release that was put back is never recorded as running.
+    (Path("/config") / "RELEASE").write_text(marker + "\n")
     report(done, state="succeeded", finished=int(time.time()))
 
 
@@ -389,8 +391,15 @@ def single_update():
         )
         raise SystemExit(3) from None
     run("docker", "tag", published, image)
-    (Path("/config") / "RELEASE").write_text(f"v{version} {published}\n")
-    single_switch(workdir, image, dashboard, tag, previous, "Updated to " + version)
+    single_switch(
+        workdir,
+        image,
+        dashboard,
+        tag,
+        previous,
+        "Updated to " + version,
+        f"v{version} {published}",
+    )
 
 
 def single():
@@ -432,8 +441,7 @@ def single():
         pack.write(archive)
         pack.flush()
         run("docker", "build", "-q", "-t", image, "-f", "Dockerfile", "-", stdin=pack.name)
-    (Path("/config") / "RELEASE").write_text(commit + "\n")
-    single_switch(workdir, image, dashboard, tag, previous, "Deployed")
+    single_switch(workdir, image, dashboard, tag, previous, "Deployed", commit)
 
 
 def main():

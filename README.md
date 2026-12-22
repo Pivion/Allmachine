@@ -43,6 +43,7 @@ services:
       - ALLOW_NFS_MOUNTS=1 #optional
       - SELF_UPDATE=1 #optional
       - MACHINE_FOLDERS=1 #optional
+      # - DEV_ACCOUNT=dev:a-long-test-password #development builds and testing only, never a real installation
     volumes:
       - /path/to/data:/config
       - /path/to/projects:/storage/projects #optional
@@ -93,6 +94,7 @@ Every variable is optional. A container started with none of them gives a workin
 | `ALLOW_NFS_MOUNTS` | off | `1` lets administrators attach NFS shares from **Settings → Storage**. |
 | `SELF_UPDATE` | off | `1` lets administrators install published, signed server releases with one button. Read [what it grants](deploy/README.md#updating-the-server-from-the-dashboard) first. |
 | `MACHINE_FOLDERS` | off | `1` lets folders shared from your registered PCs appear inside cloud desktops. It gives the dashboard container mount privileges; read [what it grants](deploy/README.md#folders-from-your-pcs-inside-cloud-desktops) first. |
+| `DEV_ACCOUNT` | off | **Development builds and testing only.** `name:password` creates that administrator at the first start instead of the setup page, so a test installation comes up unattended. The password sits in plain text in the compose file. Never set it on an installation you use. |
 
 | Volume | What it is |
 | --- | --- |

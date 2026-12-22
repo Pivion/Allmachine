@@ -31,6 +31,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 .venv/bin/python -m pip install ruff
 .venv/bin/ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
 for script in allmachine/web/*.js; do node --check "$script"; done
+node --test tests/web/*.test.mjs
 .venv/bin/python deploy/release/check_docs.py
 git diff --check
 docker compose --env-file /dev/null config --quiet

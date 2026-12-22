@@ -369,6 +369,10 @@ class Controller:
         if self.single:
             self.bus = single.config_source(me) + "/run/desktops"
             self.warnings = single.missing_hardening(me)
+            if os.environ.get("DEV_ACCOUNT"):
+                self.warnings.append(
+                    "DEV_ACCOUNT is set: this installation has a preset administrator account and is for development and testing only"
+                )
             # NFS shares that would not mount, left out until someone retries.
             self.unreachable = {}
             self.detaching = set()

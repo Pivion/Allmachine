@@ -33,6 +33,8 @@ def transaction(path):
 # and for the whole server.
 ATTEMPTS = 10
 ATTEMPTS_OVERALL = 300
+# The answer (428) that makes the dashboard ask for the password and try again.
+CONFIRM = "Confirm with your password."
 
 def digest(value):
     return hashlib.sha256(value.encode()).digest()
@@ -68,7 +70,7 @@ def derive(password, salt, *, new=False):
 
 
 class Accounts:
-    def __init__(self, path, setup_token=None, demo=False):
+    def __init__(self, path, setup_token=None, demo=False, dev_account=None):
         self.path = path
         self.lock = threading.Lock()
         # Recent sign-in attempts, per account and address, plus all of them.
@@ -98,7 +100,30 @@ class Accounts:
             db.execute("""CREATE TRIGGER IF NOT EXISTS unlink_session AFTER DELETE ON sessions
                 BEGIN DELETE FROM launcher_sessions WHERE token=OLD.token; END""")
             db.execute("DELETE FROM launcher_logins WHERE expires<=?", (time.time(),))
-            if not demo and not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            if dev_account and not demo:
+                print(
+                    "Warning: DEV_ACCOUNT is set. This is for development builds and"
+                    " testing only: anyone who can read the compose file can sign in"
+                    " as an administrator. Never use it on a real installation.",
+                    flush=True,
+                )
+            if (
+                dev_account
+                and not demo
+                and not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            ):
+                # A preset administrator instead of first-run setup, so a test
+                # installation can be brought up without anyone at a browser.
+                # Only when there are no accounts: it never replaces one.
+                name, _, password = str(dev_account).partition(":")
+                try:
+                    self._save(db, username(name), "admin", password)
+                except HTTPException as exc:
+                    raise ValueError(
+                        "DEV_ACCOUNT must be name:password with a password of at least 12 characters."
+                    ) from exc
+                print("Development account created: " + name.lower(), flush=True)
+            elif not demo and not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
                 self.token = setup_token or secrets.token_urlsafe(32)
                 if setup_token is None:
                     print(
@@ -328,29 +353,10 @@ class Accounts:
         source="",
     ):
         with self.lock:
-            now = time.monotonic()
-            while self.failures and now - self.failures[0] > 60:
-                self.failures.popleft()
             tried = None
             if action in ("login", "setup", "password"):
-                # Counted per account and per address the attempt came from,
-                # so guessing at one account, or from one address, does not
-                # lock everyone else out. The overall ceiling only bounds
-                # the work a flood can cause.
                 who = body.get("name") if action != "password" else (actor or {}).get("name")
-                key = (str(who or "")[:64].casefold(), str(source)[:64])
-                self.attempts = {
-                    k: v for k, v in self.attempts.items() if v and now - v[-1] <= 60
-                }
-                tried = self.attempts.setdefault(key, deque())
-                while tried and now - tried[0] > 60:
-                    tried.popleft()
-                if len(tried) >= ATTEMPTS or len(self.failures) >= ATTEMPTS_OVERALL:
-                    raise HTTPException(
-                        429, "Too many unsuccessful attempts. Wait a minute."
-                    )
-                tried.append(now)
-                self.failures.append(now)
+                tried = self._begin(who, source)
             with transaction(self.path) as db:
                 if action == "manage" and (not actor or actor["role"] != "admin"):
                     raise HTTPException(403, "Administrator access required.")
@@ -385,6 +391,14 @@ class Accounts:
                             409, "Use your account settings to change your password."
                         )
                     op = body.get("op")
+                    if (
+                        (op == "create" and body.get("role") == "admin")
+                        or (op == "role" and body.get("role") == "admin")
+                        or (op == "reset" and row and row["role"] == "admin")
+                    ):
+                        # Making an administrator, or taking over one, is
+                        # confirmed with the acting administrator's password.
+                        self._check(db, actor, body.get("authorize"), source)
                     if op == "create" and row:
                         raise HTTPException(409, "Username already in use.")
                     if op != "create" and not row:
@@ -417,12 +431,64 @@ class Accounts:
                     "INSERT INTO sessions VALUES (?,?,?)",
                     (digest(sid), name, time.time() + lifetime),
                 )
-            if tried:
-                tried.pop()
-            self.failures.pop()
+            self._passed(tried)
             if action == "setup":
                 self.token = None
             return sid
+
+    def _begin(self, who, source):
+        """Count one password attempt; refuse when there were too many.
+
+        Counted per account and per address the attempt came from, so
+        guessing at one account, or from one address, does not lock everyone
+        else out. The overall ceiling only bounds the work a flood can cause.
+        """
+        now = time.monotonic()
+        while self.failures and now - self.failures[0] > 60:
+            self.failures.popleft()
+        key = (str(who or "")[:64].casefold(), str(source)[:64])
+        self.attempts = {
+            k: v for k, v in self.attempts.items() if v and now - v[-1] <= 60
+        }
+        tried = self.attempts.setdefault(key, deque())
+        while tried and now - tried[0] > 60:
+            tried.popleft()
+        if len(tried) >= ATTEMPTS or len(self.failures) >= ATTEMPTS_OVERALL:
+            raise HTTPException(429, "Too many unsuccessful attempts. Wait a minute.")
+        tried.append(now)
+        self.failures.append(now)
+        return tried
+
+    def _passed(self, tried):
+        if tried is None:
+            return
+        if tried:
+            tried.pop()
+        if self.failures:
+            self.failures.pop()
+
+    def _check(self, db, actor, password, source):
+        """The acting person's own password, for a step that raises privileges."""
+        if not actor or ":" in actor["name"]:
+            # A cloud desktop's service account has no password to give.
+            raise HTTPException(
+                403, "An administrator has to do this on the dashboard."
+            )
+        if not isinstance(password, str) or not password:
+            raise HTTPException(428, CONFIRM)
+        tried = self._begin(actor["name"], source)
+        row = db.execute(
+            "SELECT salt,pwhash FROM users WHERE name=?", (actor["name"],)
+        ).fetchone()
+        candidate = derive(password, row["salt"] if row else bytes(16))
+        if not row or not hmac.compare_digest(row["pwhash"], candidate):
+            raise HTTPException(403, "Incorrect password.")
+        self._passed(tried)
+
+    def confirm(self, actor, password, source=""):
+        """Check the acting administrator's password before a raising step."""
+        with self.lock, transaction(self.path) as db:
+            self._check(db, actor, password, source)
 
     @staticmethod
     def _save(db, name, role, password):

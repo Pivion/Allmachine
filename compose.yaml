@@ -18,6 +18,7 @@ services:
       - ALLOW_NFS_MOUNTS=1 #optional
       - SELF_UPDATE=1 #optional
       - MACHINE_FOLDERS=1 #optional
+      # - DEV_ACCOUNT=dev:a-long-test-password #development builds and testing only, never a real installation
     volumes:
       - /path/to/data:/config
       - /path/to/projects:/storage/projects #optional

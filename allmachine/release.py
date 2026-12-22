@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.14.0"
+SERVER_VERSION = "0.15.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,17 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.15.0",
+        (
+            "Steps that raise privileges ask for your own password: raising a cloud desktop’s control level, creating or promoting an administrator, resetting an administrator’s password and attaching an NFS share. A cloud desktop can no longer do any of them, at any control level.",
+            "Messages at the top of the dashboard have a close button and hide themselves after a few seconds.",
+            "New host setting DEV_ACCOUNT creates a preset administrator on an empty installation, for development builds and testing only.",
+            "The update feed is read under file names that carry the version, so a release that is still being published can no longer show up as a signature error.",
+            "After a server update that was put back, the data folder no longer records the failed version as the running one.",
+            "The guides no longer say a cloud desktop’s user cannot become root in its own container: the container is the boundary.",
+        ),
+    ),
     (
         "0.14.0",
         (

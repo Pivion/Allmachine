@@ -32,6 +32,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 .venv/bin/python -m pip install ruff
 .venv/bin/ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
 for script in allmachine/web/*.js; do node --check "$script"; done
+node --test tests/web/*.test.mjs
 bash -n deploy/container/prepare.sh
 .venv/bin/python deploy/release/check_docs.py
 git diff --check
@@ -62,6 +63,7 @@ What the suite covers:
 | `tests/test_desktop_origin.py` | The separate cloud desktop address and the protocol number |
 | `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
 | `tests/test_server_update.py` | Signed server releases and the update feed |
+| `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
 
 Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.
 

@@ -35,10 +35,31 @@ function ask(message,confirmLabel,cancelLabel,copyText){
 }
 // adminLoaded says the management data in adminData (admin.js) has arrived.
 let current, previous, busy=false, adminLoaded=false;
-const showError = message => {
-  $("#error").hidden=!message;
-  $("#error").textContent=message;
-};
+// A banner shows one message with a close button and hides itself after a while.
+// seconds 0 keeps it until it is closed or replaced.
+const banners={}, RETRYING="Dashboard disconnected. Retrying…";
+function banner(id, message, seconds) {
+  const box=$(id), state=banners[id]||(banners[id]={});
+  clearTimeout(state.timer);
+  // A lasting message that was closed stays closed until it changes.
+  if(state.text===message && message && !seconds) return;
+  state.text=message||"";
+  box.hidden=!message;
+  box.replaceChildren();
+  if(!message) return;
+  const text=document.createElement("span"), close=document.createElement("button");
+  text.textContent=message;
+  close.type="button";
+  close.className="dismiss";
+  close.textContent="×";
+  close.title="Dismiss";
+  close.setAttribute("aria-label","Dismiss");
+  close.onclick=()=>seconds?banner(id,""):(box.hidden=true);
+  box.append(text,close);
+  if(seconds) state.timer=setTimeout(()=>banner(id,""),seconds*1000);
+}
+const showError = message => banner("#error",message,message===RETRYING?0:20);
+const showNotice = message => banner("#notice",message,8);
 function authView(locked) {
   $("#login").hidden=!locked;
   if(locked) $("#preferences").hidden=true;
@@ -69,8 +90,31 @@ async function request(action,body) {
     authView(true);
     if (action==="state") return null;
   }
+  if (response.status===428 && body && !("authorize" in body)) {
+    // A step that raises privileges: ask for the password and send it again.
+    const password=await askPassword();
+    if(password===null) throw new Error("Not changed: the password was not given.");
+    return request(action,{...body,authorize:password});
+  }
   if (!response.ok) throw new Error((await response.text()).slice(0,200));
   return response.json();
+}
+function askPassword(){
+  const dialog=$("#confirmDialog"), field=$("#confirmPassword");
+  if(dialog.open)return Promise.resolve(null);
+  return new Promise(resolve=>{
+    field.value="";
+    dialog.returnValue="";
+    dialog.onclose=()=>{
+      const value=dialog.returnValue==="yes"&&field.value?field.value:null;
+      field.value="";
+      resolve(value);
+    };
+    $("#confirmNo").onclick=()=>dialog.close();
+    $("#confirmForm").onsubmit=event=>{event.preventDefault();dialog.close("yes");};
+    dialog.showModal();
+    field.focus();
+  });
 }
 function resourceSummary(machine){
   if(!machine.online||!machine.metrics)return "";
@@ -402,7 +446,7 @@ async function refresh(){
   try {
     const data=await request("state");
     if(!data) return;
-    if($("#error").textContent==="Dashboard disconnected. Retrying…") showError("");
+    if(banners["#error"]?.text===RETRYING) showError("");
     current=data;
     const desired=new URLSearchParams(location.search).get("desktop");
     if(desired){
@@ -420,7 +464,7 @@ async function refresh(){
       settings().finally(()=>{loadingAdmin=false;});
     }
   } catch(error) {
-    showError("Dashboard disconnected. Retrying…");
+    showError(RETRYING);
     previous=null;
   } finally { loading=false; }
 }

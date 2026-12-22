@@ -83,7 +83,7 @@ jobs:
           tag="${{ steps.version.outputs.tag }}"
           if [ "$GITHUB_REF_NAME" = edge ]; then
             gh release delete edge --yes --cleanup-tag || true
-            gh release create edge out/release.json out/release.json.sig --prerelease --target "$GITHUB_SHA" --title "Edge ${{ steps.version.outputs.version }}" --notes "Newest development build. Least tested."
+            gh release create edge out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "Edge ${{ steps.version.outputs.version }}" --notes "Newest development build. Least tested."
           else
-            gh release create "$tag" out/release.json out/release.json.sig --latest --target "$GITHUB_SHA" --title "Allmachine ${{ steps.version.outputs.version }}" --notes-file <(python -c "from allmachine import release; print('\n'.join('- '+n for n in release.SERVER_CHANGES[0][1]))")
+            gh release create "$tag" out/release*.json out/release*.json.sig out/release.txt --latest --target "$GITHUB_SHA" --title "Allmachine ${{ steps.version.outputs.version }}" --notes-file <(python -c "from allmachine import release; print('\n'.join('- '+n for n in release.SERVER_CHANGES[0][1]))")
           fi

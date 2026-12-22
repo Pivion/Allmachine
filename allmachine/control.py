@@ -77,6 +77,18 @@ def rank(level):
     return CONTROL_LEVELS.index(level) if level in CONTROL_LEVELS else 0
 
 
+def raises(body, items):
+    """Whether a desktop change gives a desktop a higher control level."""
+    if body.get("op") not in ("create", "edit", "recreate"):
+        return False
+    options = body.get("options")
+    wanted = options.get("control", "off") if isinstance(options, dict) else "off"
+    key = body.get("id")
+    target = items.get(key) if body.get("op") != "create" and isinstance(key, str) else None
+    held = target["options"].get("control", "off") if target else "off"
+    return rank(wanted) > rank(held)
+
+
 def guard(body, items, level=None):
     """Limits on desktop changes that hold for anything acting as a cloud desktop.
 

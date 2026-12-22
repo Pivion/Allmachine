@@ -858,6 +858,26 @@ class ServiceControlsTest(unittest.TestCase):
         self.wait(lambda: w.running() and w.sharing() and self.jobs)
         self.questions.clear()
 
+    def test_a_message_can_be_dismissed_and_hides_itself(self):
+        w = self.win
+        w.report("Saved")
+        self.assertFalse(w.notice_bar.isHidden())
+        w.dismiss.click()
+        self.assertTrue(w.notice_bar.isHidden())
+        w.report("Failed", True)
+        self.assertFalse(w.notice_bar.isHidden())
+        self.assertEqual(w.notice_timer.interval(), linux.WARNING_SECONDS * 1000)
+        w.notice_timer.timeout.emit()
+        self.assertTrue(w.notice_bar.isHidden())
+        # While something can still be cancelled the message stays.
+        w.report("Waiting")
+        w.cancel_pause.show()
+        w.dismiss.click()
+        self.assertFalse(w.notice_bar.isHidden())
+        w.cancel_pause.hide()
+        w.dismiss.click()
+        self.assertTrue(w.notice_bar.isHidden())
+
     def test_terminate_leaves_without_prompting(self):
         w = self.win
         self.both()

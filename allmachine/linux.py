@@ -42,6 +42,8 @@ QFrame#card QLabel{background:transparent}
 QLabel#subtle{color:#536e65;font-size:13px}
 QLabel#notice{color:#185343;background:#e1f1ea;border-radius:8px;padding:10px}
 QLabel#warning{background:#ffeadc;color:#8e421f;border-radius:8px;padding:10px}
+QPushButton#dismiss{border:0;background:transparent;padding:4px 10px;font-size:18px}
+QPushButton#dismiss:hover{background:rgba(128,128,128,60)}
 QPushButton{border:1px solid #bfd4ca;background:white;border-radius:8px;padding:9px 14px;font-weight:550}
 QPushButton:hover{background:#e8f4ee} QPushButton:disabled{color:#869d94;background:#f1f5f4}
 QPushButton#primary{background:#14624f;color:white;border:1px solid #14624f}
@@ -132,6 +134,9 @@ def checkbox(title, value=False):
 # How long a confirmation may wait after services were paused for it. Nobody may
 # be at the PC, for example when the action was started through remote desktop.
 PROMPT_SECONDS = 120
+# How long the message at the bottom of the window stays before it hides itself.
+NOTICE_SECONDS = 8
+WARNING_SECONDS = 20
 
 
 def choose(title, question):
@@ -398,9 +403,19 @@ class Window(W.QWidget if W else object):
         self.notice.setMaximumHeight(95)
         self.cancel_pause = button("Cancel", self.cancel_wait)
         self.cancel_pause.hide()
-        notice_row = row((self.notice, 1), self.cancel_pause)
+        self.dismiss = button("×", self.dismiss_notice)
+        self.dismiss.setObjectName("dismiss")
+        self.dismiss.setToolTip("Dismiss")
+        self.dismiss.setAccessibleName("Dismiss")
+        notice_row = row((self.notice, 1), self.cancel_pause, self.dismiss)
         notice_row.setContentsMargins(28, 0, 28, 18)
-        right.addLayout(notice_row)
+        self.notice_bar = W.QWidget()
+        self.notice_bar.setLayout(notice_row)
+        right.addWidget(self.notice_bar)
+        self.notice_timer = C.QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(self.dismiss_notice)
+        self.notice_timer.start(NOTICE_SECONDS * 1000)
         box.addLayout(right, 1)
         self.init_tray()
         try:
@@ -491,6 +506,16 @@ class Window(W.QWidget if W else object):
         self.notice.setText(str(message)[:350])
         self.notice.setObjectName("warning" if error else "notice")
         self.notice.style().polish(self.notice)
+        self.notice_bar.setVisible(bool(self.notice.text()))
+        self.notice_timer.start((WARNING_SECONDS if error else NOTICE_SECONDS) * 1000)
+
+    def dismiss_notice(self):
+        # A message with a Cancel button beside it stays until the wait is over.
+        if not self.cancel_pause.isHidden():
+            self.notice_timer.start(NOTICE_SECONDS * 1000)
+            return
+        self.notice_timer.stop()
+        self.notice_bar.hide()
 
     def background(self, job, ok, fail=None):
         def work():

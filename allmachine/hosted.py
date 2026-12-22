@@ -87,7 +87,16 @@ def main():
         mapped_storage="/storage",
         storage={"nas": "/storage/nas", "local": "/storage/local"},
     )
-    asyncio.run(serve(create_app(config, state / "jobs.sqlite"), tls))
+    asyncio.run(
+        serve(
+            create_app(
+                config,
+                state / "jobs.sqlite",
+                dev_account=os.environ.get("DEV_ACCOUNT") or None,
+            ),
+            tls,
+        )
+    )
 
 
 if __name__ == "__main__":

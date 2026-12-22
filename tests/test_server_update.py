@@ -143,6 +143,45 @@ class Checking(unittest.TestCase):
         self.assertIsNone(self.updates.check())
         self.assertIn("could not be reached", self.updates.error)
 
+    def test_feed_is_read_under_names_that_carry_the_version(self):
+        import io
+        from urllib.error import HTTPError
+
+        asked = []
+
+        class Opener:
+            def __init__(self, files):
+                self.files = files
+
+            def open(self, request, timeout):
+                name = request.full_url.rsplit("/", 1)[1]
+                asked.append(name)
+                if name not in self.files:
+                    raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+                return io.BytesIO(self.files[name])
+
+        feeds = dict(stable="https://example.org/feed/")
+        new = {
+            "release.txt": b"99.0.0\n",
+            "release-99.0.0.json": b"new",
+            "release-99.0.0.json.sig": b"sig",
+            "release.json": b"stale",
+            "release.json.sig": b"other",
+        }
+        with patch.object(selfupdate, "build_opener", return_value=Opener(new)):
+            self.assertEqual(selfupdate.fetch(feeds=feeds), (b"new", b"sig"))
+        self.assertNotIn("release.json", asked)
+        # A release from before the names carried a version is still read.
+        old = {"release.json": b"old", "release.json.sig": b"sig"}
+        with patch.object(selfupdate, "build_opener", return_value=Opener(old)):
+            self.assertEqual(selfupdate.fetch(feeds=feeds), (b"old", b"sig"))
+        # The pointer can only name a version, never another path.
+        for bad in (b"../other", b"1.0.0/../../x", b"\xff"):
+            files = dict(new, **{"release.txt": bad})
+            with patch.object(selfupdate, "build_opener", return_value=Opener(files)):
+                with self.assertRaisesRegex(ValueError, "malformed"):
+                    selfupdate.fetch(feeds=feeds)
+
 
 class ManagerSpec(unittest.TestCase):
     SERVER = {"Config": {"Env": ["PROJECT_GID=3000"]}, "Mounts": []}

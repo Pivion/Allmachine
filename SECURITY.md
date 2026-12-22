@@ -23,7 +23,7 @@ You will get an answer as soon as the maintainer can read it. This is a small pr
 Reports are most useful where the software breaks a promise it makes. The ones it makes:
 
 - **Only the manager can reach Docker.** The dashboard and the cloud desktops cannot. The manager accepts a short list of named operations and never a command, a host path or an image name from the dashboard.
-- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. Below Full administration it cannot raise a control level, act on a desktop with a higher level, or delete a home for good.
+- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. At no level can it raise a control level, create or promote an administrator, attach an NFS share or delete a home for good: the first three take an administrator's own password on the dashboard. It cannot act on a desktop with a higher level than its own.
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
 - **A registered computer does nothing until its owner turns it on there:** agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates are separate switches on that computer.
 - **Roles hold.** A viewer cannot do what an operator can, and an operator cannot do what an administrator can.
@@ -37,6 +37,7 @@ These are deliberate, documented, and not vulnerabilities by themselves:
 - People who can open the same cloud desktop share its windows, files and signed-in accounts.
 - Allowing agent commands on a computer lets agents run anything as that user on it.
 - An administrator of the dashboard is trusted. With the Full administration or Development control level, so is the cloud desktop that was given it.
+- Inside a cloud desktop there is no boundary between the desktop user and root. The desktop image leaves most system files owned by the desktop user, so a program in a desktop can run code as root in that desktop's container. What confines a desktop is its container: no Docker socket, no other desktop's home, no added privileges, a system call filter, and only the folders it was given.
 - The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it. The [deployment guide](deploy/README.md) says what.
 - Whoever can run Docker on the host can do anything to Allmachine.
 

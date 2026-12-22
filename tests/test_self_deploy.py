@@ -403,6 +403,9 @@ class SingleLayoutRun(unittest.TestCase):
         self.assertEqual(self.status()["state"], "rolled back")
         self.assertEqual(self.tags["example/allmachine:latest"], "sha256:old")
         self.assertEqual(self.running, "sha256:old")
+        # A release that was put back is not recorded as the running one.
+        marker = self.config / "RELEASE"
+        self.assertNotIn("99.0.0", marker.read_text() if marker.exists() else "")
 
     def test_release_that_cannot_be_downloaded_changes_nothing(self):
         self.breaks.add("docker pull")

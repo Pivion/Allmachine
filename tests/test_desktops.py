@@ -614,8 +614,60 @@ class DesktopIntegration(unittest.TestCase):
                 name=name,
                 access="admin",
                 options=dict(self.d.items[key]["options"], control=level),
+                authorize=self.creds["password"],
             ),
         )
+
+    def test_raising_privileges_needs_the_administrators_password(self):
+        secret = self.creds["password"]
+        create = dict(op="create", name="QA", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        raised = dict(
+            op="edit",
+            id=key,
+            name="QA",
+            access="admin",
+            options=dict(OPTIONS, control="admin"),
+        )
+        # Without the password the dashboard is told to ask for it.
+        self.assertIn("password", self.post("desktops", raised, 428).text)
+        self.post("desktops", dict(raised, authorize="not-the-password"), 403)
+        self.assertEqual(self.d.items[key]["options"]["control"], "off")
+        self.post("desktops", dict(raised, authorize=secret))
+        self.assertEqual(self.d.items[key]["options"]["control"], "admin")
+        # Keeping or lowering a level asks for nothing, and neither does a
+        # new desktop without control.
+        self.post("desktops", raised)
+        self.post("desktops", dict(raised, options=dict(OPTIONS, control="read")))
+        with_control = dict(create, name="More", options=dict(OPTIONS, control="read"))
+        self.post("desktops", with_control, 428)
+        # Making an administrator, promoting to one and resetting one.
+        person = dict(name="second", password="another-test-password")
+        self.post("manage", dict(person, op="create", role="admin"), 428)
+        self.post(
+            "manage", dict(person, op="create", role="admin", authorize="wrong"), 403
+        )
+        self.post("manage", dict(person, op="create", role="viewer"))
+        promote = dict(op="role", name="second", role="admin")
+        self.post("manage", promote, 428)
+        self.post("manage", dict(promote, authorize=secret))
+        self.post("manage", dict(person, op="reset"), 428)
+        self.post("manage", dict(person, op="reset", authorize=secret))
+        self.post("manage", dict(op="role", name="second", role="viewer"))
+        self.post("manage", dict(person, op="reset"))
+        # A cloud desktop's service account has no password to give.
+        self.give(key, "admin")
+        made = self.control(
+            key,
+            method="POST",
+            action="manage",
+            body=dict(person, name="third", op="create", role="admin", authorize=secret),
+        )
+        self.assertEqual(made["status"], 403, made)
+        from allmachine.accounts import Accounts
+
+        names = [u["name"] for u in Accounts(self.path).users()]
+        self.assertNotIn("third", names)
 
     def test_control_levels_limit_what_a_desktop_can_do(self):
         from allmachine import control
@@ -904,6 +956,8 @@ class DesktopIntegration(unittest.TestCase):
         share = dict(op="attach", id="media", server="nas.lan", export="/tank/projects")
         with patch.object(self.d, "call", side_effect=manager):
             self.post("nfs", share, 403, self.op)
+            self.post("nfs", share, 428)
+            share["authorize"] = self.creds["password"]
             self.post("nfs", dict(op="mount", id="media"), 400)
             reply = self.post("nfs", share).json()
             self.assertEqual(

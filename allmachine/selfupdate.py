@@ -13,6 +13,7 @@ import json
 import re
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -118,15 +119,31 @@ def fetch(channel="stable", timeout=15, feeds=None):
     if urlsplit(feed).scheme != "https":
         raise ValueError("The release feed must use HTTPS.")
     opener = build_opener(SecureRedirects)
-    parts = []
-    for name, limit in (("release.json", LIMIT), ("release.json.sig", 64)):
+
+    def get(name, limit):
         request = Request(feed + name, headers={"User-Agent": "Allmachine"})
         with opener.open(request, timeout=timeout) as reply:
             body = reply.read(limit + 1)
         if len(body) > limit:
             raise ValueError("The release information is malformed.")
-        parts.append(body)
-    return parts[0], parts[1]
+        return body
+
+    # release.txt names the newest version, and the manifest and its
+    # signature are then read under names that carry that version. A feed
+    # that is halfway through publishing can therefore never serve the
+    # manifest of one release beside the signature of another.
+    name = "release.json"
+    try:
+        newest = get("release.txt", 64).decode("ascii", "replace").strip()
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        # A release published before the names carried a version.
+    else:
+        if not VERSION.fullmatch(newest):
+            raise ValueError("The release information is malformed.")
+        name = "release-" + newest + ".json"
+    return get(name, LIMIT), get(name + ".sig", 64)
 
 
 class Updates:

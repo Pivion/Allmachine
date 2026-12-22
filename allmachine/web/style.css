@@ -114,6 +114,10 @@ select{font-family:inherit;border:1px solid #cdd9d4;border-radius:9px;padding:11
 #changeStorage small{grid-column:1/-1}
 #applyStorage{margin-top:12px}
 #notice,#error{position:sticky;top:0;z-index:5}
+#notice:not([hidden]),#error:not([hidden]){display:flex;align-items:center;gap:10px}
+:is(#notice,#error) span{flex:1;overflow-wrap:anywhere}
+.dismiss{flex:none;background:none;border:0;color:inherit;font-size:20px;line-height:1;padding:2px 8px;border-radius:6px;cursor:pointer;opacity:.7}
+.dismiss:hover,.dismiss:focus-visible{opacity:1;background:rgba(0,0,0,.08)}
 #notice{background:#dcefe5;color:#16483a;border-radius:10px;padding:12px;margin:14px 0 0}
 dialog{border:none;border-radius:16px;padding:24px;min-width:min(360px,92vw);color:inherit}
 dialog::backdrop{background:#182f2c70}
@@ -198,7 +202,7 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 [data-theme=dark] :focus-visible{outline:2px solid #8cebc4;outline-offset:2px}
 #askDialog p{white-space:pre-line;overflow-wrap:anywhere}
 #askDialog textarea{width:100%;font:13px/1.5 monospace;border:1px solid var(--line);border-radius:9px;padding:10px;background:transparent;color:inherit;resize:vertical}
-#askDialog .controls{justify-content:flex-end;margin-top:18px}
+#askDialog .controls,#confirmDialog .controls{justify-content:flex-end;margin-top:18px}
 
 .desktop-links{min-width:0}
 .desktop-links>*{min-width:0;max-width:100%;overflow-wrap:anywhere}

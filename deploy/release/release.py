@@ -82,8 +82,13 @@ def manifest(args):
         )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "release.json").write_bytes(body)
-    (out / "release.json.sig").write_bytes(signature)
+    # Under names that carry the version, which release.txt points to, so a
+    # feed never serves one release's manifest beside another's signature.
+    # The plain names stay for installations from before 0.15.0.
+    for name in ("release.json", "release-" + version + ".json"):
+        (out / name).write_bytes(body)
+        (out / (name + ".sig")).write_bytes(signature)
+    (out / "release.txt").write_text(version + "\n")
     print("Signed", version, "for", args.image)
 
 

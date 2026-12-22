@@ -28,3 +28,6 @@ migration-plan.md
 .deploy-direct.sh
 .ci-local.sh
 .cleanup-host.sh
+.clean-test.sh
+.clean-test-down.sh
+.dev-test-*.sh

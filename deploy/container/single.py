@@ -141,7 +141,15 @@ def settings(me):
         raise ValueError(
             "DESKTOP_URL must be an https address without a path that differs from PUBLIC_URL in host or port."
         )
+    account = env.get("DEV_ACCOUNT", "")
+    if account and not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9_.-]{1,39}:[^\x00-\x1f]{12,256}", account
+    ):
+        raise ValueError(
+            "DEV_ACCOUNT must be name:password with a password of at least 12 characters. It is for development builds only."
+        )
     return dict(
+        account=account,
         desktop=desktop,
         desktops=desktops,
         public=public,
@@ -281,6 +289,8 @@ def dashboard(project, image, me, name, shares=()):
     )
     if values["zone"]:
         env["TZ"] = values["zone"]
+    if values["account"]:
+        env["DEV_ACCOUNT"] = values["account"]
     payload = dict(
         Image=image,
         Entrypoint=["/usr/bin/python3", "-m", "container.start"],

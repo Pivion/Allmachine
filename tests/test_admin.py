@@ -452,6 +452,31 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(release.SERVER_CHANGES[0][0], release.SERVER_VERSION)
         self.assertTrue(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v, _ in release.SERVER_CHANGES))
 
+    def test_dev_account_replaces_setup_only_on_an_empty_installation(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+
+        from allmachine.accounts import Accounts
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "jobs.sqlite"
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                made = Accounts(path, dev_account="Dev:a-long-test-password")
+            self.assertIsNone(made.token)
+            self.assertIn("testing only", out.getvalue())
+            self.assertNotIn("a-long-test-password", out.getvalue())
+            self.assertEqual(made.users(), [dict(name="dev", role="admin")])
+            made.change("login", dict(name="dev", password="a-long-test-password"))
+            # An existing account is never replaced or joined by another.
+            with contextlib.redirect_stdout(io.StringIO()):
+                again = Accounts(path, dev_account="other:another-test-password")
+            self.assertEqual(again.users(), [dict(name="dev", role="admin")])
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+                Accounts(Path(folder) / "bad.sqlite", dev_account="dev:short")
+
     def test_readme_compose_example_matches_the_shipped_file(self):
         from pathlib import Path
 

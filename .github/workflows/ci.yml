@@ -31,6 +31,9 @@ jobs:
         run: ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
       - name: Dashboard scripts parse
         run: for file in allmachine/web/*.js; do node --check "$file"; done
+      - name: Dashboard script tests
+        # Run here by name: the Python test that wraps them skips without Node.
+        run: node --test tests/web/*.test.mjs
       - name: Shell and Compose files
         run: |
           bash -n deploy/container/prepare.sh

@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.8.2",
+        (
+            "The message at the bottom of the window has a close button and hides itself after a few seconds.",
+        ),
+    ),
     (
         "0.8.1",
         (

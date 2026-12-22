@@ -24,9 +24,16 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
-from .accounts import LAUNCHER_PREFIX, RESTORED_PREFIX, Accounts, digest, transaction
+from .accounts import (
+    CONFIRM,
+    LAUNCHER_PREFIX,
+    RESTORED_PREFIX,
+    Accounts,
+    digest,
+    transaction,
+)
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
-from .control import SERVICE, Control, guard
+from .control import SERVICE, Control, guard, raises
 from .desktops import Desktops as ManagedDesktops
 from .devices import Devices
 from .download import (
@@ -316,7 +323,7 @@ UPDATE_PATHS = frozenset(
 )
 
 
-def create_app(config, db_path, *, demo=False, setup_token=None):
+def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=None):
     origin = web_url(
         config["url"], demo=demo or config.get("local", False), origin=True
     )
@@ -335,7 +342,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         raise ValueError("Use separate random machine keys with at least 32 characters.")
     if config.get("storage"):
         machines["vm"] = {"name": "Allmachine server"}
-    accounts = Accounts(db_path, setup_token, demo)
+    accounts = Accounts(db_path, setup_token, demo, dev_account)
     cert = config.get("lan_cert")
     sites = Sites(
         origin,
@@ -472,6 +479,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         action = request.path_params["action"]
         site = request.state.site
         sid = request.cookies.get(site.cookie, "")
+        source = request.client.host if request.client else ""
         if action == "install" and request.method == "GET" and not demo:
             auth = request.headers.get("authorization", "")
             if not site.secure or not auth.startswith("Allmachine-Install "):
@@ -975,7 +983,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 initialize,
                 lifetime,
                 launcher=site.secure and body.get("launcher") is True,
-                source=request.client.host if request.client else "",
+                source=source,
             )
             return session_response(site, token, lifetime)
         if not user:
@@ -1119,6 +1127,21 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                     )
                 )
             limit = None
+            if not user["name"].startswith(SERVICE) and raises(body, managed.items):
+                # Giving a desktop more control over Allmachine is confirmed
+                # with the administrator's own password.
+                await run_in_threadpool(
+                    accounts.confirm, user, body.get("authorize"), source
+                )
+                # The password goes no further than the check.
+                body = {k: v for k, v in body.items() if k != "authorize"}
+            elif not user["name"].startswith(SERVICE):
+                # Judged again on the state the change is applied to.
+                def limit(request, items):
+                    if raises(request, items):
+                        raise PermissionError(CONFIRM)
+                    return request
+
             if user["name"].startswith(SERVICE):
                 # A cloud desktop, over its control channel or its web
                 # session, is held to its level. The limit is applied inside
@@ -1132,7 +1155,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
             try:
                 return JSONResponse(await run_in_threadpool(managed.change, body, limit))
             except PermissionError as exc:
-                raise HTTPException(403, str(exc)) from exc
+                raise HTTPException(
+                    428 if str(exc) == CONFIRM else 403, str(exc)
+                ) from exc
         if action == "graphics" and graphics:
             changed = await run_in_threadpool(graphics.save, body, db_path)
             if changed:
@@ -1146,6 +1171,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         ):
             raise HTTPException(403, "Use the HTTPS dashboard for this.")
         if action == "nfs" and managed:
+            if body.get("op") == "attach":
+                await run_in_threadpool(
+                    accounts.confirm, user, body.get("authorize"), source
+                )
             return JSONResponse(await run_in_threadpool(nfs_share, body))
         if action == "server-update" and releases:
             return JSONResponse(await run_in_threadpool(server_update, body))
@@ -1169,7 +1198,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 )
             )
         if action == "manage":
-            await run_in_threadpool(accounts.change, action, body, user)
+            await run_in_threadpool(
+                accounts.change, action, body, user, source=source
+            )
             return JSONResponse({})
         if action == "storage":
             return JSONResponse(

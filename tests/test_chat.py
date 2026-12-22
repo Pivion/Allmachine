@@ -781,6 +781,16 @@ class ManagedDoors(unittest.TestCase):
                 queue.agents.request(queue, dict(said, desktop_id=key))
             self.assertEqual(refused.exception.status_code, 403)
 
+        class Purged(dict):
+            """One that is purged as soon as it was looked for."""
+
+            def __contains__(self, key):
+                return super().__contains__(key) and bool(self.pop(key) or True)
+
+        stub.items = Purged(stub.items)
+        self.assertIs(queue.desktop_exists(own), True)
+        self.assertIs(queue.desktop_exists(gone), False)
+
 
 if __name__ == "__main__":
     unittest.main()

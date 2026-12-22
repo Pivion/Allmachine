@@ -422,6 +422,16 @@ class OpenApp(Responding):
         self.run_responder(nothing, command="claude -p")
         self.assertEqual((self.queue(), self.left()), ([], []))
 
+    def test_a_codex_that_is_gone_is_replaced_by_the_present_one(self):
+        for command in ("codex exec", "claude -p"):
+            self.prepare()
+            self.begin("ignores")
+            self.respond(signal.SIGKILL, self.queued)
+            (entry,) = self.left()
+            worker.ChatSessions(self.state, "codex").hand(dict(entry, program=str(self.root / "gone/codex")))
+            self.run_responder(nothing, command=command)
+            self.assertEqual((self.queue(), self.left()), ([], []), command)
+
     def test_without_the_sessions_file_it_is_looked_for_twice(self):
         self.begin("ignores")
         self.respond(signal.SIGKILL, self.queued)

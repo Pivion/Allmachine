@@ -58,7 +58,7 @@ def responders(value):
             raise ValueError("Invalid chat responder.")
         name, run = item.get("name"), item.get("run")
         groups, allow = item.get("groups", []), item.get("allow", [])
-        limit = item.get("max_per_hour", 20)
+        limit, notes = item.get("max_per_hour", 20), item.get("notes", True)
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", name):
             raise ValueError("Name a responder with letters, digits, _ . and -, up to 40 characters.")
         if name.casefold() in names:
@@ -80,13 +80,37 @@ def responders(value):
             raise ValueError("Besides people, allow desktop:ID, machine:ID or agents.")
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("Choose 1 to 200 runs an hour.")
+        if type(notes) is not bool:
+            raise ValueError("Choose whether a responder posts notes.")
         result.append(
             dict(
                 name=name, run=run.strip(), groups=groups, allow=allow,
-                max_per_hour=limit, enabled=item.get("enabled") is True,
+                max_per_hour=limit, enabled=item.get("enabled") is True, notes=notes,
             )
         )
     return result
+
+
+def check_names(answering, others):
+    """Refuse a name that answers in the same group on another desktop: both
+    would run for one mention, possibly in the same folder."""
+    for mine in answering:
+        for other in others:
+            for theirs in other.get("responders", []):
+                if (
+                    not (mine["enabled"] and theirs["enabled"])
+                    or mine["name"].casefold() != theirs["name"].casefold()
+                ):
+                    continue
+                common = [g for g in theirs["groups"] if g in mine["groups"]]
+                if mine["groups"] and theirs["groups"] and not common:
+                    continue
+                # No groups are all groups.
+                where = ", ".join(common or mine["groups"] or theirs["groups"]) or "every group"
+                raise ValueError(
+                    f"The name {theirs['name']} already answers in {where} on the desktop "
+                    f"{other['name']}. Choose another name or other groups."
+                )
 
 
 class Desktops:
@@ -484,6 +508,14 @@ class Desktops:
                     if "responders" in body
                     else (item or {}).get("responders", [])
                 )
+                # Not for other settings, which a clash that is there already must not
+                # block. One that was stored before there were notes posts them.
+                stored = [{"notes": True, **r} for r in (item or {}).get("responders", [])]
+                if "responders" in body and answering != stored:
+                    check_names(
+                        answering,
+                        [v for k, v in self.items.items() if k != key and not v.get("deleted")],
+                    )
                 item = dict(name=name, access=access, options=opts)
                 if answering:
                     item["responders"] = answering

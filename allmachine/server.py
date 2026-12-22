@@ -409,8 +409,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     if managed:
         managed.start()
         queue.desktop_responders = managed.responders_of
+        # Looked up once: a purge can take it away at any moment.
         queue.desktop_exists = lambda key: (
-            key in managed.items and not managed.items[key].get("deleted")
+            not managed.items.get(key, dict(deleted=True)).get("deleted")
         )
     # Filled in once the application exists; the API reaches it through here.
     control = {}

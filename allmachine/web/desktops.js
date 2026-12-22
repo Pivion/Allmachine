@@ -122,12 +122,16 @@ function addResponder(item){
   const fields={enabled,name:field("text",item.name,"Name, as in @name","9em"),preset,run:field("text",item.run,"Command","16em"),
     groups:field("text",(item.groups||[]).join(", "),"Groups (all)","9em"),allow:field("text",(item.allow||[]).join(", "),"Also allow","10em"),
     limit:field("number",item.max_per_hour||20,"Runs an hour","5em")};
+  fields.notes=el("input");fields.notes.type="checkbox";fields.notes.checked=item.notes!==false;
+  const notes=el("label",undefined,"check");
+  notes.title="Post a note to the group about work done in the app";
+  notes.append(fields.notes,"Notes");
   fields.run.hidden=known;
   preset.onchange=()=>{fields.run.hidden=preset.value!=="";if(preset.value)fields.run.value=preset.value;};
   const remove=el("button","Remove");remove.type="button";
   const row=el("div",undefined,"row");
   remove.onclick=()=>{responderFields=responderFields.filter(x=>x!==fields);row.remove();};
-  row.append(enabled,fields.name,preset,fields.run,fields.groups,fields.allow,fields.limit,remove);
+  row.append(enabled,fields.name,preset,fields.run,fields.groups,fields.allow,fields.limit,notes,remove);
   responderFields.push(fields);
   $("#responderRows").append(row);
 }
@@ -135,7 +139,7 @@ $("#addResponder").onclick=()=>addResponder({enabled:true,name:"",run:RESPONDER_
 function readResponders(){
   const list=text=>String(text).split(",").map(x=>x.trim()).filter(Boolean);
   return responderFields.map(f=>({enabled:f.enabled.checked,name:String(f.name.value).trim(),run:String(f.preset.value||f.run.value).trim(),
-    groups:list(f.groups.value),allow:list(f.allow.value),max_per_hour:Number(f.limit.value)||20}));
+    groups:list(f.groups.value),allow:list(f.allow.value),max_per_hour:Number(f.limit.value)||20,notes:f.notes.checked}));
 }
 // Whether a change of options needs the desktop recreated, as the server decides it.
 function needsRecreate(before,after){

@@ -359,13 +359,19 @@ test("a desktop is recreated only for the settings that need it", () => {
   assert.equal(needs({control: "read"}), false);
   // Responders are read from their own fields, with lists split at commas.
   web.run("addResponder")({enabled: true, name: "claude", run: "claude -p", groups: ["website"], allow: [], max_per_hour: 20});
-  web.run("addResponder")({enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5});
+  web.run("addResponder")({enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5, notes: false});
   const fields = web.run("responderFields");
   fields[0].groups.value = "website, engine ,";
   assert.equal(fields[1].run.hidden, false);
+  // Notes are on unless they were switched off, and the box says what it is.
+  assert.equal(fields[0].notes.checked, true);
+  assert.equal(fields[1].notes.checked, false);
+  const label = web.$("#responderRows").children[0].children.find(node => node.textContent === "Notes");
+  assert.equal(label.title, "Post a note to the group about work done in the app");
+  assert.equal(label.children.includes(fields[0].notes), true);
   assert.equal(JSON.stringify(web.run("readResponders")()), JSON.stringify([
-    {enabled: true, name: "claude", run: "claude -p", groups: ["website", "engine"], allow: [], max_per_hour: 20},
-    {enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5},
+    {enabled: true, name: "claude", run: "claude -p", groups: ["website", "engine"], allow: [], max_per_hour: 20, notes: true},
+    {enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5, notes: false},
   ]));
 });
 

@@ -88,12 +88,22 @@ class Adapters(unittest.TestCase):
     def test_the_persons_flags_are_on_every_turn(self):
         claude = self.agent("claude -p --model opus")
         # No prompt among them: it goes to standard input.
-        argv, known = claude.turn(None)
-        self.assertEqual(argv, ["claude", "-p", "--model", "opus", "--output-format", "json", "--session-id", known])
-        self.assertEqual(claude.turn(ID), (["claude", "-p", "--model", "opus", "--output-format", "json", "--resume", ID], ID))
+        argv, known = claude.turn(None, "website")
+        self.assertEqual(argv, ["claude", "-p", "--model", "opus", "--output-format", "json", "--session-id", known,
+                                "--name", "website \u00b7 chat"])  # fmt: skip
+        self.assertEqual(claude.turn(ID, "website"), (["claude", "-p", "--model", "opus", "--output-format", "json", "--resume", ID], ID))
         codex = self.agent("codex exec -s workspace-write")
-        self.assertEqual(codex.turn(None), (["codex", "exec", "-s", "workspace-write", "--json", "-"], None))
-        self.assertEqual(codex.turn(ID), (["codex", "exec", "-s", "workspace-write", "resume", "--json", ID, "-"], ID))
+        self.assertEqual(codex.turn(None, "website"), (["codex", "exec", "-s", "workspace-write", "--json", "-"], None))
+        self.assertEqual(codex.turn(ID, "website"), (["codex", "exec", "-s", "workspace-write", "resume", "--json", ID, "-"], ID))
+
+    def test_a_first_claude_turn_is_named_unless_the_command_does(self):
+        for own in ("-n mine", "--name mine", "--name=mine"):
+            argv, _ = self.agent(f"claude -p {own}").turn(None, "website")
+            self.assertEqual(argv[-2], "--session-id", own)
+        # A value that only looks like the option is none.
+        self.assertIn("--name", self.agent("claude -p --append-system-prompt -n").turn(None, "website")[0])
+        # What cmd.exe reads even between quotes, where Windows starts the program through it.
+        self.assertEqual(self.agent("claude -p").turn(None, 'a"&b %PATH%')[0][-1], "a&b PATH \u00b7 chat")
 
     def test_a_note_can_change_nothing(self):
         # The command's own permissions are never taken over, only its model.
@@ -118,13 +128,14 @@ class Adapters(unittest.TestCase):
 
     def test_the_terminal_keeps_the_model_and_no_permissions(self):
         claude = self.agent("claude -p --dangerously-skip-permissions --model opus")
-        self.assertEqual(claude.open(ID, False), ["claude", "--resume", ID, "--model", "opus"])
-        self.assertEqual(claude.open(ID, True), ["claude", "--desktop", "--resume", ID])
+        self.assertEqual(claude.open(ID, False, "/w"), ["claude", "--resume", ID, "--model", "opus"])
+        self.assertEqual(claude.open(ID, True, "/work/\u00fc b&c"),
+                         ["xdg-open", f"claude://resume?session={ID}&cwd=%2Fwork%2F%C3%BC%20b%26c"])  # fmt: skip
         codex = self.agent("codex exec -s danger-full-access --model=gpt-x")
-        self.assertEqual(codex.open(ID, False), ["codex", "resume", ID, "-m", "gpt-x"])
-        self.assertEqual(codex.open(ID, True), ["xdg-open", f"codex://threads/{ID}"])
-        self.assertEqual(self.agent("claude -p").open(ID, False), ["claude", "--resume", ID])
-        self.assertEqual(self.agent("codex exec").open(ID, False), ["codex", "resume", ID])
+        self.assertEqual(codex.open(ID, False, "/w"), ["codex", "resume", ID, "-m", "gpt-x"])
+        self.assertEqual(codex.open(ID, True, "/w"), ["xdg-open", f"codex://threads/{ID}"])
+        self.assertEqual(self.agent("claude -p").open(ID, False, "/w"), ["claude", "--resume", ID])
+        self.assertEqual(self.agent("codex exec").open(ID, False, "/w"), ["codex", "resume", ID])
 
     def test_reading_the_output(self):
         claude, codex = self.agent("claude -p"), self.agent("codex exec")
@@ -493,7 +504,7 @@ if args == ["app-server"] and not claude:
     raise SystemExit(0)
 prompt = sys.stdin.read()
 form = " ".join("ID" if re.fullmatch("[0-9a-f-]{36}", a) else a for a in args)
-first = "-p --output-format json --session-id ID" if claude else "exec --json -"
+first = f"-p --output-format json --session-id ID --name {os.environ['ALLMACHINE_CHAT_GROUP']} \u00b7 chat" if claude else "exec --json -"
 later = "-p --output-format json --resume ID" if claude else "exec resume --json ID -"
 copy = ("-p --resume ID --fork-session --no-session-persistence --tools  --strict-mcp-config "
         "--permission-prompts none --output-format json") if claude else (

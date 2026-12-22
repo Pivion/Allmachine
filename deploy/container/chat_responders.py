@@ -46,6 +46,8 @@ def command(item, tool=TOOL):
         args += ["--group", group]
     for who in item["allow"]:
         args += ["--allow", who]
+    if item.get("notes") is False:
+        args.append("--no-notes")
     return args
 
 
@@ -83,6 +85,8 @@ def main(path=SOCKET, tool=TOOL, rounds=None, sleep=time.sleep):
     logs = home / ".local/state/allmachine"
     logs.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ, PATH=f"{home}/.local/bin:" + os.environ.get("PATH", ""))
+    # This service has no screen, but an agent's app is opened on the desktop's.
+    environment["DISPLAY"] = environment.get("DISPLAY") or ":20"
 
     def start(item):
         log = open(logs / f"responder-{item['name']}.log", "ab")  # noqa: SIM115

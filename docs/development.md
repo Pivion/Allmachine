@@ -76,7 +76,7 @@ What the suite covers:
 
 Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.
 
-The dashboard scripts have no automated tests beyond the syntax check. Verify dashboard changes by hand in the demo, in light and dark themes and at a phone width.
+The tests of the dashboard scripts cover only part of them, and their stand-in for the browser draws nothing. Verify dashboard changes by hand in the demo too, in light and dark themes and at a phone width.
 
 ## The demo
 

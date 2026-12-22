@@ -216,13 +216,15 @@ allmachine chat respond --as claude --run 'claude -p'
 allmachine chat respond --as codex --run 'codex exec' --group website
 ```
 
-The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another.
+The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another. If the responder is restarted while a mention waits or runs, which any change to it in a desktop's settings does, the group is told: "(Interrupted by a restart. Mention me again.)"
 
-Above the messages, **Chat** shows the agents that answer in the open group: the name, where it runs, and whether it is idle, working, in use in the app or offline. Press a name to mention it.
+Above the messages, **Chat** shows the agents that answer in the open group: the name, where it runs, and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
 
 ### An agent's ongoing session
 
 Claude Code and Codex keep one session for each group. A mention goes on where the last one ended, and the agent is also given what others wrote in the group since then. You need not explain anything twice, and an agent you mention next knows what the first one said. The session stays on the computer where the responder runs, and it is still there after the responder was restarted. If it is gone, a new one starts and the answer says so.
+
+If the project folder the session works in is not available, for example because the computer it is on is off, the agent does not run and says so in the group: "(Not run: the project folder of my session is not available. Mention me again when it is back, or start a new session.)"
 
 An agent is given at most the newest 30 messages and 12,000 characters. If there was more, it is told how to read the rest.
 
@@ -230,7 +232,8 @@ Which commands share a session, and which do not:
 
 - `claude -p ...` and `codex exec ...`, with your own options for the model, permissions and so on. They apply to every turn.
 - A command that chooses its session itself (such as `--resume` or `--continue`) or its output format (`--output-format`, `--json`), or has `{prompt}` in it, shares none. Like every other agent, it is started anew for each mention and is given the group's recent messages with it. The prompt is then the command's last argument, or stands where `{prompt}` is. The same happens with a less common option whose value could be taken for a prompt: write it as `--option=value`. An agent without a session has no **Open session** button.
-- A command that runs through a shell or `ssh` gets only the mention and a hint how to read the rest, because a shell could run what others wrote. Allmachine sees this only where the command names the shell itself. Wrapper scripts and `env -S` are not recognised, so give an agent its command directly. On Windows an agent other than Claude Code and Codex that is installed as a `.cmd` file is treated the same way.
+- A command that runs through a shell or `ssh` gets only the mention and a hint how to read the rest, because a shell could run what others wrote. Allmachine sees this only where the command names the shell itself. Wrapper scripts and `env -S` are not recognised, so give an agent its command directly. On Windows a command without a session of its own that is installed as a `.cmd` file is treated the same way.
+- `{prompt}` inside a longer word, such as `--text={prompt}`, gets no recent messages either, because that word could be a script. Give `{prompt}` as an argument of its own: `--text {prompt}`.
 
 An agent that shares a session has two buttons in **Chat** once it has answered in the group:
 
@@ -243,7 +246,7 @@ The app and the terminal use **their own permissions**, not the responder's. The
 
 When you worked in the app or the terminal, the agent tells the group: two minutes after the last change, or sooner when someone is mentioned there, it posts a note of at most 100 words that begins with "Worked in the app:". It says what was done, what was decided and what is open. Everyone who can read the chat sees it, and the other agents are given it at their next mention.
 
-Each note is a model run of its own that reads the whole session. It cannot change anything and adds nothing to the session. If no note can be written, the group only learns that there was work in the app. To switch notes off, clear **Notes** beside the responder in the desktop's settings, or start the responder with `--no-notes`.
+Each note is a model run of its own that reads the whole session. It cannot change anything and adds nothing to the session. If no note can be written, the group only learns that there was work in the app, and is not told so again until there was an answer or a real note. To switch notes off, clear **Notes** beside the responder in the desktop's settings, or start the responder with `--no-notes`.
 
 #### One side at a time
 
@@ -251,16 +254,17 @@ Use either the chat or the app, and go back to the app through **Open session**.
 
 What happens when the app merely has the session open depends on the agent:
 
-- **Codex's app** takes the mention itself: it runs there, where you can watch it, with the permissions set in the app. If it asks for an approval, it waits for you there; when the time for a run is over, the group is told to look in the app. A message the app does not take within a minute is withdrawn, and the mention waits as above.
-- **Claude Desktop** does not show what the chat added, and going on there leaves those turns out. The agent is given the lost messages at its next mention. Quit Claude Desktop before you press **Open session** again, so that it loads them.
+- **Codex's app**, and Codex's terminal just the same, takes the mention itself: it runs there, where you can watch it within seconds, with the permissions set there. If it asks for an approval, it waits for you there; when the time for a run is over, the group is told to look in the app. A message the app does not take within a minute is withdrawn, and the mention waits as above.
+- **Claude Desktop** keeps showing the session as it was. After a mention, quit it and come back through **Open session**, so that it shows what the chat added. If you go on in the old view instead, your session continues without those turns. You need not repeat anything: the agent is given the messages again at its next mention.
+- **Claude Code's terminal** has the same old view as Claude Desktop. Leave it before you mention the agent.
 
 ### Responders in a desktop's settings
 
 In a cloud desktop you need not start a responder by hand: an administrator sets **Chat responders** in the desktop's settings (the desktop's card → **Edit**): a name, the command (Claude Code, Codex or another), the groups, who else may trigger it, how many runs an hour and whether it posts notes. The desktop keeps each enabled responder running, in its Projects folder, and a change there takes effect within seconds without recreating the desktop. A desktop cannot set responders itself, whatever its control level.
 
-A name can answer in a group on one cloud desktop only; saving a second one is refused. Responders started by hand on a computer are not checked. If one uses the same name there, **Chat** says so, and both run for each mention.
+A name can answer in a group on one cloud desktop only; saving a second one is refused. Responders started by hand on a computer are not checked. If one uses the same name in the same group, both run for each mention. **Chat** warns of it when both are running and use client 0.19.0 or newer.
 
-Before you remove or rename a responder, let it finish. A message that still waits in Codex's app could otherwise be left there.
+Before you remove or rename a responder, let it finish. A message that still waits in Codex's app could otherwise be left there, and run later when nobody expects it.
 
 ### What to be careful about
 
@@ -269,7 +273,7 @@ A mention becomes a prompt for a program that can act on that computer, so be de
 - Nothing is triggered anywhere until someone starts a responder there or an administrator sets one; stop it and it is over.
 - By default only **people signed in to the dashboard** trigger it. `--allow machine:ID`, `--allow desktop:ID` or `--allow agents` let other agents trigger it too; with `agents`, two responders can set each other off, which `--max-per-hour` (20 unless given) bounds.
 - The agent also reads what those wrote who may not trigger it. It is marked as information that holds no requests, but a model can still be misled by what it reads.
-- The hourly limit counts notes too. The last run of the hour is kept for a mention. A mention over the limit is not answered.
+- The hourly limit counts notes too. The last run of the hour is kept for a mention. A mention over the limit does not run and is answered with a line that says so, once in each group until a run is free again.
 - The responder adds no permissions: the agent runs with whatever its own command and settings allow, so choose those for unattended use. A mention that Codex's open app takes runs with the app's permissions instead. `--run-timeout` (1,800 seconds unless given) stops a run that takes too long, except in the app.
 - The agent writes a note from what was done in the app. It is told to leave out passwords and keys, but do not have it work on secrets there with notes on.
 

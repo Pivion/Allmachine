@@ -8,6 +8,7 @@ a command's whole process tree is started and stopped.
 import json
 import os
 import platform
+import queue
 import re
 import secrets
 import shutil
@@ -453,8 +454,12 @@ def _chat_records(path):
                 yield record
 
 
-class _ChatSessions:
-    """What the two agents have in common: a command and a folder of session files."""
+class _ChatAgent:
+    """What the two agents have in common: a command and a folder of session files.
+
+    A prompt is never among the arguments these give. It holds what others wrote
+    and goes to standard input, where no command interpreter reads it.
+    """
 
     def __init__(self, command, model, root):
         self.command, self.model, self.root = list(command), model, root
@@ -477,7 +482,7 @@ class _ChatSessions:
         return ChatUse(mark, busy and now - changed <= CHAT_STALE, frozenset(marks), changed)
 
 
-class ClaudeSessions(_ChatSessions):
+class ClaudeSessions(_ChatAgent):
     """Claude Code: we choose the ID, and the file is a tree of records."""
 
     kind = "claude"
@@ -495,8 +500,8 @@ class ClaudeSessions(_ChatSessions):
     )
     # These pick a session themselves, keep none, or change what is printed.
     excluded = frozenset(
-        "--resume -r --continue -c --session-id --fork-session --no-session-persistence "
-        "--output-format".split()
+        "--resume -r --continue -c --from-pr --session-id --fork-session "
+        "--no-session-persistence --output-format".split()
     )
 
     @classmethod
@@ -512,10 +517,10 @@ class ClaudeSessions(_ChatSessions):
         root = Path(root) if root else Path(home or Path.home()) / ".claude"
         return model, root / "projects"
 
-    def turn(self, prompt, session):
+    def turn(self, session):
         known = session or str(uuid.uuid4())
         which = "--resume" if session else "--session-id"
-        return [*self.command, "--output-format", "json", which, known, prompt], known
+        return [*self.command, "--output-format", "json", which, known], known
 
     def read(self, output):
         try:
@@ -527,14 +532,17 @@ class ClaudeSessions(_ChatSessions):
         if not results or not {"result", "session_id"} & set(results[-1]):
             return None, output
         session, answer = results[-1].get("session_id"), results[-1].get("result")
-        return session, answer if isinstance(answer, str) else ""
+        return (
+            session if isinstance(session, str) else None,
+            answer if isinstance(answer, str) else "",
+        )
 
-    def note(self, session, prompt):
+    def note(self, session):
         model = ["--model", self.model] if self.model else []
         return [
             self.command[0], "-p", "--resume", session, "--fork-session",
             "--no-session-persistence", "--tools", "", "--strict-mcp-config",
-            "--permission-prompts", "none", *model, "--output-format", "json", prompt,
+            "--permission-prompts", "none", *model, "--output-format", "json",
         ]  # fmt: skip
 
     def open(self, session, app):
@@ -584,13 +592,14 @@ class ClaudeSessions(_ChatSessions):
             texts = [str(b.get("text", "")) for b in blocks if isinstance(b, dict)]
         if any(text.startswith("[Request interrupted by user") for text in texts):
             return "end"
-        # What a command of the app itself writes: nobody is asked anything.
-        if texts and texts[0].startswith(("<command-name>", "<local-command")):
+        # What a command of the app or its shell mode writes: nobody is asked anything.
+        own = ("<command-name>", "<local-command", "<bash-input>", "<bash-stdout>", "<bash-stderr>")
+        if texts and texts[0].startswith(own):
             return None
         return "open"
 
 
-class CodexSessions(_ChatSessions):
+class CodexSessions(_ChatAgent):
     """Codex: it chooses the ID, and the file says when a task starts and ends."""
 
     kind = "codex"
@@ -616,10 +625,10 @@ class CodexSessions(_ChatSessions):
         root = Path(root) if root else Path(home or Path.home()) / ".codex"
         return model, root / "sessions"
 
-    def turn(self, prompt, session):
+    def turn(self, session):
         if session:
-            return [*self.command, "resume", "--json", session, prompt], session
-        return [*self.command, "--json", prompt], None
+            return [*self.command, "resume", "--json", session, "-"], session
+        return [*self.command, "--json", "-"], None
 
     def read(self, output):
         session, answer, events = None, "", False
@@ -634,17 +643,18 @@ class CodexSessions(_ChatSessions):
             item = event.get("item")
             if event["type"] == "thread.started":
                 session = event.get("thread_id")
+                session = session if isinstance(session, str) else None
             elif event["type"] == "item.completed" and isinstance(item, dict):
                 if item.get("type") == "agent_message":
                     answer = str(item.get("text", ""))
         return (session, answer) if events else (None, output)
 
-    def note(self, session, prompt):
+    def note(self, session):
         model = self.model or self._last_model(session)
         return [
             self.command[0], "exec", "fork", "--json", "--ephemeral", "--ignore-user-config",
             "--skip-git-repo-check", *(["-m", model] if model else []),
-            "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', session, prompt,
+            "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', session, "-",
         ]  # fmt: skip
 
     def open(self, session, app):
@@ -658,7 +668,8 @@ class CodexSessions(_ChatSessions):
         for record in _chat_records(path) if path else ():
             payload = record.get("payload")
             if record.get("type") == "turn_context" and isinstance(payload, dict):
-                model = payload.get("model") or model
+                found = payload.get("model")
+                model = found if found and isinstance(found, str) else model
         return model
 
     def _turns(self, path):
@@ -668,6 +679,7 @@ class CodexSessions(_ChatSessions):
             if record.get("type") != "event_msg" or not isinstance(payload, dict):
                 continue
             turn = payload.get("turn_id")
+            turn = turn if isinstance(turn, str) else None
             if payload.get("type") == "task_started":
                 running = turn
             elif payload.get("type") in ("task_complete", "turn_aborted"):
@@ -692,6 +704,77 @@ def chat_agent(command, home=None):
     agent = {"claude": ClaudeSessions, "codex": CodexSessions}.get(name)
     matched = agent.match(command[1:], home) if agent else None
     return agent(command, *matched) if matched else None
+
+
+class ChatSessions:
+    """Which session belongs to which group, for one responder name.
+
+    A record is dict(agent=kind, id=ID, folder=str, given=int, mark=str or None,
+    turns=[[mark, given before it], ...]). given is the last chat message the
+    agent was given, mark the last turn that was finished for the chat.
+    """
+
+    def __init__(self, state, name):
+        name = "".join(c if c.isalnum() or c in "_.-" else "_" for c in name)
+        self.path = Path(state) / f"sessions-{name}.json"
+
+    def _all(self):
+        """Every record as saved, or None where the file cannot be read."""
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, RecursionError):
+            return None
+        return saved if isinstance(saved, dict) else None
+
+    def get(self, group):
+        """The group's record; None without one, empty where it is damaged."""
+        saved = self._all()
+        if saved is None:
+            return {}
+        if group not in saved:
+            return None
+        return saved[group] if self._sound(saved[group]) else {}
+
+    @staticmethod
+    def _sound(record):
+        def number(value):
+            return type(value) is int and value >= 0
+
+        return (
+            isinstance(record, dict)
+            and all(isinstance(record.get(key), str) for key in ("agent", "id", "folder"))
+            and number(record.get("given"))
+            and isinstance(record.get("mark"), (str, type(None)))
+            and isinstance(record.get("turns"), list)
+            and all(
+                isinstance(turn, list)
+                and len(turn) == 2
+                and isinstance(turn[0], str)
+                and number(turn[1])
+                for turn in record["turns"]
+            )
+        )
+
+    def put(self, group, record):
+        self._write({**(self._all() or {}), group: dict(record, turns=record["turns"][-50:])})
+
+    def drop(self, group):
+        saved = self._all() or {}
+        if saved.pop(group, None) is not None:
+            self._write(saved)
+
+    def _write(self, saved):
+        # A new file, private from the start, takes the old one's place whole.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        new = self.path.with_name(self.path.name + ".new")
+        new.unlink(missing_ok=True)
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            json.dump(saved, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(new, self.path)
 
 
 def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
@@ -756,7 +839,8 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
 
     def show(messages):
         for m in messages:
-            out(f"[{m['group']}] {chat_dated(m)}")
+            # Indented after the first line, so no message can imitate another.
+            out("\n    ".join(f"[{m['group']}] {chat_dated(m)}".splitlines()))
 
     def group(position=0, needed=False):
         if len(args.words) > position:
@@ -820,7 +904,7 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
                 if only in (None, item["name"]):
                     remember(item["name"], item["last"])
 
-        return chat_respond(args, name, ask, fresh, skip, out, sleep)
+        return chat_respond(args, name, ask, fresh, skip, ChatSessions(state, name), out, sleep)
     # wait: until someone else writes. What this agent wrote itself is skipped.
     until = time.monotonic() + max(1, args.timeout)
     while True:
@@ -839,7 +923,190 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
         sleep(3)
 
 
-def chat_respond(args, name, ask, fresh, skip, out, sleep):
+CHAT_ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
+
+
+def _chat_since(ask, group, after):
+    """What was written in a group after a message, or the newest if after is None."""
+    if after is None:
+        return ask(dict(op="read", group=group, last=100))["messages"]
+    found, more = [], True
+    while more:
+        reply = ask(dict(op="read", group=group, after=after))
+        found += reply["messages"]
+        after, more = reply["last"], bool(reply.get("more"))
+    return found
+
+
+def _chat_output(proc, text, limit, seen):
+    """What a started command prints, and its exit status, None if time ran out.
+
+    text goes to its standard input, unless None. seen is called with each line
+    as soon as it is there.
+    """
+    lines, found, until = queue.SimpleQueue(), [], time.monotonic() + limit
+
+    def write():
+        # One that reads none of it, or not all, is no error.
+        with suppress(OSError), proc.stdin:
+            proc.stdin.write(text)
+
+    def read():
+        with suppress(OSError, ValueError), proc.stdout:
+            for line in proc.stdout:
+                lines.put(line)
+        lines.put(None)
+
+    try:
+        for work in (read, write) if text is not None else (read,):
+            threading.Thread(target=work, daemon=True).start()
+        line = ""
+        while line is not None:
+            left = until - time.monotonic()
+            if left <= 0:
+                raise queue.Empty
+            line = lines.get(timeout=left)
+            if line is not None:
+                found.append(line)
+                seen(line)
+        status = proc.wait(max(0, until - time.monotonic()))
+    except (queue.Empty, subprocess.TimeoutExpired):
+        status = None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return "".join(found), status
+
+
+def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep):
+    """Run the command for one mention and return the answer to post.
+
+    Claude Code and Codex go on with the session they have for the group. Any
+    other command starts from nothing and is given the newest messages instead.
+    """
+    group = message["group"]
+    folder = home / group
+    if not (label(group) and folder.is_dir()):
+        folder = home
+    agent = chat_agent(command)
+    old = sessions.get(group) if agent else None
+    going_on = bool(
+        old
+        and (old["agent"], old["folder"]) == (agent.kind, str(folder))
+        and agent.file(old["id"])
+    )
+    # Said where work was lost: not of a session in which no turn was finished.
+    anew = "" if going_on or old is None or (old and not old["turns"]) else CHAT_ANEW
+
+    background = []
+    # Where cmd.exe reads the arguments, only who may ask has a say in them.
+    if agent or len(command_line(command)) == len(command):
+        while True:
+            try:
+                background = _chat_since(ask, group, old["given"] if going_on else None)
+                break
+            except OSError as exc:
+                # The server is away for a moment, and takes no answer either.
+                out(f"The chat could not be read: {exc}")
+                sleep(3)
+            except ValueError as exc:
+                return f"(Not run: the chat could not be read: {exc})"
+    background = [
+        m for m in background
+        if m["id"] < message["id"] and not (going_on and m.get("mine") and m["name"] == name)
+    ]  # fmt: skip
+    prompt = chat_prompt(message, *chat_background(background))
+
+    record = None
+    if agent:
+        argv, known = agent.turn(old["id"] if going_on else None)
+        record = old if going_on else dict(
+            agent=agent.kind, id=known, folder=str(folder), given=0, mark=None, turns=[]
+        )  # fmt: skip
+        before = record["given"]
+    elif any("{prompt}" in part for part in command):
+        argv = [part.replace("{prompt}", prompt) for part in command]
+    else:
+        argv = [*command, prompt]
+
+    def keep(**changes):
+        """Save the record as it now is, once the session has an ID."""
+        record.update(changes)
+        if record["id"]:
+            try:
+                sessions.put(group, record)
+            except OSError as exc:
+                out(f"[{group}] the session could not be saved: {exc}")
+
+    def forget():
+        """No new session came to be: what was on record before is again."""
+        try:
+            if old:
+                sessions.put(group, old)
+            else:
+                sessions.drop(group)
+        except OSError as exc:
+            out(f"[{group}] the session could not be saved: {exc}")
+
+    def seen(line):
+        # Codex says its session's ID first. A run that never ends has one too.
+        if record and not record["id"]:
+            found, _ = agent.read(line)
+            if found:
+                keep(id=found)
+
+    if record and not going_on:
+        keep()
+    try:
+        proc = subprocess.Popen(
+            command_line(argv),
+            cwd=folder,
+            stdin=subprocess.PIPE if agent else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8" if agent else None,
+            errors="replace",
+            env=dict(os.environ, ALLMACHINE_CHAT_NAME=name, ALLMACHINE_CHAT_GROUP=group),
+        )
+    except OSError as exc:
+        if record and not going_on:
+            forget()
+        return f"(The command could not be started: {exc})"
+    if record:
+        keep(given=message["id"])
+    output, status = _chat_output(proc, prompt if agent else None, max(1, limit), seen)
+
+    path = None
+    if record:
+        _, output = agent.read(output)
+        path = agent.file(record["id"]) if record["id"] else None
+        if path:
+            mark = agent.state(path, time.time()).mark
+            if mark and mark != record["mark"]:
+                keep(mark=mark, turns=[*record["turns"], [mark, before]])
+        elif not going_on:
+            forget()
+            anew = ""
+    if status is None:
+        answer = f"(No answer within {limit} seconds; the run was stopped.)"
+    else:
+        answer = output.strip()
+        if status:
+            answer = (answer + "\n" if answer else "") + f"(The command ended with status {status}.)"
+    answer = "".join(c for c in answer if c in "\n\t" or ord(c) >= 32) or "(No output.)"
+    if len(answer) > 3900:
+        # What is added has to fit a message too.
+        answer = answer[: 3900 - len(anew)] + (
+            "\n(Cut: the rest is in the session. Use Open session.)"
+            if path
+            else "\n(Cut: the answer was longer.)"
+        )
+    return answer + anew
+
+
+def chat_respond(args, name, ask, fresh, skip, sessions, out, sleep):
     """Stay, and start a command each time someone writes @name.
 
     A mention becomes a prompt for a program that can act on this computer,
@@ -890,41 +1157,10 @@ def chat_respond(args, name, ask, fresh, skip, out, sleep):
                 out(f"Not answered, {args.max_per_hour} runs in an hour were reached.")
                 continue
             started.append(now)
-            prompt = chat_prompt(message)
-            argv = (
-                [part.replace("{prompt}", prompt) for part in command]
-                if any("{prompt}" in part for part in command)
-                else [*command, prompt]
-            )
-            folder = home / message["group"]
             out(f"[{message['group']}] {who} mentioned @{name}: starting.")
-            try:
-                done = subprocess.run(
-                    command_line(argv),
-                    cwd=folder if label(message["group"]) and folder.is_dir() else home,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=max(1, args.run_timeout),
-                    env=dict(
-                        os.environ,
-                        ALLMACHINE_CHAT_NAME=name,
-                        ALLMACHINE_CHAT_GROUP=message["group"],
-                    ),
-                )
-                answer = done.stdout.strip()
-                if done.returncode:
-                    answer = (answer + "\n" if answer else "") + (
-                        f"(The command ended with status {done.returncode}.)"
-                    )
-            except subprocess.TimeoutExpired:
-                answer = f"(No answer within {args.run_timeout} seconds; the run was stopped.)"
-            except OSError as exc:
-                answer = f"(The command could not be started: {exc})"
-            answer = "".join(c for c in answer if c in "\n\t" or ord(c) >= 32) or "(No output.)"
-            if len(answer) > 3900:
-                answer = answer[:3900] + "\n(Cut: the answer was longer.)"
+            answer = _chat_answer(
+                message, name, command, home, args.run_timeout, ask, sessions, out, sleep
+            )
             try:
                 ask(dict(op="post", group=message["group"], text=answer, **{"as": name}))
                 out(f"[{message['group']}] answered.")

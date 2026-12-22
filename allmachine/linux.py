@@ -2539,7 +2539,7 @@ class Window(W.QWidget if W else object):
         p.addLayout(row(self.terminal_tools, None))
         p.addWidget(
             text(
-                "Select this computer in the HTTPS dashboard and choose Open terminal. Only one person can connect at a time.",
+                "Select this computer in the HTTPS dashboard and choose Terminal. Only one person can connect at a time.",
                 "subtle",
             )
         )

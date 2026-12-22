@@ -67,7 +67,7 @@ With no settings at all, the dashboard is at <http://127.0.0.1:8790> on the host
 1. **Create the administrator** with the setup token.
 2. **Add storage** under **Settings → Storage**. Projects can live in the data folder, in any folder you mapped under `/storage/`, or on an NFS share you attach from there.
 3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
-4. **Add your computers.** Open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
+4. **Add your computers.** From the HTTPS dashboard (the LAN address or `PUBLIC_URL`), open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
 5. **Go public if you want.** Set `PUBLIC_URL` to your HTTPS hostname and point a reverse proxy with WebSockets at the dashboard.
 
 Until release images are published, build the image yourself in a checkout of this repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
@@ -80,7 +80,7 @@ Every variable is optional. A container started with none of them gives a workin
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. Set it to your HTTPS hostname for access from outside. |
 | `DESKTOP_URL` | off | A second HTTPS address, on another port or hostname, that cloud desktops are opened from, so a page from inside a desktop can never act as the dashboard. Recommended whenever `PUBLIC_URL` is set; see [the proxy changes](deploy/README.md#a-separate-address-for-cloud-desktops). |
-| `LAN_IP` | off | The server's private IPv4 address. Turns on direct HTTPS over your network with a certificate the server makes for itself. |
+| `LAN_IP` | off | The server's private IPv4 address. Turns on direct HTTPS over your network with a certificate the server makes for itself, and also offers plain HTTP on that address (switch that off under **Settings → Web access**). |
 | `PGID` | `1000` | The group that owns your project folders, so cloud desktops and the dashboard can write to them. |
 | `TZ` | UTC | Time zone, such as `Europe/Vilnius`. |
 | `HTTP_PORT` | `8790` | Port for plain HTTP, which is what a reverse proxy connects to. |
@@ -95,10 +95,10 @@ Every variable is optional. A container started with none of them gives a workin
 | Volume | What it is |
 | --- | --- |
 | `/config` | Everything Allmachine stores: accounts, settings, job history, certificates and projects kept on the server. Use a folder on a local disk and back it up. |
-| `/storage/<name>` | Optional. Any folder you map here is offered as project storage. Allmachine does not care whether it is a disk or a network mount. |
+| `/storage/<name>` | Optional. Any folder you map here, except `/storage/local`, is offered as project storage. Allmachine does not care whether it is a disk or a network mount. |
 | `/var/run/docker.sock` | Lets the manager create the dashboard and the cloud desktops. |
 
-The five lines from `network_mode` to `security_opt` lock down the one container that holds the Docker socket. Keep them. If any is missing, the dashboard says so.
+The five lines from `network_mode` to `security_opt` lock down the one container that holds the Docker socket. Keep them. If `network_mode`, `read_only`, `cap_drop` or `security_opt` is missing, the dashboard warns administrators.
 
 ## What it starts
 
@@ -135,7 +135,7 @@ Everything a machine offers is a separate switch on that machine, and everything
 
 ### Staying up to date
 
-**What's new** lists what changed in each server and client version. Clients update themselves from your server. The server can update itself from published, signed releases on a stable or an edge channel, once the host allows it.
+**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. The dashboard tells administrators when a newer signed server release is published on the stable or the edge channel; installing it is `docker compose pull` and `docker compose up -d` on the host.
 
 ![The What's new dialog listing server and client changes](docs/images/dashboard-whats-new.png)
 
@@ -143,7 +143,7 @@ Everything a machine offers is a separate switch on that machine, and everything
 
 - **A shared desktop is a shared session.** Everyone who can open a cloud desktop can use its signed-in apps and read its files. Give access to people, not to roles you have not thought about.
 - **Agent commands are real commands.** Allowing them on a machine lets agents run anything as your user there. It is off by default and switched on per machine.
-- **One service holds the Docker socket.** The manager is isolated from the network and accepts a short list of operations. The dashboard never passes it commands, paths or image names.
+- **One service holds the Docker socket.** The manager is isolated from the network and accepts a short list of operations. The dashboard never passes it commands, host paths or image names; the NFS server and export an administrator enters are checked by the manager itself.
 - **Nothing phones home.** Update checks, when you use them, fetch a signed manifest and nothing else.
 
 Roles are simple: viewers see status, operators use the shared desktop and agent commands, administrators manage storage, machines and users.
@@ -160,7 +160,7 @@ Roles are simple: viewers see status, operators use the shared desktop and agent
 
 ## Project status
 
-Allmachine is in active development and has not reached 1.0. It runs on Linux x86-64 hosts and registers Linux computers; the dashboard works in any modern browser, phones included. Expect things to move between versions, and keep backups of the Docker volumes.
+Allmachine is in active development and has not reached 1.0. It runs on Linux x86-64 hosts and registers Linux computers; the dashboard works in any modern browser, phones included. Expect things to move between versions, and keep backups of the data folder and the cloud desktops' home volumes.
 
 ## Development
 

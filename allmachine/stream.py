@@ -181,7 +181,7 @@ class Desktop:
             headers, connector = self.connection(request)
         except OSError:
             return PlainTextResponse(
-                "Desktop offline. Start it in Home → Desktops.", 503
+                "Desktop offline. Start it in Home → Cloud desktops.", 503
             )
         for key in ("content-type", "accept", "range"):
             if key in request.headers:

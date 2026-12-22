@@ -76,6 +76,7 @@ def main():
         lan_cert=public_cert,
         lan_port=int(os.environ.get("LAN_HTTPS_PORT", "8791")),
         desktop_port=int(os.environ.get("DESKTOP_HTTPS_PORT", "8792")),
+        http_port=int(os.environ.get("LAN_HTTP_PORT", "8790")),
         desktop_url=os.environ.get("DESKTOP_URL", ""),
         project_gid=int(os.environ.get("PROJECT_GID", "1000")),
         bind_address=os.environ.get("BIND_ADDRESS", "127.0.0.1"),

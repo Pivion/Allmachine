@@ -128,7 +128,7 @@
       <summary>Attach a GPU in Docker</summary>
       <form class="fields" id="mapGraphics">
         <label class="wide">Host render node<input name="device" required value="/dev/dri/renderD128" pattern="/dev/dri/renderD[0-9]{3}"></label>
-        <small class="wide">Merge the device mapping into compose.override.yaml, keeping any existing storage mappings. Run <code>docker compose up -d</code> on the host. The first mapped GPU is used automatically on a new installation.</small>
+        <small class="wide">List the render device in GPU_DEVICES on the container (in the older two-service layout, merge the device mapping into compose.override.yaml). Run <code>docker compose up -d</code> on the host. The first mapped GPU is used automatically on a new installation.</small>
         <button>Download GPU mapping</button>
       </form>
     </details>
@@ -141,7 +141,7 @@
       <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
       <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
       <label>Bind address without LAN<input name="bind_address" required></label>
-      <small class="wide">Merge these lines into your .env beside compose.yaml, then run docker compose up -d. Changing the LAN IP generates a new certificate. Apps are chosen per cloud desktop under Home → Cloud desktops.</small>
+      <small class="wide">Put these settings into the container’s environment in compose.yaml (or into .env in the older two-service layout), then run docker compose up -d. Changing the LAN IP generates a new certificate. Apps are chosen per cloud desktop under Home → Cloud desktops.</small>
       <button class="primary">Download settings</button>
     </form>
     <h3>Attach a host folder</h3>
@@ -313,7 +313,7 @@
   <h2>Private machine registration</h2>
   <p>Save this file once and transfer it privately to the registered computer. If lost, rotate its key here.</p>
   <form id="workerConfig">
-    <small>On the Linux client, choose Machines → Import file. Enable remote desktop or agent work separately on that PC.</small>
+    <small>On the Linux client, choose Preferences → Registration → Import file. Enable remote desktop or agent commands separately on that PC.</small>
     <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download registration file</button></div>
   </form>
 </dialog>
@@ -438,13 +438,13 @@
       </div>
       <details class="manager-note" id="desktopHelp" hidden><summary>About managing cloud desktops</summary>
         <p>Each cloud desktop runs on this server and has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows. Where an administrator allows it, the Software app inside a desktop installs, removes and updates Ubuntu packages without recreating.</p>
-        <p>Docker Compose starts the dashboard and the Allmachine Manager together. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
+        <p>The Allmachine manager runs beside this dashboard. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
       </details>
     </section>
     <section>
       <h2>Machines</h2>
       <div id="machines" class="cards"></div>
-      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Machines in its client.</p>
+      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Preferences → Registration in its client.</p>
       <div id="machineEditor" hidden>
         <h3 id="workerTitle">Edit machine</h3>
       <form id="workerForm" class="fields">

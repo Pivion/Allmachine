@@ -1,0 +1,11 @@
+{
+ "server": "0.13.1",
+ "client": "0.8.1",
+ "pictures": {
+  "docs/images/client-agent-commands.png": "7d3290896db5a458e262a0e48c7bc4a5ba435429d202bb338b7bfe671157691f",
+  "docs/images/client-updates.png": "6963b35da4b4ee1ebe0cbca37b0f71c0b421bee26f4c43345241a12840ae325e",
+  "docs/images/dashboard-card-menu.png": "ba7605967222574b73bf03b86bccd5c37da256862cd168b9967c8bf25ccb3818",
+  "docs/images/dashboard-home.jpg": "0a939b9a2b1fb15d71c18440fcf4bb26d3d32b2d10db0ed9159bd3a45befa1ca",
+  "docs/images/dashboard-whats-new.png": "0128e82fed0149d5ac9dce2ba76c80239f753755d3de05e4166610a275806307"
+ }
+}

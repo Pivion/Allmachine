@@ -475,7 +475,7 @@ def dispatch(args):
     if action in ("register", "import"):
         if active:
             raise ValueError(
-                "Use Machines in the running client, or stop it before registering from a terminal."
+                "Use Preferences → Registration in the running client, or stop it before registering from a terminal."
             )
         if action == "register" and not args.server:
             args.server = prefs["server"]
@@ -565,7 +565,7 @@ def dispatch(args):
     ):
         return change_folders(args, machine, status, active)
     if not KEY.exists():
-        raise ValueError("Register this desktop in Machines first.")
+        raise ValueError("Register this desktop in Preferences → Registration first.")
     if action == "config-menu":
         return configure(machine, status)
     if action == "set":

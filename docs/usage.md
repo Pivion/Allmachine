@@ -30,7 +30,7 @@ The **⋯** button on a card opens its menu:
 
 Where an administrator has chosen a level under **Edit → Allmachine control from inside this desktop**, that cloud desktop can manage Allmachine with `allmachine admin`: `allmachine admin status` gives an overview, `allmachine admin level` says what is allowed, and `allmachine admin desktop restart NAME` acts on a cloud desktop. The Development level adds `allmachine admin web`, which prints a single-use link that signs the desktop's browser in to the dashboard. See the [deployment guide](../deploy/README.md#allmachine-control-from-a-cloud-desktop) for the levels.
 
-Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and installs it with one button, where the host allows it. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
+Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and lists its notes. A single-container installation is then updated on the host with `docker compose pull` and `docker compose up -d`; the one-button install works in the older two-service layout only. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
 
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
@@ -47,7 +47,7 @@ Each card is a registered computer. The server itself is not listed here; the pa
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
 - The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
 
-Machines are not added here. Open **Integrations**, pick **Linux desktop** or **Headless server** and run the install command on the computer, or register it under **Machines** in its client.
+Machines are not added here. Open **Integrations**, pick **Wayland or Xorg** or **Headless** and run the install command on the computer, or register it under **Preferences → Registration** in its client.
 
 ### Projects
 
@@ -72,11 +72,11 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 | --- | --- |
 | Login | Sign in with your dashboard account. Keep the sign-in across restarts, optionally store the password in the Linux keyring. |
 | Folders | Connect shared folders, add or share local folders, approve parents that admins may share from. A folder this PC shares is never offered for mounting on the same PC. |
-| Machines | Register this PC, import a registration, see other machines. |
+| Cloud desktops | Open the cloud desktops your account may use, in the browser. |
 | Remote desktop | Install VNC tools, enable or disable screen sharing, read connection events. |
 | Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |
 | Agent commands | Allow agents to run commands on this PC, and set the command time limit. |
-| Preferences | Server address, route, usage mode, appearance, editor, tray behaviour, folder shortcuts and remote grants. |
+| Preferences | **Connection:** server address, route and usage mode. **Registration:** register this PC or import a registration file. **Client:** appearance, editor, tray behaviour and status reporting. **Folder shortcuts.** **Machine:** automatic startup, remote configuration and dashboard updates. |
 | Updates | Installed version, check for a newer one, install it, and read the change log. |
 
 Agent commands, remote terminal and remote desktop are independent and off by default. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details** controls whether usage figures and the system description are sent.
@@ -95,12 +95,12 @@ Both the graphical client and the headless client install `allmachine` in `~/.lo
 | Command | Effect |
 | --- | --- |
 | `allmachine start` | Start the client. On a graphical install this works over SSH while the account is logged in on the PC's screen. |
-| `allmachine restart` | Restart it. Asks for confirmation. |
+| `allmachine restart` | Restart it. On a graphical install it asks for confirmation. |
 | `allmachine quit` | Stop it and wait until it has exited. |
 | `allmachine status` | Show registration, settings and what is running. |
 | `allmachine cancel` | Graphical only. Dismiss a question or pending action in the client. |
 
-`restart` and `quit` accept `--yes` to skip the confirmation and, on a graphical install, `--force` to end a client that is busy or not answering. `allmachine service start|stop|restart|status` does the same; on a headless install `service install|remove` manages the systemd user unit.
+On a graphical install, `restart` and `quit` accept `--yes` to skip the confirmation and `--force` to end a client that is busy or not answering. `allmachine service start|stop|restart|status` does the same; on a headless install `service install|remove` manages the systemd user unit.
 
 ### Settings
 
@@ -154,23 +154,25 @@ Run any command with `--help` for its options.
 
 An administrator creates users, changes roles, resets passwords and removes accounts in **Settings**. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
 
-Browser sessions last up to 12 hours by default. The Linux client renews its session every 15 minutes while connected; turn that off under **Settings → General → Keep Linux clients signed in while connected**. Session length and the desktop, agent command, folder and download permissions are all under **Settings → General**.
+After ten unsuccessful sign-ins to one account from one address within a minute, that account is held for a minute; other accounts are not affected. Behind a reverse proxy every visitor shares the proxy's address.
+
+Browser sessions last up to 12 hours by default. The Linux client renews its session every 15 minutes while connected; turn that off under **Settings → General → Allow client sign-in renewal and saved sessions**. Session length and the desktop, agent command, folder and download permissions are all under **Settings → General**.
 
 A headless machine's browser terminal blocks `sudo` by default. To let it use the Linux account's existing sudo rules, turn on **Allow sudo in terminal** on that machine with `allmachine config-menu`. That is a separate choice from enabling the terminal, and it can only be made on the machine itself.
 
-Closing a browser tab keeps a cloud desktop running. Replacing the dashboard briefly disconnects viewers and PC folder mounts; running cloud desktops stay up. Restarting a cloud desktop closes its programs. The desktop homes, accounts, history and local projects live in Docker volumes: back those up separately from any NAS snapshots.
+Closing a browser tab keeps a cloud desktop running. Replacing the dashboard briefly disconnects viewers and PC folder mounts; running cloud desktops stay up. Restarting a cloud desktop closes its programs. Accounts, settings, job history and projects kept on the server live in the data folder you mapped to `/config`; cloud desktop homes live in Docker volumes. Back up both, separately from any NAS snapshots.
 
 ## Updating clients
 
 Three ways, all from the server the client was installed from:
 
-- **In the client:** open **Updates**, choose **Check for updates**, then **Install**.
-- **From a shell on the machine:** `allmachine update`. It asks in the terminal and shows no dialog on the PC's screen.
-- **From the dashboard:** **⋯ → Request update** on the machine's card. The machine must have granted **Remote updates**. The client waits for running jobs, terminals and viewers.
+- **In the client:** open **Updates**, choose **Check for updates**, then **Install update**.
+- **From a shell on the machine:** `allmachine update`. On a graphical install it asks in the terminal and shows no dialog on the PC's screen; on a headless install it installs at once, and you then run `allmachine restart`.
+- **From the dashboard:** **⋯ → Request update** on the machine's card. The machine must have granted **Remote updates** (in the client: **Preferences → Machine → Allow dashboard updates**), and **Settings → General → Offer Linux client updates from this server** must be on. The client waits for running jobs, terminals and viewers.
 
 ![Client Updates page](images/client-updates.png)
 
-Installing restarts the client and briefly disconnects shared folders, the worker and remote access.
+Installing restarts the client and briefly disconnects shared folders, agent commands and remote access.
 
 ## When something is stuck
 

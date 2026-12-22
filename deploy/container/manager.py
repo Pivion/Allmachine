@@ -198,7 +198,7 @@ def deployment(project, image, server, me, commit, settings, bus):
     source = settings.get("SELF_DEPLOY_SOURCE", "")
     if not source:
         raise ValueError(
-            "Redeploying from a cloud desktop is off on this host. Set SELF_DEPLOY_SOURCE in .env."
+            "Redeploying from a cloud desktop is off on this host. Set SELF_DEPLOY_SOURCE on the container."
         )
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Name the full 40-character commit to deploy.")

@@ -344,6 +344,12 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
         config.get("lan_port", 8791) if cert else None,
         config.get("desktop_url") or None,
         config.get("desktop_port", 8792) if cert else None,
+        http_port=config.get("http_port", 8790),
+    )
+    # Plain HTTP is accepted for administration only from the host itself.
+    local_origins = tuple(
+        f"http://{name}:{config.get('http_port', 8790)}"
+        for name in ("127.0.0.1", "localhost")
     )
     graphics = config.get("graphics")
     storage = Storage(db_path, config)
@@ -1102,10 +1108,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 await run_in_threadpool(storage.browse, body.get("storage"))
             )
         if action in ("desktops", "graphics") and managed:
-            if not site.secure and site.origin not in (
-                "http://127.0.0.1:8790",
-                "http://localhost:8790",
-            ):
+            if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard to manage desktops.")
             if action == "graphics":
                 return JSONResponse(
@@ -1136,9 +1139,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 # Finish the HTTP response before the supervisor stops this container.
                 asyncio.get_running_loop().call_later(1, graphics.restart)
             return JSONResponse(dict(restarting=changed))
-        if action in ("nfs", "server-update") and not site.secure and site.origin not in (
-            "http://127.0.0.1:8790",
-            "http://localhost:8790",
+        if (
+            action in ("nfs", "server-update")
+            and not site.secure
+            and site.origin not in local_origins
         ):
             raise HTTPException(403, "Use the HTTPS dashboard for this.")
         if action == "nfs" and managed:

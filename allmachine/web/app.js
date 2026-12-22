@@ -483,7 +483,9 @@ function drawUpdates(){
   $("#updateNotes").replaceChildren(...(found&&!working?found.notes.map(text=>el("li",text)):[]));
   const why=!update.configured?"This build has no release signing key, so it cannot install published releases. Update it from source."
     :update.customized?"This installation builds its own image (a non-default profile or extra packages), so published images do not match it. Update it from source."
-    :!update.enabled?"Installing from the dashboard is off on this host. To allow it, add SELF_UPDATE=1 to .env beside compose.yaml and run docker compose up -d."
+    :!update.enabled?(adminData?.host?.single
+      ?"This installation is updated on the host: run docker compose pull, then docker compose up -d."
+      :"Installing from the dashboard is off on this host. To allow it, add SELF_UPDATE=1 to .env beside compose.yaml and run docker compose up -d.")
     :"";
   $("#updateWhy").textContent=why;
   $("#updateWhy").hidden=!why;

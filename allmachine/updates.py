@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.8.1",
+        (
+            "Messages that still pointed to the old Machines page now point to Preferences → Registration, and the terminal page names the dashboard’s Terminal button.",
+        ),
+    ),
     (
         "0.8.0",
         (

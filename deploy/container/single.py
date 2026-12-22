@@ -273,6 +273,7 @@ def dashboard(project, image, me, name, shares=()):
         LAN_IP=values["lan"],
         LAN_HTTPS_PORT=values["https"],
         DESKTOP_HTTPS_PORT=values["desktop"],
+        LAN_HTTP_PORT=values["http"],
         DESKTOP_URL=values["desktops"],
         BIND_ADDRESS=values["bind"],
         PROJECT_GID=values["gid"],

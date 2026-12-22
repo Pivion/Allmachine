@@ -92,6 +92,7 @@ class Layout(unittest.TestCase):
             "PROJECT_GID=3000",
             "LAN_HTTPS_PORT=9443",
             "DESKTOP_HTTPS_PORT=9444",
+            "LAN_HTTP_PORT=9000",
             "DESKTOP_URL=https://work.example.com:8443",
             "TZ=Europe/Vilnius",
         ):

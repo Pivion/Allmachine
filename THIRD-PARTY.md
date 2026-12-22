@@ -16,6 +16,8 @@ Licences marked *per upstream* are as the project states them; the others were r
 | [aiohttp](https://github.com/aio-libs/aiohttp) | HTTP client | Apache 2.0 and MIT |
 | [Paramiko](https://github.com/paramiko/paramiko) | SFTP for shared folders | LGPL 2.1 |
 | [cryptography](https://github.com/pyca/cryptography) | Release signatures, and Paramiko's dependency | Apache 2.0 or BSD 3-Clause |
+| The Python packages those depend on | Installed with them | Various permissive licences (MIT, BSD, Apache 2.0); each package's own notice is in `/opt/allmachine/venv/lib/python3*/site-packages/*.dist-info` |
+| Modified [TigerVNC](https://github.com/TigerVNC/tigervnc) 1.16.2 (`w0vncserver`) | Wayland screen sharing; the server passes it to clients that need it | GPL 2.0 or later. The binary, its full source, Allmachine's patch (`cosmic.patch`), the build script and the licence text are together in `/opt/allmachine/wayland-helper.zip` |
 | Chromium seccomp profile from [Microsoft Playwright](https://github.com/microsoft/playwright) | `deploy/chromium-seccomp.json` | Apache 2.0, in [deploy/PLAYWRIGHT-LICENSE](deploy/PLAYWRIGHT-LICENSE) |
 
 ## Installed into cloud desktops by choice
@@ -29,6 +31,8 @@ The Linux client installs or uses these on the computer it runs on:
 | Component | Use | Licence |
 | --- | --- | --- |
 | [PySide6](https://doc.qt.io/qtforpython-6/licenses.html) (Qt for Python) | The graphical client | LGPL 3.0 (*per upstream*) |
-| [TigerVNC](https://github.com/TigerVNC/tigervnc) | Optional screen sharing | GPL 2.0 or later (*per upstream*) |
+| [websockets](https://github.com/python-websockets/websockets) | Connections to the server | BSD 3-Clause |
+| [Paramiko](https://github.com/paramiko/paramiko) and cryptography | Optional folder sharing | LGPL 2.1; Apache 2.0 or BSD 3-Clause |
+| [TigerVNC](https://github.com/TigerVNC/tigervnc) | Optional screen sharing: the distribution's package, or on Wayland the modified build the server provides | GPL 2.0 or later (*per upstream*) |
 | [Terminado](https://github.com/jupyter/terminado) and Tornado | Optional remote terminal | BSD 2-Clause and Apache 2.0 (*per upstream*) |
 | SSHFS and FUSE | Optional folder mounts | GPL 2.0 and LGPL 2.1 (*per upstream*) |

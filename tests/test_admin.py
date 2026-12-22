@@ -214,6 +214,14 @@ class AdminTest(unittest.TestCase):
                 newclient,
             )
 
+    def test_a_remapped_http_port_is_the_lan_address(self):
+        from allmachine.sites import Sites
+
+        sites = Sites(URL, "192.168.10.5", self.base / "jobs.sqlite", 8791, http_port=9000)
+        self.assertEqual(sites.lan.origin, "http://192.168.10.5:9000")
+        with self.assertRaises(ValueError):
+            Sites(URL, "192.168.10.5", self.base / "jobs.sqlite", 9000, http_port=9000)
+
     def test_direct_lan_and_access(self):
         lan = self.client("http://192.168.10.5:8790")
         direct = self.client("https://192.168.10.5:8791")

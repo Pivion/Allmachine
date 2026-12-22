@@ -1,6 +1,6 @@
 # Publishing a server release
 
-A published release is a prebuilt image plus a small signed manifest. An installation with **Server updates** switched on checks the manifest of its channel and installs the image the manifest names, by digest.
+A published release is a prebuilt image plus a small signed manifest. An installation checks the manifest of its channel and shows what is new under **Server updates**. In the older two-service layout, with `SELF_UPDATE=1` on the host, an administrator can install the image the manifest names, by digest, from there. A single-container installation is updated on the host.
 
 ## What gets published
 
@@ -38,7 +38,7 @@ To replace a key, list the new public key beside the old one, publish a release 
 
 Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. Edge has no documentation check at all: it publishes whatever is on the `edge` branch. `deploy/release/check_docs.py` does two things:
 
-- **In the test suite and for stable:** every relative link in `README.md`, `AGENTS.md`, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
+- **In the test suite and for stable:** every relative link in the top-level `*.md` files, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
 - **For stable only (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
 
 A program cannot tell whether a paragraph or a screenshot still matches the product, so the record is a statement that a person or an agent checked. Before a stable release:
@@ -57,18 +57,20 @@ Do not run `--approve` to get a release out. If the pictures are stale, the rele
 `.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches both files to the release. To do it by hand:
 
 ```sh
-docker build -t ghcr.io/pivion/allmachine:0.10.0 .
-docker push ghcr.io/pivion/allmachine:0.10.0
+docker build -t ghcr.io/pivion/allmachine:0.13.0 .
+docker push ghcr.io/pivion/allmachine:0.13.0
 python deploy/release/release.py manifest \
-    --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:0.10.0)" \
+    --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:0.13.0)" \
     --out out --key ~/allmachine-release.key
 python deploy/release/release.py verify out
 ```
 
-`verify` checks the files the way an installation does.
+`verify` checks the signature and the contents the way an installation does. It does not compare versions: an installation also refuses a release that is not newer than the one running, one from another channel, and one older than its feed announced before.
+
+The version in the manifest always comes from `SERVER_VERSION`, whatever the image tag says. A manual edge build adds `--edge N`.
 
 ## Limits
 
-- Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull`; the dashboard's **Install** button works in the older two-service layout only.
-- The image carries its own `compose.yaml`, which replaces the one in the release folder. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
-- A release that starts but misbehaves is not rolled back automatically. The previous image stays tagged `allmachine:before-update-<version>` and the files are in `before-update-<version>.<random>` in the release folder.
+- Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull` followed by `docker compose up -d`; the dashboard's **Install** button works in the older two-service layout only.
+- In the two-service layout the image carries its own `compose.yaml`, which replaces the one in the release folder. A single-container installation's compose file is never touched. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
+- A release that starts but misbehaves is not rolled back automatically. In the two-service layout the previous image stays tagged `allmachine:before-update-<version>` (with `-` written as `_`, for edge builds) and the files are in `before-update-<version>.<random>` in the release folder.

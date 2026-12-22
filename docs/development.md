@@ -29,10 +29,17 @@ Run all of these before committing:
 
 ```sh
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m pip install ruff
+.venv/bin/ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
 for script in allmachine/web/*.js; do node --check "$script"; done
+bash -n deploy/container/prepare.sh
+.venv/bin/python deploy/release/check_docs.py
 git diff --check
 docker compose --env-file /dev/null config --quiet
+docker compose --env-file /dev/null -f deploy/compose.two-service.yaml config --quiet
 ```
+
+The `checks` workflow on GitHub runs the same on every pull request and push.
 
 One test module or test at a time:
 
@@ -50,7 +57,11 @@ What the suite covers:
 | `tests/test_integrations.py` | Enrollment, the headless CLI and its updates |
 | `tests/test_linux_client.py` | The Qt client, the graphical CLI, pause and prompt behaviour |
 | `tests/test_shares.py`, `tests/test_workspace.py` | Folder sharing and storage |
-| `tests/test_setup.py` | First-run setup |
+| `tests/test_setup.py` | First-run setup, storage and the sign-in limit |
+| `tests/test_single.py` | The single-container layout: settings, the dashboard's container, NFS shares |
+| `tests/test_desktop_origin.py` | The separate cloud desktop address and the protocol number |
+| `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
+| `tests/test_server_update.py` | Signed server releases and the update feed |
 
 Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.
 
@@ -64,7 +75,7 @@ The dashboard scripts have no automated tests beyond the syntax check. Verify da
 
 The demo serves the dashboard on loopback with temporary sample projects and two sample machines. It never touches a production database.
 
-Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Settings. To see those parts of the home page, set `current` and `adminData` to sample values in the browser console and call `draw()`; set `busy = true` first so the 1.5-second poll does not overwrite them.
+Its limits matter when testing: it shows two sample cloud desktops that cannot be opened, and has no jobs, no HTTPS and no Settings. To see those parts of the home page, set `current` and `adminData` to sample values in the browser console and call `draw()`; set `busy = true` first so the 1.5-second poll does not overwrite them.
 
 ## Where things live
 
@@ -73,12 +84,15 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 | `Dockerfile`, `compose.yaml` | One image, started as one container: the manager, which creates the dashboard and the cloud desktops |
 | `deploy/container/entry.py`, `single.py` | Picks the part a started container plays, and turns the manager's own settings into the dashboard's container description |
 | `deploy/compose.two-service.yaml` | The older two-service layout, still supported |
-| `allmachine/server.py`, `hosted.py` | Authenticated API, job queue, HTTP and LAN HTTPS listeners |
-| `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js` |
+| `allmachine/server.py`, `hosted.py` | Authenticated API, job queue, the HTTP and LAN HTTPS listeners and the cloud desktop listener |
+| `allmachine/sites.py`, `stream.py` | The addresses the server answers on, and streaming cloud desktops from their own address |
+| `allmachine/accounts.py`, `control.py`, `devices.py` | Users and sessions, the control channel for cloud desktops, machine enrollment |
+| `allmachine/release.py`, `selfupdate.py` | Server version and change log, release signing keys, the protocol minimum, signed server updates |
+| `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js`, `theme.js`; the browser terminal (`terminal.*`) and the remote desktop viewer (`remote.*`) |
 | `allmachine/desktops.py`, `deploy/container/manager.py` | Desktop settings and the only service with the Docker socket |
 | `allmachine/linux.py`, `client.py` | Qt client and its connections |
 | `allmachine/headless.py`, `console_menu.py`, `desktop_cli.py` | The `allmachine` command for headless and graphical installs |
-| `allmachine/updates.py`, `download.py` | Version, change log, update verification and the client packages |
+| `allmachine/updates.py`, `download.py` | Client version, client change log, client update verification and the client packages |
 | `allmachine/storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` | Server and client folders |
 | `allmachine/agent.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
 | `deploy/container/` | Scripts that run inside the containers |
@@ -119,7 +133,7 @@ Allmachine is released as the server. "Allmachine 0.13" is a server version: the
 | A client for another platform | Its own version, same bump rules | Inside the server image, or through that platform's own channel |
 | A plugin for another system | Its own version, in its own repository | On its own schedule, never in the server image |
 
-A fix to one client raises only that client's version, so the others are not offered an update. Release notes name the versions a server release carries.
+A fix to one client raises only that client's version, so the others are not offered an update. When a server release carries a new client version, say so in its `SERVER_CHANGES` entry: the published release notes are that entry.
 
 What keeps these working together is not matching version numbers but the protocol number, `PROTOCOL` in `allmachine/common.py`. It is one whole number for the interface that programs use: the API calls and sockets of clients, the command line and plugins.
 
@@ -137,9 +151,11 @@ Before 1.0 the protocol, the container's settings and the data folder layout may
 The running application is separate from the checkout; committing or pushing publishes nothing. In outline:
 
 1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
-2. Back up the Compose configuration, the previous sources and image, and the dashboard database.
-3. Copy the release into the deployment directory and build the image with `docker compose build`.
-4. Replace the dashboard and manager with `docker compose up -d --wait`. Running desktops keep their containers.
+2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes and the previous image.
+3. Get the new image: `docker compose pull` for a published one, or build it under the name the compose file uses.
+4. Run `docker compose up -d`. Compose replaces the manager, and the manager replaces the dashboard. Running desktops keep their containers.
 5. Verify the served version, the public and LAN routes, storage and that desktops were not recreated.
+
+On a host that set `SELF_DEPLOY_SOURCE`, a cloud desktop at the Development control level does steps 2 to 4 with `allmachine admin deploy <commit>`. The older two-service layout builds with `docker compose build` and replaces both services with `docker compose up -d --wait`.
 
 Test container changes in a separate Compose project with its own image tag, ports and volumes. Never mount production homes or databases into a test. See [Updates and recovery](../deploy/README.md#updates-and-recovery).

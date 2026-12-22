@@ -61,6 +61,7 @@ try:
                 "LAN_IP": os.environ.get("LAN_IP", ""),
                 "LAN_HTTPS_PORT": os.environ.get("LAN_HTTPS_PORT", "8791"),
                 "DESKTOP_HTTPS_PORT": os.environ.get("DESKTOP_HTTPS_PORT", "8792"),
+                "LAN_HTTP_PORT": os.environ.get("LAN_HTTP_PORT", "8790"),
                 "DESKTOP_URL": os.environ.get("DESKTOP_URL", ""),
                 "BIND_ADDRESS": os.environ.get("BIND_ADDRESS", "127.0.0.1"),
                 "PROJECT_GID": str(gid),

@@ -129,7 +129,14 @@ def validate_general(data):
 
 class Sites:
     def __init__(
-        self, public_url, lan_ip, path, tls_port=None, desktop_url=None, desktop_tls_port=None
+        self,
+        public_url,
+        lan_ip,
+        path,
+        tls_port=None,
+        desktop_url=None,
+        desktop_tls_port=None,
+        http_port=8790,
     ):
         self.path = path
         self.lock = threading.Lock()
@@ -144,12 +151,13 @@ class Sites:
         if lan_ip:
             if not private_ipv4(lan_ip):
                 raise ValueError("LAN_IP must be a private IPv4 address.")
-            self.lan_host = f"{lan_ip}:8790"
+            # The port people reach plain HTTP on, which the host can remap.
+            self.lan_host = f"{lan_ip}:{http_port}"
             if self.lan_host == self.public_host:
                 raise ValueError("Choose distinct public and LAN hosts.")
             self.lan = Site("http://" + self.lan_host)
             if tls_port is not None:
-                if not 1 <= tls_port <= 65535 or tls_port == 8790:
+                if not 1 <= tls_port <= 65535 or tls_port == http_port:
                     raise ValueError("Invalid LAN_HTTPS_PORT.")
                 self.direct_host = lan_ip if tls_port == 443 else f"{lan_ip}:{tls_port}"
                 if self.direct_host == self.public_host:
@@ -157,7 +165,7 @@ class Sites:
                 self.direct = Site("https://" + self.direct_host)
                 if desktop_tls_port is not None:
                     if not 1 <= desktop_tls_port <= 65535 or desktop_tls_port in (
-                        8790,
+                        http_port,
                         tls_port,
                     ):
                         raise ValueError("Invalid DESKTOP_HTTPS_PORT.")

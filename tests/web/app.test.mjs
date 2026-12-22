@@ -341,6 +341,34 @@ test("the chat page shows who wrote from where, and what was written only as tex
   assert.equal(web.$("#chatText").value, "");
 });
 
+test("a desktop is recreated only for the settings that need it", () => {
+  const web = page("app.js", "admin.js", "desktops.js");
+  const before = {cores: 2, memory: 4, workspace: true, apps: [], packages: [], software: false, control: "off", node: "", render: false, encode: false};
+  const needs = after => web.run("needsRecreate")(before, {...before, ...after});
+  web.run("adminData={desktops:{live_limits:true}}");
+  assert.equal(needs({}), false);
+  assert.equal(needs({control: "read"}), false);
+  assert.equal(needs({cores: 4, memory: 8}), false);
+  assert.equal(needs({cores: 0}), true);
+  assert.equal(needs({software: true}), true);
+  assert.equal(needs({apps: ["blender"]}), true);
+  assert.equal(needs({workspace: false}), true);
+  // A host whose manager is older still recreates for a limit.
+  web.run("adminData={desktops:{live_limits:false}}");
+  assert.equal(needs({cores: 4}), true);
+  assert.equal(needs({control: "read"}), false);
+  // Responders are read from their own fields, with lists split at commas.
+  web.run("addResponder")({enabled: true, name: "claude", run: "claude -p", groups: ["website"], allow: [], max_per_hour: 20});
+  web.run("addResponder")({enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5});
+  const fields = web.run("responderFields");
+  fields[0].groups.value = "website, engine ,";
+  assert.equal(fields[1].run.hidden, false);
+  assert.equal(JSON.stringify(web.run("readResponders")()), JSON.stringify([
+    {enabled: true, name: "claude", run: "claude -p", groups: ["website", "engine"], allow: [], max_per_hour: 20},
+    {enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5},
+  ]));
+});
+
 test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');

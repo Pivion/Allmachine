@@ -395,6 +395,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     )
     if managed:
         managed.start()
+        queue.desktop_responders = managed.responders_of
     # Filled in once the application exists; the API reaches it through here.
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None

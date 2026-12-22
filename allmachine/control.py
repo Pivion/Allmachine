@@ -113,6 +113,9 @@ def guard(body, items, level=None):
         if not isinstance(options, dict):
             raise ValueError("Send the desktop options.")
         body = dict(body, options=dict(options, control=held))
+        # Responders let chat messages start programs in a desktop: set by a
+        # person on the dashboard, never by a desktop.
+        body.pop("responders", None)
         if held != "off":
             # Who may open a desktop that has control stays an
             # administrator's decision, made on the dashboard.

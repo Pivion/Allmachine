@@ -782,6 +782,8 @@ class Controller:
             result = dict(
                 update=os.environ.get("SELF_UPDATE", "") == "1",
                 deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
+                # This manager changes CPU and memory limits of a desktop in place.
+                limits=True,
                 single=self.single,
                 warnings=self.warnings,
                 nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",
@@ -842,7 +844,8 @@ class Controller:
                 return {}
         if (
             not valid_id(key)
-            or op not in ("start", "stop", "restart", "apply", "restore", "update-apps")
+            or op
+            not in ("start", "stop", "restart", "apply", "restore", "update-apps", "limits")
             or set(request) != {"op", "id", "options"}
         ):
             raise ValueError("Unsupported desktop operation.")
@@ -855,6 +858,20 @@ class Controller:
         if not old and len(existing) >= LIMIT:
             raise ValueError("Desktop limit reached.")
         name = self.name(key)
+        if op == "limits":
+            # CPU and memory limits change on the container as it runs. A
+            # limit of 0 would leave the old one in place, so the dashboard
+            # recreates the desktop to take a limit away.
+            limits = {}
+            if params["cores"]:
+                limits["NanoCpus"] = params["cores"] * 10**9
+            if params["memory"]:
+                limits["Memory"] = params["memory"] * 1024**3
+                # Docker's own default at creation, and required alongside.
+                limits["MemorySwap"] = 2 * limits["Memory"]
+            if old and limits:
+                engine("POST", "/containers/" + old["Id"] + "/update", limits)
+            return {}
         if old:
             path = "/containers/" + old["Id"]
             if op not in ("apply", "update-apps"):

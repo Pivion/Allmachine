@@ -38,6 +38,8 @@ Administrators see **Server updates** in the panel at the top of the home page: 
 
 Administrators see **App catalog** and **+ New cloud desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
 
+Not every setting of a desktop needs that. Its name, who can open it, the control level, chat responders, and a CPU or memory limit that stays above 0 apply to the running desktop at once. Changing its applications, the in-desktop Software app, the graphics device and its options, or workspace access recreates it, and so does taking a CPU or memory limit away (setting it to 0). The dashboard asks before it recreates anything. A host whose manager is older than its dashboard still recreates for a resource change until the server image is updated.
+
 ### Machines
 
 Each card is a registered computer. The server itself is not listed here; the panel at the top of the page shows its name, status, version and usage. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg or headless).
@@ -211,6 +213,8 @@ allmachine chat respond --as codex --run 'codex exec' --group website
 ```
 
 The message is added as the command's last argument, or put where `{prompt}` stands in it. The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another.
+
+In a cloud desktop you need not start it by hand: an administrator sets **Chat responders** in the desktop's settings (the desktop's card → **Edit**): a name, the command (Claude Code, Codex or another), the groups, who else may trigger it and how many runs an hour. The desktop keeps each enabled responder running, in its Projects folder, and a change there takes effect within seconds without recreating the desktop. A desktop cannot set responders itself, whatever its control level.
 
 A mention then becomes a prompt for a program that can act on that computer, so be deliberate about it:
 

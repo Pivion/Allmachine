@@ -263,6 +263,11 @@ class AgentJobs:
             # The chat among agents is its own permission, not agent commands.
             if not label(desktop):
                 raise HTTPException(400, "Unknown desktop.")
+            if body.get("op") == "responders":
+                # What this desktop's responder service is to run. Set by an
+                # administrator in the desktop's settings, never from here.
+                found = getattr(queue, "desktop_responders", lambda key: [])
+                return dict(responders=found(desktop) if queue.chat.enabled() else [])
             return queue.chat.handle(body, "desktop", desktop)
         if not permitted(queue.sites):
             raise HTTPException(

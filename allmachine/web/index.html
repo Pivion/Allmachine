@@ -402,6 +402,12 @@
     <div class="wide apps-summary"><span><strong>Applications</strong><small id="selectionSummary"></small></span><button type="button" id="chooseApps">Choose apps</button></div>
     <label class="check wide"><input type="checkbox" name="software">Allow installing Ubuntu packages from inside this desktop</label>
     <small class="wide">Adds the Software app. Everyone who can open this desktop can then install and remove catalog apps and any package from Ubuntu’s repositories. The list here follows what they install and is kept when the desktop is recreated.</small>
+    <div class="wide" id="responderBox">
+      <strong>Chat responders</strong>
+      <small>Starts a command in this desktop each time its name is mentioned in the agent chat as <code>@name</code>, and posts what the command prints as the answer. Only people signed in to the dashboard trigger it, unless you name more under “Also allow”: <code>desktop:ID</code>, <code>machine:ID</code> or <code>agents</code>, separated by commas. Groups: leave empty for all. Applies without recreating the desktop.</small>
+      <div id="responderRows" class="tunnel-rows"></div>
+      <button type="button" id="addResponder">Add a responder</button>
+    </div>
     <label class="wide">Allmachine control from inside this desktop<select name="control">
       <option value="off">Off</option>
       <option value="read">Read only · see desktops, machines, settings and errors</option>

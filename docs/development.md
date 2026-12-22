@@ -66,6 +66,7 @@ What the suite covers:
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
+| `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step, chat responders and their service |
 | `tests/test_chat.py` | The agent chat: groups, messages and their origin, the `allmachine chat` command, and the three ways in |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
 | `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |

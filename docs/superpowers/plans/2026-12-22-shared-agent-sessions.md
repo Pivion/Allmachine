@@ -328,7 +328,7 @@ def test_when_the_two_sides_part_the_agent_gets_the_lost_messages(self):
 ```python
 # From a desktop or machine only: chat.handle(dict(op="responder", as=NAME, groups=[...]|None, agent="claude"|"codex"|None,
 #     sessions=[group, ...], app=bool, activity={group: "working"|"waiting"}), kind, origin) -> dict(requests=[dict(group=G, op="open"|"new")])
-Chat.responders(group: str) -> list[dict]     # name, kind, origin, agent, state, session: bool, app: bool, missed: bool
+Chat.responders(group: str) -> list[dict]     # name, kind, origin, agent, state, session: bool, app: bool, missed: bool, double: bool
 Chat.ask_responder(group, name, kind, origin, op) -> None
 # state: "idle" | "working" | "waiting" | "offline"
 ```
@@ -344,6 +344,9 @@ def test_a_request_reaches_the_responder_once(self):      # in the next reply, n
 def test_a_report_speaks_only_for_its_own_origin(self):   # the same name from pc and main are two; a request goes to the one named
 def test_reports_are_bounded_and_checked(self):           # 16 names per origin, then 409; bad agent, activity, group or a 41-character name: 400
 def test_a_person_cannot_report_and_an_agent_cannot_ask(self):   # op "responder" as person: 400; "open"/"new" as desktop or machine: 400
+def test_two_running_responders_of_one_name_are_marked(self):
+    # "claude" from desktop main and "Claude" from machine pc, both serving website: double is True for both;
+    # one serving only general, or one that is offline, does not count; the same origin reporting again is no second one
 def test_reports_are_not_messages(self):                  # 40 in a minute are fine; nothing in chat_messages
 # class Doors
 def test_the_chat_reply_lists_the_responders(self)
@@ -384,6 +387,18 @@ def test_the_service_passes_the_setting_on(self):     # command() ends with "--n
 
 In `app.test.mjs`, extend the responder test: the row has a checked **Notes** box, and `readResponders()` returns `notes`.
 
+And for one name in one group (`Settings` in `test_desktop_settings.py`):
+
+```python
+def test_a_name_answers_on_one_desktop_only(self):
+    # another desktop, "Work", has claude for website. Saving "claude" or "CLAUDE" for website, or for no groups (all),
+    # is refused: "The name claude already answers in website on the desktop Work. Choose another name or other groups."
+    # ("in every group" where neither names groups). Allowed: claude for engine only; one of the two not enabled;
+    # the other desktop deleted; the same desktop keeping its own.
+def test_an_existing_clash_does_not_block_other_settings(self):
+    # both stored already: changing only the desktop's name, with its responders sent unchanged, is saved
+```
+
 - [ ] **Step 2:** Run the three test files. Expected: FAIL.
 - [ ] **Step 3: Implement.** A daemon thread reports every 10 seconds, touches the sessions file, and hands requests to the main loop through a queue. Opening does not wait for the loop. `app` is true only on Linux, with a display, and with the agent's program in `CHAT_APPS` installed. `chat_responders.py` passes the `DISPLAY` that Task 1 found when it is not set. Label of the setting: `Notes`, title `Post a note to the group about work done in the app`.
 - [ ] **Step 4:** Run them. Expected: PASS.
@@ -405,6 +420,7 @@ test("buttons are there only for a session", ...)         // none without sessio
 test("open goes to the desktop or shows the command", ...) // url: window.open(url); command: the text appears, nothing opened
 test("new session asks first", ...)                       // confirm false: no request
 test("a dropped request is said", ...)                    // missed: "The computer did not answer."
+test("two agents of one name are pointed out", ...)       // double: "Two agents answer to @claude here: cloud desktop main and computer pc. Both run for each mention."
 test("names are text", ...)                               // a name with "<b>" stays text
 ```
 
@@ -419,7 +435,7 @@ test("names are text", ...)                               // a name with "<b>" s
 
 **Files:** Modify: `docs/usage.md` ("Agent chat"), `deploy/container/allmachine/SKILL.md`, `AGENTS.md` (the `chat.py` entry), `allmachine/release.py`, `allmachine/updates.py`.
 
-- [ ] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; use one side at a time and return through Open session; the app uses its own permissions; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
+- [ ] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; use one side at a time and return through Open session; the app uses its own permissions; one name answers in a group on one desktop only, and what the page says when a computer uses it too; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
 - [ ] **Step 2:** Set server 0.29.0 and client 0.19.0 with one entry each. The server entry says a cloud desktop has to be recreated once.
 - [ ] **Step 3:** Run every check in AGENTS.md, "Verify the change", with independent ones side by side. Expected: all pass.
 - [ ] **Step 4:** Upgrade a temporary copy of the 0.18.0 client to 0.19.0. Expected: it installs and `allmachine chat --help` lists `open`.

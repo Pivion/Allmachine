@@ -111,6 +111,13 @@ Each kind is a small adapter that answers: how to start, how to continue by ID, 
 - A mention that arrives while the session is in the middle of a turn in the app waits, and the agent line says "in use in the app". After ten minutes the responder posts that it did not run and asks to be mentioned again.
 - An app left open but idle may not show turns the chat added. Open session is the way back in, and the guide says so. If the first tests show that typing into such an old view loses chat turns, the responder must detect it. The app's version then stays the group's session, since it holds the person's latest work, and the next mention gives the agent the chat messages it lost, its own answers included. The group is told in one line; the person has nothing to repeat.
 
+### One name, one agent
+
+Added on 2026-12-22 at the person's request. Two responders of one name in one group would both run for every mention, possibly in the same folder.
+
+- Saving a desktop's responders is refused when an enabled one has a name that an enabled responder of another desktop already uses in a common group. No groups means all groups, and names are compared without regard to case, as mentions are. The message names the other desktop. The check runs only when the responders change, so an existing clash does not block other settings.
+- Responders started by hand on a computer are not in any settings. When two running responders share a name in a group, the chat page says so and names both places. Both still answer: neither is silently switched off.
+
 ### Server and permissions
 
 - A responder reports its name, group, agent kind and state about every 10 seconds, also while a run is in progress. The server keeps this in memory only, ties it to the origin it established itself, and treats it as offline after 30 seconds. The reply carries waiting requests: open, or new session.
@@ -138,7 +145,6 @@ These are the writer's calls, not the person's, and open to correction: notes ar
 ## Left to the builder
 
 - How several responders on one computer coordinate, so that a mention of one waits briefly for another's note.
-- How the same responder name on two computers is told apart in the agent line.
 
 - How adapters and records are structured in the code, provided the command stays one implementation shared by the desktop tool and the clients.
 - How each agent's stored session is read to tell quiet from mid-turn. Where that cannot be told, a minute without change counts as quiet.

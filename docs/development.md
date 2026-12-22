@@ -65,6 +65,7 @@ What the suite covers:
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
+| `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
 

@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.13.0",
+        (
+            "A folder on a Windows PC can be shared with Add local folder and Share folder, like on Linux. Links and junctions inside it are not followed.",
+        ),
+    ),
     (
         "0.12.0",
         (

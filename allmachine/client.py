@@ -709,7 +709,11 @@ def setup_tools(missing, terminal=False, screen=False, headless=False):
                     )
             if not sshfs_windows().is_file():
                 raise ValueError("SSHFS-Win is still missing after the installation.")
-        pins = dict(websockets="websockets==15.0.1", terminado="terminado==0.19.0")
+        pins = dict(
+            websockets="websockets==15.0.1",
+            terminado="terminado==0.19.0",
+            paramiko="paramiko==5.1.0",
+        )
         wanted = [pin for name, pin in pins.items() if name in missing]
         if wanted:
             subprocess.run(
@@ -721,6 +725,8 @@ def setup_tools(missing, terminal=False, screen=False, headless=False):
             importlib.invalidate_caches()
         if "terminado" in missing and not terminal_python():
             raise ValueError("The terminal tools are unavailable.")
+        if "paramiko" in missing and not publisher_python():
+            raise ValueError("Folder sharing tools are unavailable.")
         return
 
     def install(command):
@@ -878,7 +884,60 @@ def helper_path(name):
 DEFAULT_LINK_FOLDER = "allmachine-mounts"
 
 
+def network_folder(path):
+    """Whether a folder lives on another computer or on a removable drive."""
+    if WINDOWS:
+        import ctypes
+
+        # 3 is a fixed disk. Network, removable, CD and RAM drives are not shared.
+        return ctypes.windll.kernel32.GetDriveTypeW(str(Path(path).anchor)) != 3
+    return subprocess.check_output(
+        ["findmnt", "-nr", "-T", str(path), "-o", "FSTYPE"], timeout=6, text=True
+    ).strip() in ("nfs", "nfs4", "smb3", "cifs", "fuse.sshfs")
+
+
+def local_folder_windows(root):
+    """The same checks where folders and their dangers are named differently."""
+    path = Path(root)
+    home = Path.home()
+    if (
+        not path.is_absolute()
+        or os.path.normcase(path.resolve(strict=True)) != os.path.normcase(path)
+        or path.parent == path
+        or os.path.normcase(path) == os.path.normcase(home)
+        or not label(path.name)
+        or len(path.name) > 72
+        or len(path.name.encode()) > 160
+    ):
+        raise ValueError(
+            "Select a specific local folder with a short name. A whole drive or the whole user folder cannot be shared."
+        )
+    system = [
+        Path(os.environ[name])
+        for name in ("SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA")
+        if os.environ.get(name)
+    ]
+    private = [config_dir(), app_dir(), home / ".ssh", home / "AppData"]
+    if any(path.is_relative_to(base) for base in (*system, *private)):
+        raise ValueError(
+            "Choose a local data folder outside system, program and settings folders."
+        )
+    if any(item.is_relative_to(path) for item in private):
+        raise ValueError(
+            "Choose a subfolder that does not contain your settings or keys."
+        )
+    if network_folder(path):
+        raise ValueError("Choose a folder on a local disk, not a network or removable drive.")
+    info = os.lstat(path)
+    # 0x400: a link or junction stands where the folder should be.
+    if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
+        raise ValueError("Choose a local directory.")
+    return [info.st_dev, info.st_ino]
+
+
 def local_folder(root):
+    if WINDOWS:
+        return local_folder_windows(root)
     path = Path(root)
     if (
         not path.is_absolute()
@@ -926,9 +985,7 @@ def local_folder(root):
         raise ValueError(
             "Choose a subfolder that does not contain your settings or keys."
         )
-    if subprocess.check_output(
-        ["findmnt", "-nr", "-T", str(path), "-o", "FSTYPE"], timeout=6, text=True
-    ).strip() in ("nfs", "nfs4", "smb3", "cifs", "fuse.sshfs"):
+    if network_folder(path):
         raise ValueError("Choose a local folder, not a network mount.")
     info = path.stat(follow_symlinks=False)
     if not stat.S_ISDIR(info.st_mode):
@@ -1214,9 +1271,11 @@ class FolderPublisher:
         python = publisher_python()
         if not python or not websocket_client():
             raise ValueError("Open Folders to install sharing tools.")
-        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        # Windows cannot hold a folder open as a number: there it is served by
+        # path, and its identity is compared again on every look.
+        fd = None if WINDOWS else os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         try:
-            info = os.fstat(fd)
+            info = os.lstat(root) if WINDOWS else os.fstat(fd)
             if [info.st_dev, info.st_ino] != opt["directory"]:
                 raise ValueError("The selected folder has changed.")
             fallback = False
@@ -1259,7 +1318,8 @@ class FolderPublisher:
                         self.stopped.wait(4)
         finally:
             self.stop()
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
     def listen(self, ws, origin, pem, fd, python, notify):
         deadline = 0
@@ -1268,11 +1328,15 @@ class FolderPublisher:
         try:
             while not self.stopped.is_set():
                 if time.monotonic() >= deadline:
-                    if not os.path.samestat(
+                    if fd is None:
+                        now = os.lstat(self.item["root"])
+                        if [now.st_dev, now.st_ino] != self.item["publication"]["directory"]:
+                            raise ValueError("The shared directory has moved.")
+                    elif not os.path.samestat(
                         os.fstat(fd), os.stat(self.item["root"], follow_symlinks=False)
                     ):
                         raise ValueError("The shared directory has moved.")
-                    with os.scandir(fd) as entries:
+                    with os.scandir(self.item["root"] if fd is None else fd) as entries:
                         names = sorted(
                             e.name
                             for e in entries
@@ -1295,7 +1359,7 @@ class FolderPublisher:
                     with self.lock:
                         if len(self.processes) >= 8 or self.stopped.is_set():
                             continue
-                        proc = self.open_service(python, fd)
+                        proc = self.open_service(python, fd, self.item["root"])
                         self.processes.add(proc)
                     threading.Thread(
                         target=self.stream,
@@ -1310,8 +1374,20 @@ class FolderPublisher:
                         proc.terminate()
 
     @staticmethod
-    def open_service(python, fd):
+    def open_service(python, fd, root=None):
         helper = helper_path("share_fs.py")
+        if fd is None:
+            from .worker import command_environment
+
+            return subprocess.Popen(
+                [python, "-I", str(helper), str(root), "personal"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd=os.environ.get("SYSTEMROOT", "C:\\"),
+                env=command_environment(),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
         return subprocess.Popen(
             [python, "-I", str(helper), str(fd), "personal"],
             pass_fds=(fd,),

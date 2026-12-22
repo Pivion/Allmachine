@@ -1321,9 +1321,8 @@ class Window(W.QWidget if W else object):
         self.remove = button("Forget", self.forget)
         self.local_btn = button("Add local folder", self.add_folder)
         self.publish_btn = button("Share folder", self.change_publication)
-        # Folders from this PC rely on file handling the Windows client does
-        # not have yet; connecting folders from elsewhere works.
-        self.local_btn.setVisible(not client.WINDOWS)
+        # Approved parents belong to dashboard configuration, which the
+        # Windows client does not take yet.
         self.parents_button.setVisible(not client.WINDOWS)
         self.publish_note = text("", "subtle")
         self.open_root = button("Open location", self.open_location)
@@ -1575,10 +1574,7 @@ class Window(W.QWidget if W else object):
             return
 
         def inspect():
-            fs = subprocess.check_output(
-                ["findmnt", "-nr", "-T", folder, "-o", "FSTYPE"], timeout=6, text=True
-            ).strip()
-            if fs in ("nfs", "nfs4", "smb3", "cifs", "fuse.sshfs"):
+            if client.network_folder(folder):
                 raise ValueError(
                     "Choose a local folder, or connect a share listed by your server."
                 )
@@ -1826,7 +1822,7 @@ class Window(W.QWidget if W else object):
     def publication_note(self, item):
         local = bool(item and not item.get("remote") and item["kind"] == "local")
         opt = item.get("publication") if local else None
-        self.publish_btn.setVisible(local and not client.WINDOWS)
+        self.publish_btn.setVisible(local)
         self.publish_btn.setText("Stop sharing" if opt else "Share folder")
         self.publish_btn.setEnabled(
             bool(opt or (self.can_publish() and not self.setting_up))

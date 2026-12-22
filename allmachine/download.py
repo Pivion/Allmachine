@@ -464,7 +464,7 @@ function Install-Allmachine {{
             & $python -m venv (Join-Path $app 'venv')
             if ($LASTEXITCODE -ne 0) {{ throw 'The Python environment could not be created.' }}
         }}
-        & $own -m pip install --quiet --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1' 'terminado==0.19.0'
+        & $own -m pip install --quiet --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1' 'terminado==0.19.0' 'paramiko==5.1.0'
         if ($LASTEXITCODE -ne 0) {{ throw 'Qt for Python could not be installed. Check the internet connection and try again.' }}
         $windowed = Join-Path $app 'venv\\Scripts\\pythonw.exe'
         $shell = New-Object -ComObject WScript.Shell

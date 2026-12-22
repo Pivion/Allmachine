@@ -203,6 +203,14 @@ class Adapters(unittest.TestCase):
             record("user", "b2", "b1", "Summary of the work so far", isCompactSummary=True),
         ]
         is_(state(compact), "a1", False, {"a1"})
+        # Where the link back leads nowhere, all that was there before is meant.
+        compact[0]["logicalParentUuid"] = "gone"
+        is_(state([*compact, asked | dict(parentUuid="b2"), record("assistant", "a2", "u2", stop="end_turn")]),
+            "a2", False, {"a1", "a2"})  # fmt: skip
+        # An answer of several records is one finished turn.
+        split = [asked, record("assistant", "a2", "u2", stop="end_turn"), dict(link, parentUuid="a2"),
+                 record("assistant", "a3", "t1", stop="end_turn")]  # fmt: skip
+        self.assertEqual(state(split).ends, ("a1", "a3"))
         # Going back to an earlier record leaves the other branch out.
         branch = [
             asked,
@@ -211,6 +219,7 @@ class Adapters(unittest.TestCase):
             record("assistant", "a9", "u9", stop="end_turn"),
         ]
         is_(state(branch), "a9", False, {"a1", "a9"})
+        self.assertEqual(state(branch).ends, ("a1", "a2", "a9"))
 
     def test_a_codex_session_says_whether_a_turn_is_running(self):
         def event(kind, turn):
@@ -360,8 +369,28 @@ claude = name == "claude"
 form = " ".join("ID" if re.fullmatch("[0-9a-f-]{36}", a) else a for a in args)
 first = "-p --output-format json --session-id ID" if claude else "exec --json -"
 later = "-p --output-format json --resume ID" if claude else "exec resume --json ID -"
-if form not in (first, later) or not prompt.strip():
+copy = ("-p --resume ID --fork-session --no-session-persistence --tools  --strict-mcp-config "
+        "--permission-prompts none --output-format json") if claude else (
+        "exec fork --json --ephemeral --ignore-user-config --skip-git-repo-check "
+        "-c sandbox_mode=\"read-only\" -c approval_policy=\"never\" ID -")
+if form not in (first, later, copy) or not prompt.strip():
     fail(f"unexpected: {args}", 64)
+if form == copy:
+    session = next(a for a in args if len(a) == 36)
+    (path,) = home.glob(f".claude/projects/*/{session}.jsonl" if claude else f".codex/sessions/**/*{session}.jsonl")
+    write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid(), note=True))
+    text = dict(empty=" \n", long="x" * 5000).get(mode, "fixed\x1b it")
+    if mode == "stuck":
+        time.sleep(60)
+    if mode == "app" and claude:  # its user goes on meanwhile
+        head = json.loads(path.read_text().splitlines()[-1])["uuid"]
+        write(path, dict(type="user", uuid="m1", parentUuid=head, message=dict(role="user", content="more")),
+              dict(type="assistant", uuid="m2", parentUuid="m1", message=dict(role="assistant", content="ok", stop_reason="end_turn")))
+    elif mode == "app":
+        write(path, *[dict(type="event_msg", payload=dict(type=t, turn_id="m2")) for t in ("task_started", "task_complete")])
+    print(json.dumps(dict(type="result", result=text, session_id=str(uuid.uuid4())) if claude else
+                     dict(type="item.completed", item=dict(type="agent_message", text=text))))
+    raise SystemExit(3 if mode in ("fail", "early") else 0)
 if mode == "stuck":
     time.sleep(60)
 if mode == "early":
@@ -396,12 +425,18 @@ if mode == "long":
 if claude:
     write(path, dict(type="assistant", uuid=a, parentUuid=u,
                      message=dict(role="assistant", content=text, stop_reason="end_turn")))
+    if mode == "beside":  # an app that still shows the session as it was goes on from there
+        write(path, dict(type="user", uuid="b1", parentUuid=old[-1]["uuid"], message=dict(role="user", content="app")))
     print(json.dumps(dict(type="result", result=text, session_id=session)))
 else:
     write(path, dict(type="event_msg", payload=dict(type="task_complete", turn_id=a)))
     print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text=text))))
 """
 OTHERS = "Other messages were written in this group. Read them with: allmachine chat read website --last 30"
+NOTE = "Worked in the app: fixed it"
+NONE = "Worked in the app; no summary could be made."
+LATE = "(Not run: the session is still in use in the app. Mention me again when it is free.)"
+PARTED = "\n(The app went on from before my last answers here, so I was given those messages again.)"
 ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
 
 
@@ -462,9 +497,8 @@ class Stop(Exception):
     pass
 
 
-@unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
-class Continuing(unittest.TestCase):
-    """A responder and its agent, over several mentions."""
+class Responding(unittest.TestCase):
+    """A chat, a home with the stand-in agents, and a clock that can be moved."""
 
     name, command = "claude", "claude -p"
 
@@ -493,6 +527,13 @@ class Continuing(unittest.TestCase):
         sites = types.SimpleNamespace(general=dict(chat_access="operator"))
         self.chat = Chat(self.root / "db.sqlite", lambda: ["website"], sites)
         self.asked, self.seen = [], []
+        self.ahead = 0
+
+    def now(self):
+        return time.time() + self.ahead
+
+    def later(self, seconds):
+        self.ahead += seconds
 
     def program(self, name, text, folder="bin"):
         path = self.root / folder / name
@@ -549,27 +590,40 @@ class Continuing(unittest.TestCase):
     def agent_says(self, text, name="codex", origin="main"):
         return lambda: self.chat.handle(dict(op="post", group="website", text=text, **{"as": name}), "desktop", origin)
 
-    def run_responder(self, *steps, more=(), command=None, ask=None):
+    def run_responder(self, *steps, more=(), command=None, ask=None, name=None):
         """Run a responder that does one step each time it has nothing to do."""
         steps = list(steps)
+        test = self
+
+        class Responder(worker.ChatResponder):
+            def __init__(self, *args):
+                super().__init__(*args)
+                test.responder = self
 
         def sleep(seconds):
             if not steps:
                 raise Stop
             steps.pop(0)()
 
-        with self.assertRaises(Stop):
+        with mock.patch.object(worker, "ChatResponder", Responder), self.assertRaises(Stop):
             worker.chat_cli(
-                ["respond", "--run", command or self.command, "--as", self.name, *more],
-                ask or self.ask, self.state, self.seen.append, sleep=sleep,
+                ["respond", "--run", command or self.command, "--as", name or self.name, *more],
+                ask or self.ask, self.state, self.seen.append, sleep=sleep, now=self.now,
             )  # fmt: skip
 
-    def answers(self, group="website"):
-        return [m["text"] for m in self.chat.read(group, after=0)["messages"] if m["name"] == self.name]
+    def answers(self, group="website", name=None):
+        name = name or self.name
+        return [m["text"] for m in self.chat.read(group, after=0)["messages"] if m["name"] == name]
 
-    def calls(self):
+    def runs(self):
         path = self.home / "calls.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def calls(self):
+        return [run for run in self.runs() if not run.get("note")]
+
+    def notes(self):
+        return [run for run in self.runs() if run.get("note")]
 
     @property
     def file(self):
@@ -581,21 +635,46 @@ class Continuing(unittest.TestCase):
     def session_file(self, session):
         return worker.chat_agent(shlex.split(self.command)).file(session)
 
-    def app_turn(self, session, text):
-        """A finished turn, as the agent's own app writes it."""
-        path = self.session_file(session)
-        old = [json.loads(line) for line in path.read_text().splitlines()]
-        key = f"app{len(old)}"
-        if self.name == "claude":
-            new = [
-                dict(type="user", uuid=key, parentUuid=old[-1]["uuid"], message=dict(role="user", content=text)),
-                dict(type="assistant", uuid=key + "a", parentUuid=key,
-                     message=dict(role="assistant", content="ok", stop_reason="end_turn")),
-            ]  # fmt: skip
-        else:
-            new = [dict(type="event_msg", payload=dict(type=t, turn_id=key)) for t in ("task_started", "task_complete")]
+    def app_writes(self, *records, group="website"):
+        path = self.session_file(self.record(group)["id"])
         with open(path, "a") as file:
-            file.writelines(json.dumps(r) + "\n" for r in new)
+            file.writelines(json.dumps(r) + "\n" for r in records)
+        os.utime(path, (self.now(), self.now()))
+        return path
+
+    def app_starts(self, group="website", after=None):
+        """A turn begins, as the agent's own app writes it: at the end, or after an earlier one."""
+        path = self.session_file(self.record(group)["id"])
+        old = [json.loads(line) for line in path.read_text().splitlines()]
+        self.turn = f"app{len(old)}"
+        if self.name == "claude":
+            new = dict(type="user", uuid=self.turn, parentUuid=after or old[-1]["uuid"], message=dict(role="user", content="x"))
+        else:
+            new = dict(type="event_msg", payload=dict(type="task_started", turn_id=self.turn))
+        self.app_writes(new, group=group)
+
+    def app_ends(self, group="website", interrupted=False):
+        if self.name == "codex":
+            kind = "turn_aborted" if interrupted else "task_complete"
+            new = dict(type="event_msg", payload=dict(type=kind, turn_id=self.turn))
+        elif interrupted:
+            new = dict(type="user", uuid=self.turn + "a", parentUuid=self.turn,
+                       message=dict(role="user", content="[Request interrupted by user]"))  # fmt: skip
+        else:
+            new = dict(type="assistant", uuid=self.turn + "a", parentUuid=self.turn,
+                       message=dict(role="assistant", content="ok", stop_reason="end_turn"))  # fmt: skip
+        self.app_writes(new, group=group)
+        # The mark this turn leaves.
+        return self.turn + ("a" if self.name == "claude" else "")
+
+    def app_turn(self, group="website", after=None):
+        self.app_starts(group, after)
+        return self.app_ends(group)
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
+class Continuing(Responding):
+    """A responder and its agent, over several mentions."""
 
     @for_both
     def test_a_second_mention_continues_the_session(self):
@@ -634,9 +713,9 @@ class Continuing(unittest.TestCase):
     @for_both
     def test_it_goes_on_after_work_in_the_app(self):
         self.run_responder(self.says(f"@{self.name} a"))
-        self.app_turn(self.record()["id"], "and now this")
+        self.app_turn()
         self.run_responder(self.says(f"@{self.name} b"))
-        self.assertEqual(self.answers(), ["turn 1", "turn 3"])
+        self.assertEqual(self.answers(), ["turn 1", NOTE, "turn 3"])
 
     @for_both
     def test_it_is_given_what_was_written_in_between(self):
@@ -835,12 +914,13 @@ class Continuing(unittest.TestCase):
         for mode in ("early", "stuck") if self.name == "claude" else ("early",):
             self.prepare()
             self.run_responder(self.says(f"@{self.name} a"))
-            mark = self.record()["mark"]
-            self.app_turn(self.record()["id"], "meanwhile in the app")
+            mark = self.app_turn()
             os.environ["FAKE"] = mode
             self.run_responder(self.says("context"), self.says(f"@{self.name} do this"), more=("--run-timeout", "1"))
-            # Nor does work in the app pass for a turn of the chat.
+            # Nor does work in the app pass for a turn of the chat, or is hidden by it.
             self.assertEqual((self.record()["given"], self.record()["mark"]), (1, mark))
+            self.assertEqual(len(self.record()["turns"]), 1)
+            self.assertEqual(self.answers()[1], NONE)
             del os.environ["FAKE"]
             self.run_responder(self.says(f"@{self.name} try again"))
             self.assertEqual(self.answers()[-1], "turn 3")
@@ -1052,6 +1132,579 @@ class Continuing(unittest.TestCase):
         self.assertNotIn(self.record()["id"], json.dumps(self.asked))
 
 
+def nothing():
+    pass
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
+class AppUse(Responding):
+    """The person goes on with a session in the agent's own app."""
+
+    def begin(self, *more):
+        """One mention was answered: there is a session."""
+        self.run_responder(self.says(f"@{self.name} a"), *more)
+
+    def killed(self, mode=None):
+        """A responder that was killed while its agent worked: the record as it was then."""
+        saved, put = [], worker.ChatSessions.put
+
+        def spy(sessions, group, record):
+            put(sessions, group, record)
+            saved.append(self.file.read_text())
+
+        if mode:
+            os.environ["FAKE"] = mode
+        with mock.patch.object(worker.ChatSessions, "put", spy):
+            self.run_responder(self.says(f"@{self.name} b"))
+        os.environ.pop("FAKE", None)
+        self.file.write_text(next(text for text in reversed(saved) if json.loads(text)["website"].get("running")))
+        return self.record()
+
+    @for_both
+    def test_work_in_the_app_becomes_a_note_once_it_is_quiet(self):
+        self.begin()
+        self.run_responder(
+            self.app_turn, lambda: self.later(119), lambda: self.assertEqual(self.answers(), ["turn 1"]),
+            lambda: self.later(2), nothing, lambda: self.later(500), nothing,
+        )  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+        self.assertEqual(self.record()["mark"], self.turn + ("a" if self.name == "claude" else ""))
+        # Nor after a restart.
+        self.run_responder(lambda: self.later(500), nothing)
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+
+    @for_both
+    def test_opening_the_app_without_a_turn_makes_no_note(self):
+        self.begin()
+        self.run_responder(
+            lambda: self.app_writes(dict(type="mode", mode="normal"), dict(type="last-prompt")),
+            lambda: self.later(200), self.says("@anyone there?"), nothing,
+        )  # fmt: skip
+        self.assertEqual((self.answers(), self.notes()), (["turn 1"], []))
+
+    @for_both
+    def test_a_mention_of_anyone_brings_the_note_at_once(self):
+        self.begin()
+        self.run_responder(self.app_turn, lambda: self.later(5), self.says("write to x@y.z"), nothing,
+                           lambda: self.assertEqual(self.answers(), ["turn 1"]), self.says("@other review"), nothing)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+
+    @for_both
+    def test_such_a_mention_during_a_turn_brings_the_note_right_after_it(self):
+        self.begin()
+        self.run_responder(self.app_starts, self.says("@other review"), lambda: self.later(20), self.app_ends, nothing)
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+        # Long after it, or where nothing was going on, it is no hurry.
+        self.run_responder(self.says("@other again"), nothing, self.app_turn, nothing)
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+
+    def other(self, *steps, more=()):
+        """The other agent's responder does a few rounds, as if it ran beside this one."""
+        return lambda: self.run_responder(*steps, name="codex", command="codex exec", more=more)
+
+    def test_the_other_agent_waits_for_the_note(self):
+        self.begin()
+        self.app_turn()
+        old = self.now() - 130  # quiet
+        os.utime(self.session_file(self.record()["id"]), (old, old))
+        asked = len(self.asked)
+
+        def claude():
+            self.assertEqual(self.answers(name="codex"), [])
+            self.later(85)
+            self.run_responder(nothing)
+
+        self.other(self.says("@codex review"), nothing, claude, nothing, self.says("@codex and now?"))()
+        self.assertEqual(self.answers(name="codex"), ["turn 1", "turn 2"])
+        first, second = [call["prompt"] for call in self.calls() if call["name"] == "codex"]
+        self.assertIn(f"claude (desktop main): {NOTE}\n", first)
+        self.assertTrue(first.endswith("-----\n@codex review\n-----"))
+        # It came after the mention, and is not given again.
+        self.assertNotIn(NOTE, second)
+        self.assertNotIn(self.record()["id"], json.dumps(self.asked[asked:]))
+
+    def test_the_other_agent_waits_ninety_seconds_and_once(self):
+        self.begin()
+        self.app_turn()
+
+        def alive():
+            os.utime(self.file, (self.now(), self.now()))
+
+        def after(seconds):
+            def step():
+                self.later(seconds)
+                alive()
+
+            return step
+
+        self.other(alive, self.says("@codex a"), after(85), lambda: self.assertEqual(self.answers(name="codex"), []),
+                   after(10), self.says("@codex b"), lambda: self.assertEqual(len(self.answers(name="codex")), 2))()  # fmt: skip
+        # Any command waits, also one without a session, and is given the note.
+        self.program("plain", "import sys\nprint(sys.argv[-1].count('Worked in the app'))")
+        self.run_responder(alive, self.says("@plain a"), lambda: self.assertEqual(self.answers(name="plain"), []),
+                           self.agent_says(NOTE, "claude"), after(95), nothing, name="plain", command="plain")  # fmt: skip
+        self.assertEqual(self.answers(name="plain"), ["1"])
+
+    def test_a_responder_that_is_not_running_is_not_waited_for(self):
+        self.begin()
+        self.app_turn()
+        os.utime(self.file, (self.now() - 31, self.now() - 31))
+        self.other(self.says("@codex review"))()
+        self.assertEqual(self.answers(name="codex"), ["turn 1"])
+
+    def test_what_is_no_debt_is_not_waited_for(self):
+        def busy():
+            self.app_turn()
+            self.app_starts()
+
+        def damaged():
+            self.file.write_text("{")
+
+        def answering():
+            # Its own chat turn has finished and is about to be saved.
+            self.app_turn()
+            record = self.record()
+            worker.ChatSessions(self.state, "claude").put("website", dict(record, running=[1, 0], before=1))
+
+        for change in (nothing, busy, damaged, answering):
+            self.prepare()
+            self.begin()
+            change()
+            self.other(self.says("@codex review"))()
+            self.assertEqual(self.answers(name="codex"), ["turn 1"], change.__name__)
+
+    def test_two_that_owe_each_other_a_note_both_go_on(self):
+        both = (("claude", "claude -p"), ("codex", "codex exec"))
+        for work in (self.begin, self.app_turn):
+            for self.name, self.command in both:
+                work()
+
+        def respond(name, command):
+            def sleep(seconds):
+                if "turn 3" in self.answers(name=name) or time.monotonic() > until:
+                    raise Stop
+                time.sleep(0.02)
+
+            with self.assertRaises(Stop):
+                worker.chat_cli(["respond", "--run", command, "--as", name], self.ask, self.state, self.seen.append,
+                                sleep=sleep, now=self.now)  # fmt: skip
+
+        until = time.monotonic() + 5
+        thread = threading.Thread(target=respond, args=("claude", "claude -p"))
+        thread.start()
+        self.assertTrue(eventually(lambda: any("Answering mentions of @claude" in line for line in self.seen)))
+        threading.Timer(0.1, self.says("@claude @codex who is right?")).start()
+        respond("codex", "codex exec")
+        thread.join()
+        for name in ("claude", "codex"):
+            self.assertEqual(self.answers(name=name), ["turn 1", NOTE, "turn 3"], self.seen)
+            self.assertIn(NOTE, [c for c in self.calls() if c["name"] == name][-1]["prompt"])
+
+    @for_both
+    def test_the_note_uses_the_copy_and_leaves_the_session_alone(self):
+        (self.work / "website").mkdir()
+        self.begin()
+        self.app_turn()
+        path = self.session_file(self.record()["id"])
+        before = path.read_bytes()
+        self.run_responder(self.says("@other review"), nothing)
+        (run,) = self.notes()
+        agent = worker.chat_agent(shlex.split(self.command))
+        self.assertEqual([self.name, *run["args"]], agent.note(self.record()["id"]))
+        self.assertEqual(run["folder"], str(self.work / "website"))
+        self.assertEqual(run["prompt"], (
+            "This is a copy of your session, made to write a note. Since the message you last answered from the "
+            "Allmachine chat, your user went on working with you directly. In at most 100 words of plain text say "
+            "what was done, what was decided and what is open, for colleagues who were not there. Leave out secrets "
+            "such as passwords and keys. Print only the note."
+        ))  # fmt: skip
+        self.assertEqual(path.read_bytes(), before)
+
+    @for_both
+    def test_a_failed_note_or_a_reached_limit_says_so(self):
+        for mode, more in (("fail", ()), ("empty", ()), ("stuck", ("--run-timeout", "1")), (None, ("--max-per-hour", "1"))):
+            if mode == "stuck" and self.name == "codex":
+                continue
+            self.prepare()
+
+            def work(mode=mode):
+                self.app_turn()
+                if mode:
+                    os.environ["FAKE"] = mode
+
+            self.run_responder(self.says(f"@{self.name} a"), work, lambda: self.later(130), nothing, nothing, more=more)
+            self.assertEqual(self.answers(), ["turn 1", NONE], mode)
+            self.assertEqual(len(self.notes()), 1 if mode else 0)
+        # The last run of the hour is for the one who asks.
+        self.prepare()
+        self.run_responder(self.says(f"@{self.name} a"), self.app_turn, self.says(f"@{self.name} b"), nothing,
+                           more=("--max-per-hour", "2"))  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NONE, "turn 3"])
+
+    def test_a_note_may_take_five_minutes_at_most(self):
+        real, limits = worker._chat_output, []
+
+        def output(argv, text, limit, *rest, **options):
+            limits.append(limit)
+            return real(argv, text, limit, *rest, **options)
+
+        with mock.patch.object(worker, "_chat_output", output):
+            for more in ((), ("--run-timeout", "60")):
+                self.begin()
+                self.app_turn()
+                self.run_responder(self.says("@other review"), nothing, more=more)
+        self.assertEqual((limits[1], limits[-1]), (300, 60))
+
+    @for_both
+    def test_a_long_note_is_cut(self):
+        self.begin()
+        self.app_turn()
+        os.environ["FAKE"] = "long"
+        self.run_responder(self.says("@other review"), nothing)
+        self.assertRegex(self.answers()[-1], r"^Worked in the app: x{3800,}\n\(Cut: the answer was longer\.\)$")
+
+    @for_both
+    def test_notes_can_be_switched_off(self):
+        self.begin()
+        mark = self.app_turn()
+        self.run_responder(nothing, lambda: self.assertEqual(self.record()["mark"], mark), lambda: self.later(200),
+                           self.says(f"@{self.name} b"), more=("--no-notes",))  # fmt: skip
+        self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 3"], []))
+        self.assertEqual(len({call["session"] for call in self.calls()}), 1)
+
+    @for_both
+    def test_a_mention_waits_for_a_running_turn(self):
+        self.begin()
+        states = []
+
+        def look():
+            states.append(dict(self.responder.activity))
+
+        self.run_responder(
+            look, self.app_starts, self.says(f"@{self.name} b"), look, lambda: self.later(60), look,
+            lambda: self.assertEqual(self.answers(), ["turn 1"]), self.app_ends, look, nothing,
+        )  # fmt: skip
+        self.assertEqual(states, [{}, dict(website="waiting"), dict(website="waiting"), {}])
+        self.assertEqual(self.answers(), ["turn 1", NOTE, "turn 3"])
+
+    @for_both
+    def test_it_says_that_it_works_while_it_does(self):
+        real, states = worker._chat_output, []
+
+        def output(*args, **options):
+            states.append(dict(self.responder.activity))
+            return real(*args, **options)
+
+        with mock.patch.object(worker, "_chat_output", output):
+            self.begin(self.app_turn, self.says("@other review"), nothing)
+        self.assertEqual(states, [dict(website="working")] * 2)
+        self.assertEqual(self.responder.activity, {})
+
+    @for_both
+    def test_the_app_may_be_used_while_the_server_is_away(self):
+        self.begin()
+        faults = []
+        ask = self.desktop_ask(lambda body: body["op"] == "read" and body.get("after") == 1, faults)
+        faults.append("gone")
+        # The mention is known by then, and what was written before it is not.
+        self.run_responder(self.says(f"@{self.name} b"), self.app_starts, nothing,
+                           lambda: self.assertEqual((len(self.calls()), faults), (1, [])),
+                           self.app_ends, nothing, ask=ask)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NOTE, "turn 3"])
+
+    @for_both
+    def test_a_waiting_mention_holds_up_its_own_group_only(self):
+        self.begin()
+
+        def three():
+            for text, group in ((f"@{self.name} b", "website"), (f"@{self.name} c", "general"), (f"@{self.name} d", "website")):
+                self.says(text, group)()
+
+        self.run_responder(self.app_starts, three, lambda: self.assertEqual(self.answers("general"), ["turn 1"]),
+                           lambda: self.assertEqual(self.answers(), ["turn 1"]), self.app_ends, nothing, nothing)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NOTE, "turn 3", "turn 4"])
+        asked = [call["prompt"].splitlines()[-2] for call in self.calls()]
+        self.assertEqual(asked, [f"@{self.name} {letter}" for letter in "acbd"])
+
+    @for_both
+    def test_waiting_ends_after_ten_minutes(self):
+        self.begin()
+
+        def working(seconds):
+            def step():
+                self.later(seconds)
+                self.app_writes(dict(type="progress"))
+
+            return step
+
+        self.run_responder(self.app_starts, self.says(f"@{self.name} b"), working(599), working(2), nothing, working(5),
+                           self.app_ends, self.says(f"@{self.name} c"), nothing)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", LATE, NOTE, "turn 3"])
+        # It was not given, so it is among what was written before the next.
+        self.assertIn(f": @{self.name} b\n", self.calls()[-1]["prompt"])
+
+    @for_both
+    def test_an_interrupted_turn_does_not_block(self):
+        self.begin()
+        self.app_starts()
+        self.app_ends(interrupted=True)
+        self.run_responder(self.says(f"@{self.name} b"))
+        self.assertEqual(self.answers()[-1], "turn 3" if self.name == "codex" else "turn 4")
+
+    @for_both
+    def test_a_turn_left_at_a_question_blocks_for_ten_minutes(self):
+        self.begin()
+        self.app_starts()
+        self.later(590)
+        self.run_responder(self.says(f"@{self.name} b"), lambda: self.later(9), nothing,
+                           lambda: self.assertEqual(self.answers(), ["turn 1"]), lambda: self.later(3), nothing)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", "turn 3"])
+
+    def test_when_the_two_sides_part_the_agent_gets_the_lost_messages(self):
+        self.begin(self.says("@claude b"))
+        first = self.record()["turns"][0][0]
+        self.app_turn(after=first)
+        self.run_responder(self.says("@claude c"), self.says("@claude d"))
+        self.assertEqual(self.answers(), ["turn 1", "turn 2", NOTE, "turn 4" + PARTED, "turn 5"])
+        third, fourth = [call["prompt"] for call in self.calls()][2:]
+        self.assertRegex(third, r"\n\| .*: @claude b\n\| .* claude \(desktop main\): turn 2\n-----\n@claude c\n")
+        self.assertNotIn(NOTE, third)
+        self.assertNotIn("\n| ", fourth)
+        # The turn that was lost is not on record any more.
+        self.assertEqual([mark for mark, _ in self.record()["turns"]][0], first)
+        self.assertEqual(len(self.record()["turns"]), 3)
+
+    def test_what_was_lost_is_given_until_a_run_has_read_it(self):
+        self.begin(self.says("@claude b"))
+        self.app_turn(after=self.record()["turns"][0][0])
+        self.run_responder(self.says("@other review"), nothing)
+        os.environ["FAKE"] = "early"
+        self.run_responder(self.says("@claude c"))
+        del os.environ["FAKE"]
+        self.run_responder(self.says("@claude d"))
+        self.assertEqual(self.answers()[3:], ["(The command ended with status 5.)", "turn 4" + PARTED])
+        self.assertIn(": turn 2\n", self.calls()[-1]["prompt"])
+
+    def test_what_was_lost_begins_with_a_turn_that_failed(self):
+        self.begin()
+        first = self.record()["mark"]
+        os.environ["FAKE"] = "fail"
+        self.run_responder(self.says("@claude b"))
+        del os.environ["FAKE"]
+        self.run_responder(self.says("@claude c"))
+        self.app_turn(after=first)
+        self.run_responder(self.says("@claude d"))
+        for text in ("@claude b", "@claude c", "turn 3"):
+            self.assertIn(f": {text}\n", self.calls()[-1]["prompt"])
+
+    def test_a_compacted_session_has_not_parted(self):
+        self.begin(self.says("@claude b"))
+        # The link back leads to nothing.
+        self.app_writes(
+            dict(type="system", subtype="compact_boundary", uuid="c1", parentUuid=None, logicalParentUuid="gone"),
+            dict(type="user", uuid="c2", parentUuid="c1", isCompactSummary=True, message=dict(role="user", content="So far")),
+        )
+        self.app_turn()
+        self.run_responder(self.says("@claude c"))
+        self.assertEqual(self.answers()[2], NOTE)
+        self.assertRegex(self.answers()[-1], r"^turn \d$")
+        self.assertEqual(len(self.record()["turns"]), 3)
+
+    def test_an_app_that_goes_on_during_a_chat_turn(self):
+        # It started from what it still showed, so the chat's turn is not part of what it did.
+        self.begin()
+        os.environ["FAKE"] = "beside"
+        self.run_responder(self.says("@claude b"))
+        del os.environ["FAKE"]
+        end = dict(type="assistant", uuid="b2", parentUuid="b1", message=dict(role="assistant", content="ok", stop_reason="end_turn"))
+        self.run_responder(self.says("@claude c"), lambda: self.assertEqual(len(self.calls()), 2),
+                           lambda: self.app_writes(end), nothing, nothing)  # fmt: skip
+        self.assertEqual(self.answers()[:3], ["turn 1", "turn 2", NOTE])
+        self.assertTrue(self.answers()[3].endswith(PARTED), self.answers())
+        self.assertIn(": turn 2\n", self.calls()[-1]["prompt"])
+
+    @for_both
+    def test_work_during_a_note_gets_a_note_of_its_own(self):
+        self.begin()
+        mark = self.app_turn()
+        os.environ["FAKE"] = "app"
+        self.run_responder(self.says("@other review"), nothing, lambda: os.environ.pop("FAKE"),
+                           lambda: self.assertEqual(self.record()["mark"], mark), lambda: self.later(200), nothing)  # fmt: skip
+        self.assertEqual(self.answers(), ["turn 1", NOTE, NOTE])
+        self.assertEqual(self.record()["mark"], "m2")
+
+    @for_both
+    def test_a_turn_of_a_killed_responder_is_the_chats_own(self):
+        self.begin()
+        record = self.killed()
+        self.assertNotEqual(record["mark"], self.session_mark())
+        self.run_responder(nothing, lambda: self.later(200), nothing)
+        self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 2"], []))
+        after = self.record()
+        self.assertEqual((after["mark"], len(after["turns"]), after["turns"][-1][1]), (self.session_mark(), 2, 1))
+        self.assertNotIn("running", after)
+        # What the app added after it is not the chat's.
+        self.prepare()
+        self.begin()
+        self.killed()
+        self.app_turn()
+        self.run_responder(lambda: self.later(200), nothing)
+        self.assertEqual(self.answers(), ["turn 1", "turn 2", NOTE])
+
+    def session_mark(self):
+        agent = worker.chat_agent(shlex.split(self.command))
+        return agent.state(self.session_file(self.record()["id"]), self.now()).mark
+
+    @for_both
+    def test_an_unfinished_turn_of_a_killed_responder(self):
+        # Nothing of it runs any more: nobody waits for it, and the app's work is the app's.
+        for step in (nothing, self.app_turn):
+            self.prepare()
+            self.begin()
+            self.killed("fail")
+            self.run_responder(nothing, step, self.says(f"@{self.name} c"), nothing)
+            said = self.answers()[2:]
+            self.assertEqual(said, ["turn 3"] if step is nothing else [NOTE, "turn 4"])
+        # It runs on without its responder: the session is in use until it has finished.
+        self.prepare()
+        self.begin()
+        record = self.killed("fail")
+        orphan = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        self.addCleanup(orphan.wait)
+        self.addCleanup(orphan.kill)
+        worker.ChatSessions(self.state, self.name).put("website", dict(record, running=[1, orphan.pid]))
+        self.turn = json.loads(self.session_file(record["id"]).read_text().splitlines()[-1])
+        self.turn = self.turn["uuid"] if self.name == "claude" else self.turn["payload"]["turn_id"]
+        self.run_responder(self.says(f"@{self.name} c"), lambda: self.later(300), nothing,
+                           lambda: self.assertEqual(len(self.calls()), 2), self.app_ends, nothing)  # fmt: skip
+        self.assertEqual((self.answers()[2:], self.notes()), (["turn 3"], []))
+
+    @for_both
+    def test_a_responder_that_is_ended_leaves_nothing_open(self):
+        self.begin()
+        os.environ["FAKE"] = "hang"
+
+        def end():
+            if eventually(lambda: len(self.calls()) == 2 and self.record().get("running", [0, 0])[1]):
+                time.sleep(0.1)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        thread = threading.Thread(target=end)
+        thread.start()
+        try:
+            self.run_responder(self.says(f"@{self.name} b"))
+            self.fail("not ended")
+        except SystemExit:
+            pass
+        thread.join()
+        del os.environ["FAKE"]
+        self.assertNotIn("running", self.record())
+        self.run_responder(self.says(f"@{self.name} c"))
+        self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 3"], []))
+
+    @for_both
+    def test_a_note_is_posted_once_whenever_the_responder_ends(self):
+        def at_post(arrives):
+            def ask(body):
+                if body["op"] == "post":
+                    if arrives:
+                        self.ask(body)
+                    raise Stop
+                return self.ask(body)
+
+            return ask
+
+        for arrives in (False, True):
+            self.prepare()
+            self.begin()
+            # The same line was posted before: that one does not count.
+            self.agent_says(NOTE, self.name)()
+            self.app_turn()
+            self.run_responder(self.says("@other review"), nothing, ask=at_post(arrives))
+            self.run_responder(nothing, nothing)
+            self.assertEqual(self.answers(), ["turn 1", NOTE, NOTE], arrives)
+            self.assertEqual(len(self.notes()), 1)
+
+    @for_both
+    def test_a_note_waits_for_an_absent_server(self):
+        for which, faults in ((lambda body: body["op"] == "post", ["gone", "empty", "lost"]),
+                              (lambda body: body.get("last") == 1, ["gone", "cut"])):  # fmt: skip
+            self.prepare()
+            self.begin()
+            self.app_turn()
+            ask = self.desktop_ask(which, faults)
+            self.run_responder(lambda: self.later(200), *[nothing] * 5, ask=ask)
+            self.assertEqual((self.answers(), faults, len(self.notes())), (["turn 1", NOTE], [], 1))
+
+    @for_both
+    def test_a_full_disk_brings_no_flood_of_notes(self):
+        self.begin()
+        self.app_turn()
+        with mock.patch.object(worker.ChatSessions, "_write", side_effect=OSError("disk full")):
+            self.run_responder(lambda: self.later(200), nothing, nothing, self.says(f"@{self.name} b"), lambda: self.later(200), nothing)
+        self.assertEqual(self.answers(), ["turn 1", NOTE, "turn 3"])
+
+    @for_both
+    def test_records_that_cannot_be_read_now_are_looked_at_later(self):
+        self.begin()
+        self.app_turn()
+        self.later(200)
+        real, broken = worker.ChatSessions._all, [1, 1]
+
+        def read(sessions):
+            if broken:
+                broken.pop()
+                raise PermissionError("not now")
+            return real(sessions)
+
+        with mock.patch.object(worker.ChatSessions, "_all", read):
+            self.run_responder(nothing, nothing, nothing)
+        self.assertEqual(self.answers(), ["turn 1", NOTE])
+
+    @for_both
+    def test_a_session_is_read_again_only_when_it_changed(self):
+        kind = worker.ClaudeSessions if self.name == "claude" else worker.CodexSessions
+        real, reads = kind.state, []
+
+        def state(agent, path, now):
+            reads.append(path)
+            return real(agent, path, now)
+
+        self.begin()
+        with mock.patch.object(kind, "state", state):
+            self.run_responder(*[nothing] * 5)
+            self.assertEqual(len(reads), 1)
+            self.run_responder(self.app_starts, *[nothing] * 3, lambda: self.later(601), nothing, nothing)
+            self.assertEqual(len(reads), 3)
+        # An unfinished turn went stale without the file changing.
+        self.assertEqual(self.responder.activity, {})
+
+    def test_the_first_answered_mention_ends_it_and_a_note_does_not(self):
+        self.begin()
+        self.app_turn()
+        steps = [self.says("@other review"), nothing, self.says("@claude b")]
+        code = worker.chat_cli(["respond", "--run", "claude -p", "--as", "claude", "--once"], self.ask, self.state,
+                               self.seen.append, sleep=lambda seconds: steps.pop(0)(), now=self.now)  # fmt: skip
+        self.assertEqual((code, self.answers()), (0, ["turn 1", NOTE, "turn 3"]))
+        # Its thread ends with it.
+        self.assertTrue(eventually(lambda: not [t for t in threading.enumerate() if t.name == "chat-alive"], 2))
+
+    def test_a_responder_shows_that_it_is_there(self):
+        self.begin()
+        old = self.now() - 1000
+        with mock.patch.object(worker, "CHAT_BEAT", 0.02):
+            os.utime(self.file, (old, old))
+            touched = lambda: time.time() - self.file.stat().st_mtime < 100  # noqa: E731
+            self.run_responder(lambda: self.assertTrue(eventually(touched)))
+            # A file that is not there is not made, and no error ends the thread.
+            self.file.unlink()
+            with mock.patch.object(os, "utime", side_effect=RuntimeError("odd")):
+                self.run_responder(lambda: time.sleep(0.1), lambda: self.assertTrue(
+                    [t for t in threading.enumerate() if t.name == "chat-alive" and t.daemon]))  # fmt: skip
+            self.run_responder(lambda: time.sleep(0.1))
+        self.assertFalse(self.file.exists())
+
+
 class Records(unittest.TestCase):
     """The file that says which session belongs to which group."""
 
@@ -1098,7 +1751,8 @@ class Records(unittest.TestCase):
             path.write_bytes(text)
             self.assertEqual(self.sessions.get("website"), {}, text[:9])
         for change in (dict(id=7), dict(agent=None), dict(folder=[]), dict(given="4"), dict(given=True), dict(given=-1),
-                       dict(mark=1), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
+                       dict(mark=1), dict(running=3), dict(running=[1]), dict(before="x"),
+                       dict(note=["x"]), dict(ahead=[None]), dict(left="x"), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
             path.write_text(json.dumps(dict(website=dict(self.good, **change), general=self.good)))
             self.assertEqual(self.sessions.get("website"), {}, change)
             self.assertEqual(self.sessions.get("general"), self.good)

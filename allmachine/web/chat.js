@@ -38,7 +38,7 @@ function origin(message){
 }
 // The agents that answer in the open group. What is said about a request has
 // its own place, so that the next refresh does not take it away.
-const STATES={idle:"idle",working:"working",waiting:"in use in the app",offline:"offline"};
+const STATES={idle:"idle",working:"working",waiting:"in use in the app",queued:"waiting its turn",offline:"offline"};
 function showAgents(){
   $("#chatAgents").hidden=!["#agentRows","#agentDoubles","#agentNote"].some(part=>$(part).children.length);
 }

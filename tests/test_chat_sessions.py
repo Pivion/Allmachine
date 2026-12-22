@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from starlette.exceptions import HTTPException
+
 from allmachine import worker
 from allmachine.accounts import transaction
 from allmachine.chat import Chat
@@ -622,6 +624,10 @@ LATE = "(Not run: the session is still in use in the app. Mention me again when 
 UNREAD = "(Not run: my session on this computer could not be read. Mention me again later.)"
 PARTED = "\n(The app went on from before my last answers here, so I was given those messages again.)"
 ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
+LEFT = "(Interrupted by a restart. Mention me again.)"
+FULL = "(Not run: the limit of {} runs an hour is reached. Mention me again later.)"
+AWAY = ("(Not run: the project folder of my session is not available. Mention me again when it is back, "
+        "or start a new session.)")
 
 
 # As a program installed by a package manager: a small parent of the real one.
@@ -811,11 +817,38 @@ class Responding(unittest.TestCase):
                 raise Stop
             steps.pop(0)()
 
-        with mock.patch.object(worker, "ChatResponder", Responder), self.assertRaises(Stop):
-            worker.chat_cli(
-                ["respond", "--run", command or self.command, "--as", name or self.name, *more],
-                ask or self.ask, self.state, self.seen.append, sleep=sleep, now=self.now,
-            )  # fmt: skip
+        try:
+            with mock.patch.object(worker, "ChatResponder", Responder), self.assertRaises(Stop):
+                worker.chat_cli(
+                    ["respond", "--run", command or self.command, "--as", name or self.name, *more],
+                    ask or self.ask, self.state, self.seen.append, sleep=sleep, now=self.now,
+                )  # fmt: skip
+        finally:
+            # Its thread may be at the chat, which could be another test's by then, or gone.
+            for thread in threading.enumerate():
+                if thread.name == "chat-alive":
+                    thread.join(2)
+
+    def ended(self, *steps, when=lambda: True, **options):
+        """Run a responder that is told to end while its agent works on a mention."""
+        before = len(self.runs())
+        os.environ["FAKE"] = "hang"
+
+        def end():
+            if eventually(lambda: len(self.runs()) > before and when()):
+                time.sleep(0.1)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        thread = threading.Thread(target=end)
+        thread.start()
+        try:
+            self.run_responder(*steps, **options)
+            self.fail("not ended")
+        except SystemExit:
+            pass
+        finally:
+            thread.join()
+            del os.environ["FAKE"]
 
     def answers(self, group="website", name=None):
         name = name or self.name
@@ -994,6 +1027,25 @@ class Continuing(Responding):
         self.run_responder(self.says(f"@{self.name} b"))
         self.assertEqual(self.answers(), ["turn 1", "turn 1" + ANEW])
         self.assertEqual(self.calls()[-1]["folder"], str(self.work / "website"))
+
+    @for_both
+    def test_a_project_folder_that_is_away_for_a_moment_does_not_end_the_session(self):
+        folder, away = self.work / "website", self.root / "away"
+        folder.mkdir()
+        self.run_responder(self.says(f"@{self.name} a"))
+        before = self.record()
+        folder.rename(away)
+        self.run_responder(self.says("the news"), self.says(f"@{self.name} b"))
+        self.assertEqual((self.answers(), self.record(), len(self.calls())), (["turn 1", AWAY], before, 1))
+        away.rename(folder)
+        self.run_responder(self.says(f"@{self.name} c"))
+        self.assertEqual((self.answers()[2:], self.calls()[-1]["folder"]), (["turn 2"], str(folder)))
+        self.assertIn(": the news\n", self.calls()[-1]["prompt"])
+        # The session of another agent under this name is not the one that waits for it.
+        folder.rename(away)
+        other = "codex exec" if self.name == "claude" else "claude -p"
+        self.run_responder(self.says(f"@{self.name} d"), command=other)
+        self.assertEqual(self.answers()[-1], "turn 1" + ANEW)
 
     def test_another_agent_under_the_name_starts_a_new_session(self):
         self.run_responder(self.says("@claude a"))
@@ -1257,6 +1309,62 @@ class Continuing(Responding):
             self.run_responder(both, *[lambda: None] * 3, command="other", ask=ask)
             self.assertEqual((self.answers(), faults), (["ok", "ok"], []), fault)
 
+    def test_an_answer_the_server_cannot_take_now_is_posted_later(self):
+        # Such as too many messages in a minute. It may have arrived all the same.
+        for arrives in (False, True):
+            self.prepare()
+            refusals = [1, 1]
+
+            def ask(body, arrives=arrives, refusals=refusals):
+                if body["op"] == "post" and refusals:
+                    refusals.pop()
+                    if arrives:
+                        self.ask(body)
+                    raise worker.ServerTrouble("Too many messages in a minute. Wait a little.")
+                return self.ask(body)
+
+            self.run_responder(self.says("@claude a"), nothing, lambda: self.later(599), ask=ask)
+            # One that arrived is found, and not posted again.
+            self.assertEqual((self.answers(), refusals), (["turn 1"], [1] if arrives else []))
+
+    def test_an_answer_the_server_does_not_take_for_ten_minutes_is_dropped(self):
+        away = [worker.ServerTrouble("The server answered 500.")]
+
+        def ask(body):
+            if body["op"] == "post" and away:
+                raise away[0]
+            return self.ask(body)
+
+        self.run_responder(self.says("@claude a"), nothing, lambda: self.later(601), away.clear, self.says("@claude b"), ask=ask)
+        self.assertEqual(self.answers(), ["turn 2"])
+        self.assertEqual(sum("could not be posted: The server answered 500." in line for line in self.seen), 1, self.seen)
+        # One that gives no answer at all is waited for, as ever.
+        away.append(ConnectionError("away"))
+        self.run_responder(self.says("@claude c"), nothing, lambda: self.later(9000), away.clear, nothing, ask=ask)
+        self.assertEqual(self.answers(), ["turn 2", "turn 3"])
+
+    @for_both
+    def test_a_mention_during_a_run_is_heard_also_where_the_agent_reads_the_chat(self):
+        # The agent has the responder's name, and is told how to read more.
+        real = worker._chat_output
+        for words in (("website", "--last", "100"), ("website",), ()):
+            self.prepare()
+            self.says("much older")()
+            read = []
+
+            def output(*args, words=words, read=read, **options):
+                if not self.calls():
+                    self.says(f"@{self.name} b")()
+                    worker.chat_cli(["read", *words, "--as", self.name], self.ask, self.state, read.append)
+                return real(*args, **options)
+
+            with mock.patch.object(worker, "_chat_output", output):
+                self.run_responder(self.says(f"@{self.name} a"), nothing)
+            self.assertEqual(self.answers(), ["turn 1", "turn 2"], words)
+            # What the agent reads as new begins where it did before.
+            self.assertIn(f"@{self.name} b", "".join(read))
+            self.assertEqual("much older" in "".join(read), "--last" in words)
+
     def test_a_mention_is_not_lost_where_the_next_group_cannot_be_read(self):
         def both():
             self.says("@claude a", "general")()
@@ -1299,7 +1407,7 @@ class Continuing(Responding):
             given = (self.root / "bin/other.log").read_text()
             self.assertIn("claude (desktop main): said 0 2\n", given)
             self.assertIn("-----\n@claude b\n-----", given)
-            self.assertFalse(self.file.exists())
+            self.assertEqual(json.loads(self.file.read_text()), {})
 
     def test_a_command_the_windows_interpreter_runs_gets_only_the_mention(self):
         # Its arguments are read by cmd.exe, and others than who may ask wrote the background.
@@ -1373,6 +1481,89 @@ class Continuing(Responding):
 
 
 @unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
+class Restarting(Responding):
+    """What becomes of mentions whose responder was ended before it answered them."""
+
+    def open(self):
+        return worker.ChatSessions(self.state, self.name).mentions()
+
+    @for_both
+    def test_each_group_is_told_once(self):
+        def three():
+            for text, group in ((f"@{self.name} secret-a", "website"), (f"@{self.name} secret-b", "website"),
+                                (f"@{self.name} secret-c", "general")):  # fmt: skip
+                self.says(text, group)()
+
+        self.ended(three)
+        self.assertEqual([(e["id"], e["group"], e["name"]) for e in self.open()],
+                         [(1, "website", "owner"), (2, "website", "owner"), (3, "general", "owner")])  # fmt: skip
+        self.assertNotIn("secret", self.file.read_text())
+        self.run_responder(nothing, nothing)
+        self.run_responder(nothing)
+        self.assertEqual((self.answers(), self.answers("general")), ([LEFT], [LEFT]))
+        self.assertEqual((self.open(), len(self.calls())), ([], 1))
+        self.run_responder(self.says(f"@{self.name} d"))
+        self.assertEqual(self.answers()[1:], ["turn 2"])
+        self.assertEqual(self.open(), [])
+
+    def test_a_command_without_sessions_too(self):
+        self.program("other", "import time\nfrom pathlib import Path\n"
+                     "(Path.home() / 'calls.jsonl').write_text('{}')\ntime.sleep(60)")  # fmt: skip
+        self.ended(self.says("@claude a"), command="other")
+        self.run_responder(nothing, command="other")
+        self.assertEqual((self.answers(), self.open()), ([LEFT], []))
+
+    def test_an_answer_that_was_posted_is_no_interruption(self):
+        # Whether it is ended just before the answer arrives, or just after.
+        for arrives in (False, True):
+            self.prepare()
+
+            def ask(body, arrives=arrives):
+                if body["op"] == "post":
+                    if arrives:
+                        self.ask(body)
+                    raise Stop
+                return self.ask(body)
+
+            self.run_responder(self.says("@claude a"), ask=ask)
+            self.run_responder(nothing)
+            self.assertEqual((self.answers(), self.open()), (["turn 1"] if arrives else [LEFT], []))
+            # Nor is that line posted twice if it is ended then.
+        self.prepare()
+        self.ended(self.says("@claude a"))
+        self.run_responder(ask=ask)
+        self.run_responder(nothing)
+        self.assertEqual(self.answers(), [LEFT])
+
+    def test_after_an_hour_nobody_is_told(self):
+        self.ended(self.says("@claude a"))
+        self.later(3601)
+        self.run_responder(nothing)
+        self.assertEqual((self.answers(), self.open()), ([], []))
+
+    def test_a_group_that_is_gone_is_not_told_for_ever(self):
+        self.chat.create("extra", "x")
+        self.ended(self.says("@claude a", "extra"))
+        with transaction(self.chat.path) as db:
+            db.execute("DELETE FROM chat_groups")
+
+        def ask(body):
+            try:
+                return self.ask(body)
+            except HTTPException as exc:
+                raise ValueError(exc.detail) from None
+
+        self.run_responder(nothing, self.says("@claude b"), ask=ask)
+        self.assertEqual((self.answers(), self.open()), (["turn 1"], []))
+        self.assertEqual(sum("No such group" in line for line in self.seen), 1, self.seen)
+
+    def test_a_disk_that_is_full_does_not_keep_a_mention_from_its_answer(self):
+        with mock.patch.object(worker.ChatSessions, "_write", side_effect=OSError("disk full")):
+            self.run_responder(self.says("@claude a"), nothing)
+        self.assertEqual(self.answers(), ["turn 1"])
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in agents are scripts")
 class AppUse(Responding):
     """The person goes on with a session in the agent's own app."""
 
@@ -1393,7 +1584,9 @@ class AppUse(Responding):
         with mock.patch.object(worker.ChatSessions, "put", spy):
             self.run_responder(self.says(f"@{self.name} b"))
         os.environ.pop("FAKE", None)
-        self.file.write_text(next(text for text in reversed(saved) if json.loads(text)["website"].get("running")))
+        found = next(r for r in map(json.loads, reversed(saved)) if r["website"].get("running"))
+        # Its mention is told of at the next start, which is not what is looked at here.
+        self.file.write_text(json.dumps(dict(website=found["website"])))
         return self.record()
 
     @for_both
@@ -1582,6 +1775,39 @@ class AppUse(Responding):
         self.run_responder(self.says(f"@{self.name} a"), self.app_turn, lambda: self.later(130), self.says(f"@{self.name} b"),
                            more=("--max-per-hour", "2"))  # fmt: skip
         self.assertEqual(self.answers(), ["turn 1", NONE, "turn 3"])
+
+    @for_both
+    def test_that_no_note_could_be_written_is_said_once_in_a_row(self):
+        def quiet():
+            self.app_turn()
+            self.later(130)
+
+        def notes(mode):
+            return lambda: os.environ.update(FAKE=mode)
+
+        self.begin()
+        self.run_responder(notes("fail"), quiet, nothing, quiet, nothing)
+        self.run_responder(quiet, nothing)
+        self.assertEqual((self.answers(), len(self.notes())), (["turn 1", NONE], 3))
+        self.assertEqual(self.record()["mark"], self.session_mark())
+        # A real note or a turn of the chat comes between.
+        self.run_responder(notes(""), quiet, nothing, notes("fail"), quiet, nothing, notes(""), self.says(f"@{self.name} b"),
+                           notes("fail"), quiet, nothing, quiet, nothing)  # fmt: skip
+        self.assertEqual(self.answers()[2:], [NOTE, NONE, "turn 7", NONE])
+
+    def test_a_mention_over_the_limit_is_told_once_in_each_group(self):
+        def both():
+            for text, group in (("@claude b", "website"), ("@claude c", "website"), ("@claude d", "general")):
+                self.says(text, group)()
+
+        self.run_responder(self.says("@claude a"), both, self.says("@claude e"), lambda: self.responder.started.clear(), nothing,
+                           self.says("@claude f"), self.says("@claude g"), self.says("@claude h"), more=("--max-per-hour", "1"))  # fmt: skip
+        full = FULL.format(1)
+        self.assertEqual(self.answers(), ["turn 1", full, "turn 2", full])
+        self.assertEqual(self.answers("general"), [full])
+        self.assertFalse(worker.chat_mentions(full, "1"))
+        # It is no answer that ends one which is to give one.
+        self.assertEqual(self.responder.waiting, [])
 
     def test_a_note_may_take_five_minutes_at_most(self):
         real, limits = worker._chat_output, []
@@ -2143,25 +2369,10 @@ class AppUse(Responding):
     @for_both
     def test_a_responder_that_is_ended_leaves_nothing_open(self):
         self.begin()
-        os.environ["FAKE"] = "hang"
-
-        def end():
-            if eventually(lambda: len(self.calls()) == 2 and self.record().get("running", {}).get("process")):
-                time.sleep(0.1)
-                os.kill(os.getpid(), signal.SIGTERM)
-
-        thread = threading.Thread(target=end)
-        thread.start()
-        try:
-            self.run_responder(self.says(f"@{self.name} b"))
-            self.fail("not ended")
-        except SystemExit:
-            pass
-        thread.join()
-        del os.environ["FAKE"]
+        self.ended(self.says(f"@{self.name} b"), when=lambda: self.record().get("running", {}).get("process"))
         self.assertNotIn("running", self.record())
         self.run_responder(self.says(f"@{self.name} c"))
-        self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 3"], []))
+        self.assertEqual((self.answers(), self.notes()), (["turn 1", LEFT, "turn 3"], []))
 
     @for_both
     def test_a_note_is_posted_once_whenever_the_responder_ends(self):
@@ -2331,6 +2542,30 @@ class Records(unittest.TestCase):
         self.assertEqual((again.handed(), again.get("website")), ([two], self.good))
         with mock.patch.object(Path, "read_text", side_effect=PermissionError("not now")):
             self.assertRaises(PermissionError, worker.ChatSessions(self.state, "claude").handed)
+
+    def test_open_mentions_are_kept_beside_the_records(self):
+        one, two = (dict(id=n, group="website", name="owner", since=1.5) for n in (3, 4))
+        # As the version before wrote it.
+        self.sessions.put("website", self.good)
+        self.assertEqual(self.sessions.mentions(), [])
+        self.sessions.keep(one, two)
+        again = worker.ChatSessions(self.sessions.path.parent, "claude")
+        again.put("general", self.good)
+        self.assertEqual((again.mentions(), again.get("website"), set(again.all())), ([one, two], self.good, {"website", "general"}))
+        again.keep(dict(one, after=7))
+        again.drop_mentions({4})
+        # A damaged file is left as it is until there is a record again.
+        again.path.write_text("{")
+        again.keep(two)
+        again.drop_mentions({4})
+        self.assertEqual((again.get("website"), again.path.read_text()), ({}, "{"))
+        again.put("website", self.good)
+        self.assertEqual(worker.ChatSessions(again.path.parent, "claude").mentions(), [dict(one, after=7)])
+        again.drop_mentions({3})
+        self.assertEqual(json.loads(again.path.read_text()), dict(website=self.good))
+        for odd in (7, {}, [7], [dict(one, id="3")], [dict(one, group=None)], [dict(one, since="x")], [dict(one, after="x")]):
+            again.path.write_text(json.dumps({"/open": odd}))
+            self.assertEqual(worker.ChatSessions(again.path.parent, "claude").mentions(), [], odd)
 
     def test_names_do_not_share_a_file_nor_leave_the_folder(self):
         worker.ChatSessions(self.state, "a.b").put("website", self.good)

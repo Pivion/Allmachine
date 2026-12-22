@@ -1,5 +1,6 @@
 """The parts of the client that differ on Windows, checked from Linux where possible."""
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -57,13 +58,15 @@ class PortableWorker(unittest.TestCase):
 
     def test_windows_own_programs_are_named_in_full(self):
         # Windows looks for a bare name in the current directory first.
+        from allmachine import client, terminal_host
+
         with tempfile.TemporaryDirectory() as folder:
             system = Path(folder).resolve() / "System32"
-            names = ("taskkill.exe",), ("cmd.exe",), ("WindowsPowerShell", "v1.0", "powershell.exe")
+            names = ("taskkill.exe",), ("cmd.exe",), ("WindowsPowerShell", "v1.0", "powershell.exe"), ("tasklist.exe",)
             for name in names:
                 system.joinpath(*name).parent.mkdir(parents=True, exist_ok=True)
                 system.joinpath(*name).touch()
-            taskkill, cmd, powershell = (str(system.joinpath(*name)) for name in names)
+            taskkill, cmd, powershell, tasklist = (str(system.joinpath(*name)) for name in names)
             run = patch.object(worker.subprocess, "run")
             flag = patch.object(worker.subprocess, "CREATE_NO_WINDOW", 0, create=True)
             environment = patch.dict("os.environ", {"SYSTEMROOT": str(system.parent)})
@@ -77,6 +80,14 @@ class PortableWorker(unittest.TestCase):
                 self.assertEqual(started.call_args.args[0][0], powershell)
                 line = worker.command_line(["npm"], {"npm": "C:\\npm.cmd"}.get)
                 self.assertEqual(line, subprocess.list2cmdline([cmd]) + ' /d /s /c ""C:\\npm.cmd""')
+                with patch.object(client, "WINDOWS", True):
+                    started.return_value.stdout = '"python.exe","7"'
+                    (Path(folder) / "launcher.lock").write_text("7")
+                    self.assertTrue(client.launcher_running(Path(folder), None))
+                self.assertEqual(started.call_args.args[0][0], tasklist)
+                with patch.object(terminal_host, "WINDOWS", True):
+                    self.assertEqual(terminal_host.shell(), [powershell, "-NoLogo"])
+                    self.assertEqual(terminal_host.system_program("taskkill.exe"), taskkill)
                 # What is not there, or not said where, is left for Windows to look for.
                 self.assertEqual(worker.system_program("nothere.exe"), "nothere.exe")
                 for root in ("", "."):
@@ -247,6 +258,23 @@ class PortableClient(unittest.TestCase):
             self.assertEqual(linux.wording(kept), kept)
             self.assertIsNone(linux.wording(None))
 
+    def test_the_terminal_host_finds_the_rest_of_the_client(self):
+        # It is started as a file of its own, which knows of no package.
+        from allmachine import client, download
+
+        show = "import runpy, sys; print(runpy.run_path(sys.argv[1], run_name='helper')['system_program']('nothere.exe'))"
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "allmachine"
+            package.mkdir()
+            for name in download.MODULES:
+                (package / name).write_bytes(download.launcher_source(name))
+            alone = (Path(client.__file__).with_name("terminal_host.py")).read_text()
+            (package / "terminal_host.py").write_text(alone)
+            done = subprocess.run([sys.executable, "-I", "-c", show, str(package / "terminal_host.py")],
+                                  cwd=folder, capture_output=True, text=True)  # fmt: skip
+            self.assertEqual(done.stdout.strip(), "nothere.exe", done.stderr)
+
+    @unittest.skipUnless(importlib.util.find_spec("websockets"), "the client's terminal needs websockets")
     def test_a_terminal_is_ended_with_windows_own_program(self):
         from allmachine import client
 
@@ -307,7 +335,7 @@ class PortableClient(unittest.TestCase):
         from allmachine import terminal_host
 
         with patch.object(terminal_host, "WINDOWS", True):
-            self.assertEqual(terminal_host.shell()[0], "powershell.exe")
+            self.assertEqual(Path(terminal_host.shell()[0]).name, "powershell.exe")
             shared = object()
             with patch.object(terminal_host.socket, "fromshare", create=True, return_value=shared) as take, patch.object(
                 terminal_host.sys, "stdin"

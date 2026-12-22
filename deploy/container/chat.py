@@ -41,7 +41,8 @@ def ask(body, path=SOCKET):
         # Closed without an answer, or in the middle of one.
         raise ConnectionError(away) from None
     if "error" in data:
-        raise ValueError(data["error"])
+        # An older server gives no status: then it is a refusal.
+        raise library().server_error(data.get("status", 400), data["error"])
     return data
 
 

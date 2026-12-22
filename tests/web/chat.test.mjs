@@ -44,15 +44,20 @@ test("each agent shows its name, place and state", async () => {
     agent(),
     agent({name: "codex", kind: "machine", origin: "pc", state: "working"}),
     agent({name: "helper", state: "waiting"}),
+    agent({name: "next", state: "queued"}),
   ]);
   assert.equal(web.$("#chatAgents").hidden, false);
   const text = web.rows().map(row => row.textContent);
   assert.match(text[0], /claude.*cloud desktop main.*idle/);
   assert.match(text[1], /codex.*computer pc.*working/);
   assert.match(text[2], /helper.*in use in the app/);
+  assert.match(text[3], /next.*waiting its turn/);
+  // It can be opened and started over as an idle one.
+  assert.equal(web.button("Open session", 3).disabled, false);
+  assert.equal(web.button("New session", 3).disabled, false);
   // Those that are away come last, and quietly.
-  assert.match(text[3], /away.*offline/);
-  assert.match(web.rows()[3].className, /offline/);
+  assert.match(text[4], /away.*offline/);
+  assert.match(web.rows()[4].className, /offline/);
   await web.poll([]);
   assert.equal(web.$("#chatAgents").hidden, true);
 });

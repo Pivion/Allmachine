@@ -193,10 +193,9 @@ class Chat:
         name, agent = body.get("as"), body.get("agent")
         groups, sessions = body.get("groups"), body.get("sessions", [])
         app, activity = body.get("app", False), body.get("activity", {})
-        self.named(name)
-        # Kept as reported, so padding cannot make it longer than a name.
-        if len(name) > NAME:
-            raise HTTPException(400, f"Choose a name of at most {NAME} characters.")
+        # As a responder's own command demands. It is part of a command the page shows.
+        if not isinstance(name, str) or not re.fullmatch(rf"[A-Za-z0-9_.-]{{1,{NAME}}}", name):
+            raise HTTPException(400, f"A responder's name has letters, digits, _ . and - only, up to {NAME}.")
 
         def listed(value):
             return (
@@ -211,7 +210,7 @@ class Chat:
             or not isinstance(activity, dict)
             or len(activity) > LISTED
             or not all(map(label, activity))
-            or any(state not in ("working", "waiting") for state in activity.values())
+            or any(state not in ("working", "waiting", "queued") for state in activity.values())
         ):
             raise HTTPException(400, "Invalid responder report.")
         key = (kind, origin, name)

@@ -2049,7 +2049,7 @@ def launcher_running(config, base):
         pid = int((config / "launcher.lock").read_text().split()[0])
         if WINDOWS:
             listed = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                [worker.system_program("tasklist.exe"), "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
                 timeout=15,

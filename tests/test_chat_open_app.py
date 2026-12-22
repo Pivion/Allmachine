@@ -12,7 +12,9 @@ from unittest import mock
 
 from allmachine import worker
 from tests.test_chat_sessions import (
+    FULL,
     LATE,
+    LEFT,
     NONE,
     NOTE,
     ROOT,
@@ -103,7 +105,7 @@ class OpenApp(Responding):
     def test_each_hand_over_is_one_run_with_an_id_of_its_own(self):
         self.begin("answers")
         self.run_responder(self.says("@codex b"), self.says("@codex c"), self.says("@codex d"), more=("--max-per-hour", "2"))
-        self.assertEqual(self.answers()[1:], ["from the app t2", "from the app t3"])
+        self.assertEqual(self.answers()[1:], ["from the app t2", "from the app t3", FULL.format(2)])
         first, second = self.handed()
         self.assertNotEqual(first["clientUserMessageId"], second["clientUserMessageId"])
         for item in (first, second):
@@ -163,6 +165,13 @@ class OpenApp(Responding):
         self.assertIn(": the news\n", self.calls()[-1]["prompt"])
         self.assertEqual((self.notes(), self.responder.activity), ([], {}))
         self.handed()
+
+    def test_a_message_the_app_does_not_take_is_no_run(self):
+        self.begin("ignores")
+        again = lambda: self.later(61)  # noqa: E731
+        self.run_responder(self.says("@codex b"), again, again, again, lambda: (self.writer.unlink(), again()), nothing,
+                           more=("--max-per-hour", "1"))  # fmt: skip
+        self.assertEqual((self.answers(), len(self.handed())), (["turn 1", "turn 2"], 4))
 
     def test_it_is_tried_again_once_the_app_was_used(self):
         self.begin("ignores")
@@ -461,7 +470,7 @@ class OpenApp(Responding):
             self.run_responder(nothing, nothing, nothing)
             self.assertEqual((self.queue(), self.left()), ([], []))
             self.assertEqual((self.running(), self.responder.activity), (run, dict(website="working")))
-            self.assertEqual(self.answers()[1:], [OPEN] if does == "unfinished" else [])
+            self.assertEqual(self.answers()[1:], [OPEN] if does == "unfinished" else [LEFT])
 
     def test_a_message_is_never_forgotten_while_it_is_queued(self):
         self.begin("ignores")
@@ -518,7 +527,8 @@ class OpenApp(Responding):
             # What it had been about to be told is told with the next one.
             self.writer.unlink()
             self.run_responder(lambda: self.later(200), self.says("@codex c"))
-            self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 2"], []))
+            # It did not run, so the group is told.
+            self.assertEqual((self.answers(), self.notes()), (["turn 1", LEFT, "turn 2"], []))
             self.assertIn(": @codex b\n", self.calls()[-1]["prompt"])
 
     def app_says(self, text):
@@ -616,7 +626,7 @@ class OpenApp(Responding):
         self.respond(signal.SIGKILL, lambda: len(self.queue()) == 2)
         self.assertEqual((len(self.left()), self.queued()), (1, []))
         self.run_responder(nothing)
-        self.assertEqual((self.queue(), self.record(), self.answers()), ([other], before, ["turn 1"]))
+        self.assertEqual((self.queue(), self.record(), self.answers()), ([other], before, ["turn 1", LEFT]))
         self.assertEqual([p.get("cursor") for p in self.asked_for("thread/queue/list")], [None, "1"])
 
     def test_a_message_the_person_removes_is_not_waited_for(self):

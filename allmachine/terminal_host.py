@@ -10,6 +10,7 @@ import asyncio
 import os
 import socket
 import sys
+from pathlib import Path
 
 WINDOWS = os.name == "nt"
 
@@ -25,10 +26,19 @@ def inherited(argument):
     return stream
 
 
+def system_program(*path):
+    """A program of Windows itself, by its full path, as the rest of the client finds it."""
+    # This file is started by itself, and does not know the folder of the package.
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    from allmachine.worker import system_program
+
+    return system_program(*path)
+
+
 def shell():
     """What a person at this computer would get in a terminal."""
     if WINDOWS:
-        return ["powershell.exe", "-NoLogo"]
+        return [system_program("WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo"]
     import pwd
 
     return [pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh", "-l"]
@@ -67,7 +77,7 @@ async def serve_terminal(argument):
             import subprocess
 
             subprocess.run(
-                ["taskkill", "/PID", str(os.getpid()), "/T", "/F"],
+                [system_program("taskkill.exe"), "/PID", str(os.getpid()), "/T", "/F"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

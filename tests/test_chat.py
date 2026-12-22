@@ -8,6 +8,7 @@ import tempfile
 import threading
 import types
 import unittest
+from collections import deque
 from pathlib import Path
 from unittest import mock
 
@@ -17,7 +18,7 @@ from starlette.testclient import TestClient
 from allmachine import agent, worker
 from allmachine.accounts import Accounts
 from allmachine.chat import KEEP, RATE, Chat
-from allmachine.server import create_app
+from allmachine.server import command_word, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("chat_tool", ROOT / "deploy/container/chat.py")
@@ -188,8 +189,11 @@ class Store(unittest.TestCase):
         self.assertEqual(self.refused(409, ask, "website", "claude", "desktop", "main", "open"),
                          "Wait for the answer first.")
         ask("website", "claude", "desktop", "main", "new")
-        self.report(activity={"website": "waiting"})
-        ask("website", "claude", "desktop", "main", "open")
+        for state in ("waiting", "queued"):
+            self.report(activity={"website": state})
+            self.assertEqual(self.chat.responders("website")[0]["state"], state)
+            for op in ("open", "new"):
+                ask("website", "claude", "desktop", "main", op)
         self.now += 31
         for op in ("open", "new"):
             self.refused(409, ask, "website", "claude", "desktop", "main", op)
@@ -249,8 +253,10 @@ class Store(unittest.TestCase):
         ):
             with self.subTest(bad=bad):
                 self.refused(400, lambda bad=bad: self.report("a0", **bad))
-        for name in ("x" * 41, "x" + " " * 40, "", " ", "a\nb", "a\n", None, 3):
+        # A name that no responder can have, and that a command shown on the page could not hold.
+        for name in ("x" * 41, "x" + " " * 40, "", " ", "a\nb", "a\n", None, 3, "a b", " a", "caf\u00e9", "a&b", "$(id)", "%PATH%"):
             self.refused(400, self.report, name)
+        self.report("A_b.c-9", "machine", "pc")
         # What carries the request to the server is no part of the report.
         self.report("a0", action="chat", desktop_id="main")
         self.report("a0", "machine", "pc", machine="pc")
@@ -483,7 +489,8 @@ class Mentions(Command):
         seen = self.run_responder(
             [lambda n=n: self.person(f"@claude task {n}") for n in range(3)], "--max-per-hour", "2"
         )
-        self.assertEqual([name for name, _ in self.texts()].count("claude"), 2)
+        answers = [text for name, text in self.texts() if name == "claude"]
+        self.assertEqual(answers[2:], ["(Not run: the limit of 2 runs an hour is reached. Mention me again later.)"])
         self.assertTrue(any("2 runs in an hour were reached" in line for line in seen))
         import shlex
         import sys
@@ -620,7 +627,7 @@ class Doors(unittest.TestCase):
         self.app.state.queue.sites.general["desktop_access"] = "admin"
         self.assertEqual(self.ask("open", who=operator), command)
         self.assertEqual(self.report(origin="main"), [])
-        # Names that mean something to a shell are quoted.
+        # Names of groups that mean something to a shell are quoted.
         for name, word in (
             ("a;b", "'a;b'"),
             ("Claude Code", '"Claude Code"'),
@@ -628,10 +635,7 @@ class Doors(unittest.TestCase):
             ("Žemė_1.2-b", "Žemė_1.2-b"),
             ("a $b", "'a $b'"),
         ):
-            self.report(name, origin="main", app=False)
-            self.assertEqual(
-                self.ask("open", name=name), dict(command=f"allmachine chat open {word} general")
-            )
+            self.assertEqual(command_word(name), word)
 
     def test_opening_on_a_computer_needs_its_remote_desktop(self):
         command = dict(command="allmachine chat open claude general")
@@ -736,6 +740,15 @@ class Doors(unittest.TestCase):
         with self.assertRaises(ValueError) as refused:
             tool.main(["post", "nowhere", "x", "--as", "sketcher"], str(path), lines.append, state)
         self.assertIn("No such group", str(refused.exception))
+        # One that has to wait is no refusal, and neither is a server that failed.
+        self.assertNotIsInstance(refused.exception, OSError)
+        queue.chat.recent["desktop", "design"] = deque([queue.chat.clock()] * 30)
+        post = dict(op="post", group="general", text="x", **{"as": "sketcher"})
+        with self.assertRaisesRegex(tool.library().ServerTrouble, "^Too many messages in a minute"):
+            tool.ask(post, str(path))
+        with mock.patch.object(queue.chat, "handle", side_effect=HTTPException(503, "Not now.")):
+            with self.assertRaisesRegex(tool.library().ServerTrouble, "^Not now.$"):
+                tool.ask(post, str(path))
 
 
 class ManagedDoors(unittest.TestCase):

@@ -376,7 +376,7 @@ async def listen(queue, path=SOCKET, uid=1000, gid=1000):
                 request = json.loads(await asyncio.wait_for(reader.readline(), 5))
                 data = await run_in_threadpool(queue.agents.request, queue, request)
             except HTTPException as exc:
-                data = {"error": exc.detail}
+                data = {"error": exc.detail, "status": exc.status_code}
             except (ValueError, RecursionError, TimeoutError):
                 data = {"error": "Invalid request."}
             writer.write(json.dumps(data).encode() + b"\n")

@@ -15,6 +15,8 @@ from unittest import mock
 from allmachine import client, worker
 from tests.test_chat_sessions import (
     AGENT,
+    AWAY,
+    LEFT,
     NONE,
     NOTE,
     RUNNING,
@@ -71,7 +73,7 @@ class Reporting(Responding):
 
     def person(self, op, group="website"):
         """A person asks, once the server knows that there is a session and no run."""
-        ready = lambda: any(r["session"] and (op, r["state"]) != ("open", "working") for r in self.chat.responders(group))  # noqa: E731
+        ready = lambda: any(r["name"] == self.name and r["session"] and (op, r["state"]) != ("open", "working") for r in self.chat.responders(group))  # noqa: E731
         self.assertTrue(eventually(ready))
         self.chat.ask_responder(group, self.name, "desktop", "main", op)
 
@@ -114,6 +116,59 @@ class Reports(Reporting):
                                  "sessions": [], "app": False, "activity": {}})  # fmt: skip
         self.reported(activity=dict(website="working"))
         self.assertNotIn(self.record()["id"], json.dumps(self.asked))
+
+    def test_a_mention_that_waits_for_its_turn_is_queued(self):
+        def both():
+            self.says("@claude a", "general")()
+            self.says("@claude b")()
+
+        busy = dict(general="working", website="queued")
+        # Known before the run, or written during it by one who may.
+        for steps in ((both,), (self.says("@claude a", "general"),)):
+            self.prepare()
+            real = worker._chat_output
+
+            def output(argv, *rest, steps=steps, real=real, **options):
+                if steps != (both,) and not self.calls():
+                    self.agent_says("@claude x")()
+                    self.reported(activity=dict(general="working"))
+                    self.says("@claude b")()
+                if not self.calls():
+                    self.reported(activity=busy)
+                    (found,) = self.chat.responders("website")
+                    self.assertEqual(found["state"], "queued")
+                return real(argv, *rest, **options)
+
+            with mock.patch.object(worker, "_chat_output", output):
+                self.run_responder(*steps, nothing, lambda: self.fetched())
+            self.assertEqual((self.answers("general"), self.answers()), (["turn 1"], ["turn 1"]))
+            self.assertEqual(self.reports()[-1]["activity"], {})
+
+    def test_a_mention_that_waits_for_the_note_of_another_agent_is_queued(self):
+        owed = [("codex", "website", "x")]
+        with mock.patch.object(worker.ChatResponder, "_owed", lambda *args: set(owed)):
+            self.run_responder(self.says("@claude a"), lambda: self.reported(activity=dict(website="queued")), owed.clear, nothing)
+        self.assertEqual(self.answers(), ["turn 1"])
+
+    def test_a_mention_written_during_a_run_is_not_lost_with_it(self):
+        self.ended(self.says("@claude a", "general"),
+                   when=lambda: self.says("@claude b")() or self.reported(activity=dict(general="working", website="queued")) or True)  # fmt: skip
+        self.run_responder(nothing)
+        self.assertEqual((self.answers("general"), self.answers()), ([LEFT], [LEFT]))
+
+    def test_a_server_that_takes_no_reports_loses_no_mention(self):
+        def ask(body):
+            if body["op"] == "responder":
+                raise ValueError("Unknown chat request.")
+            return self.ask(body)
+
+        def heard():
+            self.says("@claude b")()
+            return eventually(lambda: self.responder.unheard)
+
+        self.ended(self.says("@claude a", "general"), when=heard, ask=ask)
+        self.run_responder(nothing, ask=ask)
+        self.assertEqual((self.answers("general"), self.answers()), ([LEFT], [LEFT]))
 
     def test_what_is_reported_of_other_responders(self):
         # The session of another agent under this name is not this one's, nor is that of another group.
@@ -322,6 +377,18 @@ class StartingOver(Reporting):
         # What the app did so far is told of, and the mention that waited is answered.
         self.assertEqual(self.answers(), ["turn 1", NONE, "turn 1"])
         self.assertEqual(self.responder.activity, {})
+
+    @for_both
+    def test_it_gets_a_group_out_of_a_folder_that_does_not_come_back(self):
+        folder = self.work / "website"
+        for work in (nothing, self.app_turn):
+            self.prepare()
+            folder = self.work / "website"
+            folder.mkdir()
+            self.run_responder(self.says(f"@{self.name} a"), work, folder.rmdir, self.says(f"@{self.name} b"),
+                               lambda: self.assertEqual(self.answers()[-1], AWAY), self.new, nothing,
+                               lambda: self.assertIsNone(self.record()), self.says(f"@{self.name} c"))  # fmt: skip
+            self.assertEqual((self.answers()[-1], self.calls()[-1]["folder"]), ("turn 1", str(self.work)))
 
     def test_it_gets_a_group_out_of_a_session_that_cannot_be_read(self):
         self.run_responder(self.says("@claude a"))
@@ -625,9 +692,12 @@ class Away(unittest.TestCase):
             server.server_close()
 
     def test_a_proxy_without_its_server_is_a_server_that_is_away(self):
-        for status in (502, 503, 504):
-            with self.assertRaisesRegex(ConnectionError, str(status)):
+        for status in (500, 502, 503, 504, 507, 599):
+            with self.assertRaisesRegex(worker.ServerTrouble, str(status)):
                 self.answer(status, b"<html>Bad gateway</html>")
+        with self.assertRaisesRegex(worker.ServerTrouble, "^Too many messages.$"):
+            self.answer(429, b'{"detail": "Too many messages."}')
+        self.assertTrue(issubclass(worker.ServerTrouble, ConnectionError))
         # The proxy's own page can be cut as well.
         with self.assertRaisesRegex(ConnectionError, "502"):
             self.answer(502, b"<html>", 40)
@@ -641,7 +711,6 @@ class Away(unittest.TestCase):
             (400, b'{"detail": "Unknown chat request."}', "^Unknown chat request.$"),
             (403, b'{"error": "Registration revoked."}', "^Registration revoked.$"),
             (404, b"<html>", "^The server answered 404.$"),
-            (500, b"", "^The server answered 500.$"),
         ):
             with self.assertRaisesRegex(ValueError, why):
                 self.answer(status, text)

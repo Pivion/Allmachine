@@ -18,12 +18,14 @@ from tests.test_chat_sessions import (
     NOTE,
     ROOT,
     Responding,
+    Stop,
     alive,
     eventually,
     nothing,
 )
 
 OPEN = "(Still running in the Codex app, or waiting there for your approval. The answer will be in the app.)"
+REMOVED = "(Not run: the message was removed in the Codex app.)"
 SHUT = "(The command ended with status 1.)\n(The session is open in the Codex app. Close it there, or ask in the app.)"
 # A responder in a process of its own, on the test's chat.
 RESPONDER = """
@@ -46,7 +48,8 @@ class OpenApp(Responding):
     def setUp(self):
         super().setUp()
         self.assertEqual((worker.CHAT_TAKE, worker.CHAT_AGAIN, worker.CHAT_REPLY), (60, 60, 15))
-        for name, value in dict(CHAT_TAKE=0.3, CHAT_LOOK=0.02).items():
+        self.assertEqual((worker.CHAT_LIST, worker.CHAT_GONE), (5, 15))
+        for name, value in dict(CHAT_TAKE=0.3, CHAT_LOOK=0.02, CHAT_LIST=0.1, CHAT_GONE=0.3).items():
             patch = mock.patch.object(worker, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -175,10 +178,22 @@ class OpenApp(Responding):
         self.assertEqual(self.responder.activity, {})
 
     def test_taken_at_the_last_moment_counts_as_taken(self):
-        self.begin("late")
-        self.run_responder(self.says("@codex b"), lambda: self.later(200), nothing)
-        self.assertEqual((len(self.handed()), len(self.asked_for("thread/queue/delete"))), (1, 1))
-        self.assertEqual((self.answers(), self.notes()), (["turn 1", "from the app t2"], []))
+        for does in ("late", "later"):
+            self.prepare()
+            self.begin(does)
+            self.run_responder(self.says("@codex b"), lambda: self.later(200), nothing)
+            self.assertEqual((len(self.handed()), len(self.asked_for("thread/queue/delete"))), (1, 1))
+            self.assertEqual((self.answers(), self.notes()), (["turn 1", "from the app t2"], []), does)
+
+    def test_a_taken_message_may_show_a_moment_later(self):
+        self.begin("ignores")
+        self.turn = "t2"
+        follow = worker._CodexTurn(self.path, self.path.stat().st_size, "c1")
+        self.assertFalse(follow.shows())
+        item = dict(type="UserMessage", client_id="c1")
+        said = dict(type="event_msg", payload=dict(type="item_completed", turn_id="t2", item=item))
+        threading.Timer(0.1, lambda: self.app_writes(said)).start()
+        self.assertTrue(follow.shows())
 
     def test_a_turn_of_the_apps_own_comes_first(self):
         # Longer than a message may lie there while the app does nothing.
@@ -277,45 +292,148 @@ class OpenApp(Responding):
             self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 2"], []))
             self.assertIn(": @codex b\n", self.calls()[-1]["prompt"])
 
-    def test_a_message_taken_while_no_responder_runs_is_the_chats_own(self):
-        for does in ("unfinished", "ignores late"):
+    def app_says(self, text):
+        self.app_writes(dict(type="event_msg", payload=dict(type="task_complete", turn_id=self.turn, last_agent_message=text)))
+
+    def test_an_answer_that_nobody_waited_for_is_posted_once(self):
+        for ends in ("before", "after", "stale", "with more"):
+            self.prepare()
+            self.begin("unfinished")
+            self.turn = "t2"
+            self.respond(signal.SIGKILL, lambda: "t2" in self.path.read_text())
+            if ends in ("before", "with more"):
+                self.app_says("done\x1b it")
+                if ends == "with more":
+                    self.app_turn()
+                self.run_responder(nothing, nothing)
+                self.run_responder(nothing, lambda: self.later(200), nothing)
+                self.assertEqual(self.answers(), ["turn 1", "done it", *([NOTE] if ends == "with more" else [])])
+                self.assertEqual(self.record()["turns"][1], ["t2", 1])
+            else:
+                self.run_responder(nothing, nothing)
+                self.assertEqual(self.answers(), ["turn 1", OPEN], ends)
+                if ends == "stale":
+                    self.later(700)
+                self.run_responder(nothing, lambda: self.app_says("done"), nothing, lambda: self.later(200), nothing)
+                # Its answer is in the app, as was said, and it is no work of the app's own.
+                self.assertEqual((self.answers(), self.notes()), (["turn 1", OPEN], []), ends)
+                self.run_responder(self.app_turn, lambda: self.later(200), nothing)
+                self.assertEqual(self.answers()[2:], [NOTE])
+            self.assertEqual(set(self.record()) & {"running", "note", "quiet", "left"}, set())
+
+    def test_that_answer_is_posted_once_whenever_the_responder_ends(self):
+        def at_post(arrives):
+            def ask(body):
+                if body["op"] == "post":
+                    if arrives:
+                        self.ask(body)
+                    raise Stop
+                return self.ask(body)
+
+            return ask
+
+        for arrives in (False, True):
+            self.prepare()
+            self.begin("unfinished")
+            self.turn = "t2"
+            self.respond(signal.SIGKILL, lambda: "t2" in self.path.read_text())
+            self.app_says("done")
+            self.run_responder(ask=at_post(arrives))
+            self.run_responder(nothing, nothing)
+            self.assertEqual(self.answers(), ["turn 1", "done"], arrives)
+
+    def test_other_work_before_that_answer_is_told_of(self):
+        for done in (True, False):
+            self.prepare()
+            self.begin("unfinished")
+            self.respond(signal.SIGKILL, lambda: "t2" in self.path.read_text())
+            text = self.path.read_text()
+            at = text.index('{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t2"')
+            own = [json.dumps(dict(type="event_msg", payload=dict(type=t, turn_id="own"))) + "\n" for t in ("task_started", "task_complete")]
+            self.path.write_text(text[:at] + "".join(own) + text[at:])
+            self.turn = "t2"
+            if done:
+                self.app_says("done")
+            self.run_responder(nothing, nothing)
+            self.assertEqual(self.answers(), ["turn 1", ("done" if done else OPEN) + "\n" + NONE])
+            if not done:
+                # Also where the app rests for long before it goes on.
+                self.run_responder(lambda: self.later(700), nothing, lambda: self.app_says("x"), lambda: self.later(200), nothing)
+                self.assertEqual(len(self.answers()), 2)
+
+    def test_a_kill_before_the_queues_id_is_known_leaves_nothing_behind(self):
+        self.begin("silent ignores")
+        before = self.record()
+        # Someone else's message waits there too, and is on the first page.
+        other = dict(id="q0", input=[], clientUserMessageId="someone")
+        (self.home / "queue.json").write_text(json.dumps([other]))
+        self.respond(signal.SIGKILL, lambda: len(self.queue()) == 2)
+        self.assertNotIn("queued", self.running())
+        self.run_responder(nothing)
+        self.assertEqual((self.queue(), self.record(), self.answers()), ([other], before, ["turn 1"]))
+        self.assertEqual([p.get("cursor") for p in self.asked_for("thread/queue/list")], [None, "1"])
+
+    def test_a_message_the_person_removes_is_not_waited_for(self):
+        # Before the end of the wait, and just as it was to be withdrawn.
+        for does in ("removed", "vanishes"):
             self.prepare()
             self.begin(does)
-            self.turn = "t2"
-            self.respond(signal.SIGKILL, lambda does=does: self.running().get("queued") and (does[0] == "i" or "t2" in self.path.read_text()))
-            if does == "unfinished":
-                self.run_responder(nothing, self.says("@codex c"), lambda: self.assertEqual(self.responder.activity, dict(website="working")),
-                                   lambda: self.app_does("answers"), self.app_ends, nothing)  # fmt: skip
-                self.assertEqual(self.answers(), ["turn 1", "from the app t3"])
-            else:
-                # It is taken in the moment in which it is to be withdrawn.
-                self.run_responder(nothing, nothing)
-            self.assertEqual((self.queue(), self.notes()), ([], []))
-            self.assertNotIn("running", self.record())
-            self.assertEqual([turn for turn, _ in self.record()["turns"]][1], "t2")
+            before = self.record()
+            began = time.monotonic()
+            self.run_responder(self.agent_says("the news", "x"), self.says("@codex b"), nothing, lambda: self.later(61), nothing,
+                               more=("--run-timeout", "5"))  # fmt: skip
+            self.assertLess(time.monotonic() - began, 4)
+            self.assertEqual((self.answers(), self.record()), (["turn 1", REMOVED], before), does)
+            self.assertEqual(len(self.handed()), 1)
+            self.app_does("answers")
+            self.run_responder(self.says("@codex c"))
+            self.assertRegex(self.handed()[-1]["input"][0]["text"], r"\| .*: the news\n\| .*: @codex b\n")
 
-    def test_a_message_whose_id_was_never_known(self):
-        """The responder was killed after it asked, and before it was told."""
+    def test_one_removed_while_no_responder_runs(self):
+        self.begin("ignores")
+        before = self.record()
+        self.respond(signal.SIGKILL, lambda: self.running().get("queued"))
+        (self.home / "queue.json").write_text("[]")
+        self.run_responder(nothing, lambda: self.assertEqual(self.answers(), ["turn 1"]), lambda: self.later(16), nothing, nothing)
+        self.assertEqual((self.answers(), self.record()), (["turn 1", REMOVED], before))
+
+    def test_the_queue_is_not_asked_all_the_time(self):
+        self.begin("ignores")
+        with mock.patch.object(worker, "CHAT_LIST", 0.2):
+            self.run_responder(self.says("@codex b"))
+        self.assertEqual(len(self.asked_for("thread/queue/list")), 1)
+
+    def test_a_message_withdrawn_just_as_it_is_taken(self):
+        self.begin("ignores late")
+        self.respond(signal.SIGKILL, lambda: self.running().get("queued"))
+        self.run_responder(nothing, nothing, lambda: self.later(200), nothing)
+        self.assertEqual((self.queue(), self.notes(), self.answers()), ([], [], ["turn 1", "from the app t2"]))
+        self.assertNotIn("running", self.record())
+        self.assertEqual([turn for turn, _ in self.record()["turns"]][1], "t2")
+
+    def test_one_that_may_never_have_been_queued(self):
+        """The responder was killed before it was told that the message is queued."""
         for taken in (True, False):
             self.prepare()
             self.begin("answers")
-            record = self.record()
-            run = dict(ends=1, chats=1, process=0, after=2, undo=dict(given=1), client="c1", since=self.now())
-            worker.ChatSessions(self.state, "codex").put("website", dict(record, given=2, running=run))
-            item = dict(type="UserMessage", client_id="c1")
+            before = self.record()
+            run = dict(ends=1, chats=1, process=0, after=2, undo=dict(given=1, ahead=[]), client="c1", since=self.now())
+            worker.ChatSessions(self.state, "codex").put("website", dict(before, given=2, running=run))
 
-            def app(item=item, taken=taken):
+            def app(taken=taken):
+                self.assertIn("running", self.record())
                 if taken:
                     self.app_starts()
+                    item = dict(type="UserMessage", client_id="c1")
                     self.app_writes(dict(type="event_msg", payload=dict(type="item_completed", turn_id=self.turn, item=item)))
-                    self.app_ends()
+                    self.app_says("late")
 
-            self.run_responder(nothing, lambda: self.assertIn("running", self.record()), app, lambda: self.later(61), nothing,
-                               lambda: self.later(200), nothing)  # fmt: skip
-            self.assertEqual((self.answers(), self.notes()), (["turn 1"], []))
-            after = self.record()
-            self.assertEqual((after["given"], len(after["turns"])), (2, 2) if taken else (1, 1))
-            self.assertNotIn("running", after)
+            self.run_responder(nothing, app, lambda: self.later(16), nothing, lambda: self.later(200), nothing)
+            self.assertEqual((self.answers(), self.notes()), (["turn 1", *(["late"] if taken else [])], []))
+            if taken:
+                self.assertEqual((self.record()["given"], len(self.record()["turns"])), (2, 2))
+            else:
+                self.assertEqual(self.record(), before)
 
     def test_a_message_that_cannot_be_withdrawn_now_is_withdrawn_later(self):
         self.begin("ignores keeps")
@@ -343,9 +461,23 @@ class OpenApp(Responding):
             with patch:
                 self.run_responder(self.agent_says("the news", "x"), self.says("@codex b"), nothing)
             self.assertEqual(self.answers(), ["turn 1", SHUT], does)
-            if does not in ("ends", "silent"):  # Of those it is not known what became of the message.
-                self.assertEqual(self.record(), before, does)
+            self.assertEqual((self.record(), self.queue()), (before, []), does)
             self.handed()
+
+    def test_a_codex_that_lists_nothing_still_withdraws(self):
+        self.begin("ignores unlisted")
+        before = self.record()
+        self.run_responder(self.says("@codex b"), nothing)
+        self.assertEqual((self.answers(), self.queue(), self.record()), (["turn 1"], [], before))
+
+    def test_a_long_answer_that_nobody_waited_for_fits_a_message(self):
+        self.begin("unfinished")
+        self.turn = "t2"
+        self.respond(signal.SIGKILL, lambda: "t2" in self.path.read_text())
+        self.app_says("x" * 5000)
+        self.run_responder(nothing, nothing)
+        self.assertTrue(self.answers()[-1].endswith("x\n(Cut: the rest is in the session. Use Open session.)"))
+        self.assertEqual(len(self.answers()), 2)
 
     def test_a_record_that_cannot_be_saved_queues_nothing(self):
         self.begin("answers")
@@ -409,8 +541,7 @@ class OpenApp(Responding):
             self.run_responder(self.says("@codex b"))
         thread.join()
         self.assertLess(time.monotonic() - began, 4)
-        # The next start knows that there may be something.
-        self.assertIn("client", self.running())
+        self.assertEqual((self.queue(), self.running()), ([], {}))
         self.handed()
 
 

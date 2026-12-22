@@ -414,8 +414,8 @@ def app_server():
         return json.loads(waiting.read_text()) if waiting.exists() else []
 
     def take():
-        (item,) = queue()
-        queue([])
+        *others, item = queue()
+        queue(others)
         turn = f"t{path.read_text().count('task_started') + 1}"
         text = item["input"][0]["text"]
         said = [] if "unfinished" in does else [event("task_complete", turn, last_agent_message=f"from the app {turn}")]
@@ -447,18 +447,30 @@ def app_server():
             reply = dict(result=dict(queuedSubmission=dict(id="q1")))
             if "silent" in does:
                 continue
+        elif method == "thread/queue/list" and "unlisted" not in does:  # one to a page
+            at = int(params.get("cursor") or 0)
+            following = str(at + 1) if len(queue()) > at + 1 else None
+            reply = dict(result=dict(data=queue()[at:at + 1], nextCursor=following))
         elif method == "thread/queue/delete" and "keeps" not in does:
             if "late" in does:
                 take()
+            if "later" in does:  # it takes it now, and the file tells a moment after
+                item = queue()[-1]
+                queue([])
+                threading.Timer(0.15, lambda: (queue([item]), take())).start()
+            if "vanishes" in does:  # removed in the app just before
+                queue([])
             left = [item for item in queue() if item["id"] != params["queuedSubmissionId"]]
             reply = dict(result=dict(deleted=left != queue()))
             queue(left)
         print(json.dumps(dict(id=ask["id"], **reply)), flush=True)
         if method == "thread/queue/add" and queue():
-            if "busy" in does:
+            if "removed" in does:  # by the person, in the app
+                queue([])
+            elif "busy" in does:
                 write(path, event("task_started", "own"))
                 threading.Thread(target=busy, daemon=True).start()
-            elif not {"ignores", "late"} & set(does):
+            elif not {"ignores", "late", "later", "vanishes"} & set(does):
                 take()
 
 claude = name == "claude"
@@ -2239,9 +2251,9 @@ class Records(unittest.TestCase):
         for change in (dict(id=7), dict(agent=None), dict(folder=[]), dict(given="4"), dict(given=True), dict(given=-1),
                        dict(mark=1), dict(running=3), dict(running={}),
                        dict(running=dict(RUNNING, undo={})), dict(running=dict(RUNNING, ends="1")),
-                       *(dict(running=dict(RUNNING, **{key: []})) for key in ("client", "queued", "since", "over")),
+                       *(dict(running=dict(RUNNING, **{key: []})) for key in ("client", "queued", "since", "gone", "over")),
                        dict(broken=[1]), dict(noted=2),
-                       dict(note=["x"]), dict(ahead=[None]), dict(left="x"), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
+                       dict(note=["x"]), dict(ahead=[None]), dict(left="x"), dict(quiet=1), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
             path.write_text(json.dumps(dict(website=dict(self.good, **change), general=self.good)))
             self.assertEqual(self.sessions.get("website"), {}, change)
             self.assertEqual(self.sessions.get("general"), self.good)

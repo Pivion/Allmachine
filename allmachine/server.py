@@ -949,6 +949,7 @@ rm -f "$f"
                         if demo
                         else [],
                         can_download=sites.permits("client_access", user),
+                        can_chat=sites.permits("chat_access", user),
                         client_version=VERSION,
                         server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),

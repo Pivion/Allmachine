@@ -229,6 +229,8 @@ class Doors(unittest.TestCase):
     def test_nobody_gets_in_without_being_known(self):
         anyone = self.enterContext(TestClient(self.app, base_url=URL))
         self.assertEqual(anyone.get("/api/chat").status_code, 401)
+        # The dashboard shows its Chat link by this.
+        self.assertIs(self.admin.get("/api/state").json()["can_chat"], True)
         self.machine(dict(op="groups"), 403, key="w" * 43)
         self.machine(dict(op="groups"), 403, name="otherpc")
         self.machine(dict(op="groups"), 403, name="../x")
@@ -240,6 +242,7 @@ class Doors(unittest.TestCase):
         self.post("manage", dict(cred, op="create", role="viewer"))
         self.post("login", cred, who=viewer)
         self.assertEqual(viewer.get("/api/chat").status_code, 403)
+        self.assertIs(viewer.get("/api/state").json()["can_chat"], False)
         self.post("chat", dict(op="post", group="general", text="hello"), 403, viewer)
 
     def test_the_desktop_command_talks_over_the_desktop_tools_socket(self):

@@ -64,6 +64,8 @@ class Socket:
         self.sent.append(text)
 
     async def send_bytes(self, data):
+        # What a client's connection to the server accepts in one message.
+        assert len(data) <= 65536, len(data)
         self.frames(data)
 
     async def close(self, code=1000):
@@ -262,8 +264,31 @@ class PortTunnels(unittest.TestCase):
             conn.settimeout(5)
             conn.sendall(b"hello")
             self.assertEqual(conn.recv(100), b"desktop:hello")
+        # A large answer from a server that closes when it is done, like a download.
+        big = os.urandom(5 * 1024 * 1024)
+        source = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(source.close)
+
+        def download():
+            conn, _ = source.accept()
+            with conn:
+                conn.recv(100)
+                conn.sendall(big)
+
+        threading.Thread(target=download, daemon=True).start()
+        again = free_port()
+        more, state = self.command("share", str(source.getsockname()[1]), "alpha", "--remote", str(again))
+        self.opened(more, state)
+        with socket.create_connection(("127.0.0.1", again), 5) as conn:
+            conn.settimeout(20)
+            conn.sendall(b"GET")
+            got = bytearray()
+            while data := conn.recv(65536):
+                got += data
+        self.assertEqual(bytes(got), big)
+        self.assertFalse(state, state)
         # Closed from the dashboard: the command ends and the computer stops listening.
-        tunnel = self.broker.describe()["tunnels"][0]
+        tunnel = next(t for t in self.broker.describe()["tunnels"] if t["local"] == remote)
         self.assertEqual((tunnel["source"], tunnel["target"], tunnel["local"]), ("main", "alpha", remote))
         self.assertTrue(self.run_async(self.broker.close(tunnel["id"])))
         self.assertTrue(self.wait(lambda: result))

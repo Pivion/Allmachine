@@ -465,7 +465,8 @@ function Install-Allmachine {{
         $want = '{runtime["sha256"]}'
         $scripts = Join-Path $app 'venv\\Scripts'
         $mark = Join-Path $app 'venv\\runtime.txt'
-        if (-not $url) {{ return $false }}
+        # Installed from a runtime before: it has everything, whatever is offered now.
+        if (-not $url) {{ return (Test-Path $mark) }}
         # An environment made from Python earlier stays what it is.
         if ((Test-Path (Join-Path $scripts 'python.exe')) -and -not (Test-Path $mark)) {{ return $false }}
         if ((Test-Path $mark) -and ((Get-Content $mark -TotalCount 1) -eq $want)) {{ return $true }}

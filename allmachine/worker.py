@@ -526,6 +526,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
 # server even ones.
 TUNNEL_CONTROL, TUNNEL_OPEN, TUNNEL_DATA, TUNNEL_CLOSE, TUNNEL_WINDOW, TUNNEL_EOF = range(6)
 TUNNEL_WINDOW_SIZE = 1024 * 1024
+# A frame has to fit the 65536 bytes a client's connection to the server accepts.
+TUNNEL_CHUNK = 32768
 TUNNEL_DATAGRAM = 60000
 TUNNEL_IDLE = 120
 TUNNEL_STREAMS = 256
@@ -831,7 +833,7 @@ class TunnelEnd:
                     stream.ready.wait(5)
                 if stream.closed:
                     return
-                room = min(65536, stream.credit)
+                room = min(TUNNEL_CHUNK, stream.credit)
             try:
                 data = stream.sock.recv(room)
             except OSError:

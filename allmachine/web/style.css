@@ -409,7 +409,9 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .tunnel-rows{display:grid;gap:6px}
 .tunnel-rows .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .tunnel-machine button{justify-self:start}
-header a.button{padding:7px 13px;border:1px solid var(--line);border-radius:9px;text-decoration:none;color:inherit;background:white}
+/* A link beside buttons: the shared rule for buttons and links gives it their look and size. */
+header a.button{display:inline-block}
+header a.button[hidden]{display:none}
 .chat{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
 .chat header{gap:14px}
 .chat header a{color:inherit}

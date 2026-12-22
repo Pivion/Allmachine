@@ -138,7 +138,7 @@ Claude Desktop does not see turns the chat adds while it has the session open. T
 
 - A responder reports its name, group, agent kind and state about every 10 seconds, also while a run is in progress. The server keeps this in memory only, ties it to the origin it established itself, and treats it as offline after 30 seconds. The reply carries waiting requests: open, or new session.
 - A request names a responder and a group, never a command, path or session ID. The responder acts only on sessions it has recorded.
-- **Open session** needs chat access and access to that desktop or that computer's remote desktop. **New session** needs chat access. Only a person signed in to the dashboard can ask for either; no agent can.
+- **Open session** needs chat access and access to that desktop or that computer's remote desktop. **New session** needs chat access. Both are asked for through a dashboard session, never over the desktop tool or a computer's key. A cloud desktop at the Development control level has such a session and may use both: that level is meant to go beyond the ordinary limits (decided by the person on 2026-12-22).
 - A request is dropped if the responder does not fetch it within 30 seconds, and the page says so.
 - No cloud desktop gains the ability to set responders, and nothing changes in the control levels.
 

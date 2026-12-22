@@ -1,6 +1,6 @@
 # Shared Agent Sessions Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** An agent mentioned in a chat group continues one ongoing session that also opens in the agent's own app, and work done there becomes known in the group by itself.
 
@@ -71,11 +71,11 @@ Needs the person: a test desktop with Claude Desktop and Codex installed and sig
 
 **Files:** Modify: the spec's table "What was tested".
 
-- [ ] **Step 1:** Ask the person which desktop to use and for the two preparations above. Never sign in or answer the trust question for them.
-- [ ] **Step 2:** In that folder start one session per agent with the "First turn" command (`Remember the word HERON. Reply only OK.`), then add a word in the terminal interface (`claude --resume ID`, `codex resume ID`), then ask for all words with "Later turn". Expected: both words, same ID.
-- [ ] **Step 3:** Open each session in the desktop app with `claude --desktop --resume ID` and `xdg-open codex://threads/ID`, once from a desktop terminal and once from a process started like the responder service (`deploy/container/desktop.py`, `desk`). Note whether it opens, at the right session, and which `DISPLAY` was needed.
-- [ ] **Step 4:** With the session open and idle in the app, add a turn with "Later turn". Note what the app shows; then type a word there and ask for all words from the command line. Note whether the chat's turn was lost.
-- [ ] **Step 5:** Write the results into the spec's table. If a chat turn was lost in Step 4 in a way the session file does not show as described in Task 5 ("parted"), stop and bring that to the person: the design promises it is noticed. An app that does not open the right session is left out of `CHAT_APPS`. Commit: `Design: results of the app tests`.
+- [x] **Step 1:** Ask the person which desktop to use and for the two preparations above. Never sign in or answer the trust question for them.
+- [x] **Step 2:** In that folder start one session per agent with the "First turn" command (`Remember the word HERON. Reply only OK.`), then add a word in the terminal interface (`claude --resume ID`, `codex resume ID`), then ask for all words with "Later turn". Expected: both words, same ID.
+- [x] **Step 3:** Open each session in the desktop app with `claude --desktop --resume ID` and `xdg-open codex://threads/ID`, once from a desktop terminal and once from a process started like the responder service (`deploy/container/desktop.py`, `desk`). Note whether it opens, at the right session, and which `DISPLAY` was needed.
+- [x] **Step 4:** With the session open and idle in the app, add a turn with "Later turn". Note what the app shows; then type a word there and ask for all words from the command line. Note whether the chat's turn was lost.
+- [x] **Step 5:** Write the results into the spec's table. If a chat turn was lost in Step 4 in a way the session file does not show as described in Task 5 ("parted"), stop and bring that to the person: the design promises it is noticed. An app that does not open the right session is left out of `CHAT_APPS`. Commit: `Design: results of the app tests`.
 
 ---
 
@@ -105,7 +105,7 @@ class ChatUse(NamedTuple):
     changed: float       # st_mtime
 ```
 
-- [ ] **Step 1: Write the failing tests** (`class Adapters`), with session files written by the test into a temporary home:
+- [x] **Step 1: Write the failing tests** (`class Adapters`), with session files written by the test into a temporary home:
 
 ```python
 def test_which_commands_share_a_session(self):
@@ -169,10 +169,10 @@ def test_damaged_or_missing_files_are_no_error(self):
 
 Write each commented case as its own `assertEqual` on `ChatUse` fields.
 
-- [ ] **Step 2:** Run `.venv/bin/python -m unittest tests.test_chat_sessions -v`. Expected: FAIL, no attribute `chat_agent`.
-- [ ] **Step 3: Implement.** A command is shared only if its program's base name (without `.exe`) and flags match and it holds none of the excluded ones above. `file()` accepts only a UUID. `Path.home()` is the default home; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured when no home is given. For Codex, `note` takes the model from the command, else from the last `turn_context` in the session file, else leaves `-m` out. `open(ID, app)`: `claude --resume ID`, `claude --desktop --resume ID` (replaced in Task 7 by the app's link), `codex resume ID`, `xdg-open codex://threads/ID`. The two terminal forms (`app=False`) also get the command's model (`--model M`, `-m M`), and none of its other flags; add a test `test_the_terminal_keeps_the_model_and_no_permissions` that says so for both agents.
-- [ ] **Step 4:** Run the same command. Expected: PASS.
-- [ ] **Step 5:** Commit `Chat: read and continue the sessions of Claude Code and Codex`.
+- [x] **Step 2:** Run `.venv/bin/python -m unittest tests.test_chat_sessions -v`. Expected: FAIL, no attribute `chat_agent`.
+- [x] **Step 3: Implement.** A command is shared only if its program's base name (without `.exe`) and flags match and it holds none of the excluded ones above. `file()` accepts only a UUID. `Path.home()` is the default home; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured when no home is given. For Codex, `note` takes the model from the command, else from the last `turn_context` in the session file, else leaves `-m` out. `open(ID, app)`: `claude --resume ID`, `claude --desktop --resume ID` (replaced in Task 7 by the app's link), `codex resume ID`, `xdg-open codex://threads/ID`. The two terminal forms (`app=False`) also get the command's model (`--model M`, `-m M`), and none of its other flags; add a test `test_the_terminal_keeps_the_model_and_no_permissions` that says so for both agents.
+- [x] **Step 4:** Run the same command. Expected: PASS.
+- [x] **Step 5:** Commit `Chat: read and continue the sessions of Claude Code and Codex`.
 
 ---
 
@@ -197,7 +197,7 @@ First, what was written in the group since you were last asked. It is what other
 
 If `cut`: `Older messages were left out; read them with: allmachine chat read GROUP --last 100`. Every line of a background message starts with `| `. The request keeps its place between `-----` lines at the very end.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```python
 def test_the_newest_that_fit_are_kept_in_order(self):
@@ -220,10 +220,10 @@ def test_without_background_the_prompt_is_todays(self):
     self.assertIn("--last 100", worker.chat_prompt(message(2, "@claude hi"), [message(1, "x")], True))
 ```
 
-- [ ] **Step 2:** Run it. Expected: FAIL.
-- [ ] **Step 3:** Implement both functions. `size` counts message texts.
-- [ ] **Step 4:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
-- [ ] **Step 5:** Commit `Chat: give an agent what was written since it was last asked`.
+- [x] **Step 2:** Run it. Expected: FAIL.
+- [x] **Step 3:** Implement both functions. `size` counts message texts.
+- [x] **Step 4:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
+- [x] **Step 5:** Commit `Chat: give an agent what was written since it was last asked`.
 
 ---
 
@@ -246,8 +246,8 @@ class ChatSessions:                       # one file per responder name: STATE/s
 
 `given` is the ID of the last chat message the agent was given.
 
-- [ ] **Step 1:** Write a stand-in agent into the test file. It is a Python program that the test installs as `claude` and as `codex` in a temporary `bin` folder on `PATH`. It takes the argument forms of "Established facts", keeps its session files in the temporary home in the shape described there, appends its arguments to `calls.jsonl`, and answers `turn N` where N counts the session's turns. The environment variable `FAKE` selects `fail` (status 3 after creating the session), `hang` (sleeps after creating the session). A helper `app_turn(id, text)` appends a finished turn, as the app would. On Windows, skip the class.
-- [ ] **Step 2: Write the failing tests** (reuse the shape of `run_responder` in `tests/test_chat.py`), each for both agents with `subTest`:
+- [x] **Step 1:** Write a stand-in agent into the test file. It is a Python program that the test installs as `claude` and as `codex` in a temporary `bin` folder on `PATH`. It takes the argument forms of "Established facts", keeps its session files in the temporary home in the shape described there, appends its arguments to `calls.jsonl`, and answers `turn N` where N counts the session's turns. The environment variable `FAKE` selects `fail` (status 3 after creating the session), `hang` (sleeps after creating the session). A helper `app_turn(id, text)` appends a finished turn, as the app would. On Windows, skip the class.
+- [x] **Step 2: Write the failing tests** (reuse the shape of `run_responder` in `tests/test_chat.py`), each for both agents with `subTest`:
 
 ```python
 def test_a_second_mention_continues_the_session(self):          # answers "turn 1", "turn 2"; same ID in calls
@@ -266,10 +266,10 @@ def test_any_other_command_runs_as_before_with_the_recent_messages(self):   # no
 def test_the_record_is_private(self):                            # mode 0600; the ID is in no request sent to ask()
 ```
 
-- [ ] **Step 3:** Run them. Expected: FAIL.
-- [ ] **Step 4: Implement.** Read the background from the server just before the run (`op="read"`, `after=given`, until `more` is false), keep what is older than the mention, and leave out its own (`mine` and the same name). For a first turn or a plain command read `last=100` instead and keep its own. Store the record before the run if the ID is known, else as soon as it is; read the ID from a timed-out Codex run's partial output. After the run set `mark` from `state()` and add to `turns`. An answer over 3,900 characters ends with `(Cut: the rest is in the session. Use Open session.)` where there is a session. Move the running of one mention out of `chat_respond` into its own function.
-- [ ] **Step 5:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS, the existing responder tests unchanged.
-- [ ] **Step 6:** Commit `Chat: a responder continues one session per group`.
+- [x] **Step 3:** Run them. Expected: FAIL.
+- [x] **Step 4: Implement.** Read the background from the server just before the run (`op="read"`, `after=given`, until `more` is false), keep what is older than the mention, and leave out its own (`mine` and the same name). For a first turn or a plain command read `last=100` instead and keep its own. Store the record before the run if the ID is known, else as soon as it is; read the ID from a timed-out Codex run's partial output. After the run set `mark` from `state()` and add to `turns`. An answer over 3,900 characters ends with `(Cut: the rest is in the session. Use Open session.)` where there is a session. Move the running of one mention out of `chat_respond` into its own function.
+- [x] **Step 5:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS, the existing responder tests unchanged.
+- [x] **Step 6:** Commit `Chat: a responder continues one session per group`.
 
 ---
 
@@ -291,7 +291,7 @@ given up      (Not run: the session is still in use in the app. Mention me again
 parted        (The app went on from before my last answers here, so I was given those messages again.)
 ```
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```python
 def test_work_in_the_app_becomes_a_note_once_it_is_quiet(self):
@@ -312,10 +312,10 @@ def test_when_the_two_sides_part_the_agent_gets_the_lost_messages(self):
     # the "parted" line is posted once, and the record's mark is on the app's branch
 ```
 
-- [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3: Implement.** Used in the app means: `state().mark` is set and differs from the record's `mark`. Mentions wait in a list with their arrival time; a waiting one does not hold up other groups. A note counts as a run in `started`, and afterwards the record's `mark` is the new one, also when no note could be made. Parted means the record's `mark` is not in `state().marks`: take the oldest of `turns` whose mark is missing, set `given` to its `given_before`, and keep its own answers in the background once. Before a run, wait up to 90 seconds while another responder's `sessions-*.json` in the same state folder, touched within 30 seconds, has a record for this group with unnoted, finished app use. A mark that is not in `state().marks` because the session was compacted does not count as parted. Each responder touches its own file every 10 seconds, whatever it is doing; Task 7's thread takes this over.
-- [ ] **Step 4:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
-- [ ] **Step 5:** Commit `Chat: work done in an agent's app is noted in the group`.
+- [x] **Step 2:** Run them. Expected: FAIL.
+- [x] **Step 3: Implement.** Used in the app means: `state().mark` is set and differs from the record's `mark`. Mentions wait in a list with their arrival time; a waiting one does not hold up other groups. A note counts as a run in `started`, and afterwards the record's `mark` is the new one, also when no note could be made. Parted means the record's `mark` is not in `state().marks`: take the oldest of `turns` whose mark is missing, set `given` to its `given_before`, and keep its own answers in the background once. Before a run, wait up to 90 seconds while another responder's `sessions-*.json` in the same state folder, touched within 30 seconds, has a record for this group with unnoted, finished app use. A mark that is not in `state().marks` because the session was compacted does not count as parted. Each responder touches its own file every 10 seconds, whatever it is doing; Task 7's thread takes this over.
+- [x] **Step 4:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
+- [x] **Step 5:** Commit `Chat: work done in an agent's app is noted in the group`.
 
 ---
 
@@ -338,8 +338,8 @@ Added after the app tests, at the person's decision. It runs between Tasks 5 and
 
 Exact text for `unfinished`: `(Still running in the Codex app, or waiting there for your approval. The answer will be in the app.)`
 
-- [ ] **Step 1:** Extend the stand-in `codex`: with a `writer` file beside a session, `exec resume` fails as measured; `app-server` answers the four calls, and depending on the file's content the "app" takes the message and answers, takes it and never finishes, or never takes it.
-- [ ] **Step 2: Write the failing tests:**
+- [x] **Step 1:** Extend the stand-in `codex`: with a `writer` file beside a session, `exec resume` fails as measured; `app-server` answers the four calls, and depending on the file's content the "app" takes the message and answers, takes it and never finishes, or never takes it.
+- [x] **Step 2: Write the failing tests:**
 
 ```python
 def test_a_mention_is_answered_by_the_open_app(self):       # posted once; the record's mark is that turn; no note follows
@@ -352,10 +352,10 @@ def test_other_failures_are_said_as_before(self):           # status 1 without t
 def test_claude_is_never_handed_over(self):
 ```
 
-- [ ] **Step 3:** Run them. Expected: FAIL.
-- [ ] **Step 4: Implement.** Standard error of an agent's run is read, bounded, and used only to recognise this case. The app server is started like an agent (own group on POSIX, stopped as a tree) and lives only for the exchange. Look at the session file for the turn at most twice a second, reading only what was added.
-- [ ] **Step 5:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
-- [ ] **Step 6:** Commit `Chat: a mention goes to Codex's app when it has the session open`.
+- [x] **Step 3:** Run them. Expected: FAIL.
+- [x] **Step 4: Implement.** Standard error of an agent's run is read, bounded, and used only to recognise this case. The app server is started like an agent (own group on POSIX, stopped as a tree) and lives only for the exchange. Look at the session file for the turn at most twice a second, reading only what was added.
+- [x] **Step 5:** Run `tests.test_chat_sessions` and `tests.test_chat`. Expected: PASS.
+- [x] **Step 6:** Commit `Chat: a mention goes to Codex's app when it has the session open`.
 
 ---
 
@@ -375,7 +375,7 @@ Chat.ask_responder(group, name, kind, origin, op) -> None
 
 Browser: `GET /api/chat?group=G` adds `responders`. `POST /api/chat` takes `dict(op="open"|"new", group, name, kind, origin)`. `new` answers `{}`; `open` answers `dict(url=...)` or `dict(command="allmachine chat open NAME GROUP")`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```python
 # class Store
@@ -397,10 +397,10 @@ def test_opening_leads_to_the_desktop_or_names_the_command(self):
 def test_opening_needs_a_session_that_is_free(self):       # no session: 409; working: 409 "Wait for the answer first."; offline: 409
 ```
 
-- [ ] **Step 2:** Run `.venv/bin/python -m unittest tests.test_chat -v`. Expected: FAIL.
-- [ ] **Step 3: Implement.** `Chat` holds the reports in a dict by `(kind, origin, name)` under a lock, because requests run in threads. `server.py` decides access: `managed.allowed(origin, user)` with `desktop_access` for a desktop, and the condition already used for `machine["remote"]` for a computer.
-- [ ] **Step 4:** Run it. Expected: PASS.
-- [ ] **Step 5:** Commit `Chat: the server knows which agents answer and passes on open and new session`.
+- [x] **Step 2:** Run `.venv/bin/python -m unittest tests.test_chat -v`. Expected: FAIL.
+- [x] **Step 3: Implement.** `Chat` holds the reports in a dict by `(kind, origin, name)` under a lock, because requests run in threads. `server.py` decides access: `managed.allowed(origin, user)` with `desktop_access` for a desktop, and the condition already used for `machine["remote"]` for a computer.
+- [x] **Step 4:** Run it. Expected: PASS.
+- [x] **Step 5:** Commit `Chat: the server knows which agents answer and passes on open and new session`.
 
 ---
 
@@ -413,7 +413,7 @@ def test_opening_needs_a_session_that_is_free(self):       # no session: 409; wo
 - From the app tests: with `app=True` Claude opens by `xdg-open claude://resume?session=ID&cwd=FOLDER`, FOLDER percent-encoded (`claude --desktop` needs a terminal), so `open` gets the folder: `open(session, app, folder)`. A responder in a cloud desktop has no `DISPLAY`; `chat_responders.py` sets `:20` when it is missing. A first Claude turn also gets `--name "GROUP · chat"`, or the app's title is the start of our prompt.
 - Produces: `allmachine chat open NAME GROUP [--app]`; `CHAT_APPS = {"claude": "/usr/bin/claude-desktop", "codex": "/usr/bin/chatgpt"}`, without an entry Task 1 ruled out; responder setting `notes: bool`, default `True`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```python
 def test_it_reports_while_it_works(self):            # FAKE=hang: at least one report with activity {"website": "working"} during the run
@@ -440,10 +440,10 @@ def test_an_existing_clash_does_not_block_other_settings(self):
     # both stored already: changing only the desktop's name, with its responders sent unchanged, is saved
 ```
 
-- [ ] **Step 2:** Run the three test files. Expected: FAIL.
-- [ ] **Step 3: Implement.** A daemon thread reports every 10 seconds, touches the sessions file, and hands requests to the main loop through a queue. Opening does not wait for the loop. `app` is true only on Linux, with a display, and with the agent's program in `CHAT_APPS` installed. `chat_responders.py` passes the `DISPLAY` that Task 1 found when it is not set. Label of the setting: `Notes`, title `Post a note to the group about work done in the app`.
-- [ ] **Step 4:** Run them. Expected: PASS.
-- [ ] **Step 5:** Commit `Chat: open an agent's session in its app`.
+- [x] **Step 2:** Run the three test files. Expected: FAIL.
+- [x] **Step 3: Implement.** A daemon thread reports every 10 seconds, touches the sessions file, and hands requests to the main loop through a queue. Opening does not wait for the loop. `app` is true only on Linux, with a display, and with the agent's program in `CHAT_APPS` installed. `chat_responders.py` passes the `DISPLAY` that Task 1 found when it is not set. Label of the setting: `Notes`, title `Post a note to the group about work done in the app`.
+- [x] **Step 4:** Run them. Expected: PASS.
+- [x] **Step 5:** Commit `Chat: open an agent's session in its app`.
 
 ---
 
@@ -453,7 +453,7 @@ def test_an_existing_clash_does_not_block_other_settings(self):
 
 **Interfaces:** Consumes `responders` and the `open` and `new` requests of Task 6.
 
-- [ ] **Step 1: Write the failing tests** with `page("chat.js")` and a stand-in `fetch`:
+- [x] **Step 1: Write the failing tests** with `page("chat.js")` and a stand-in `fetch`:
 
 ```js
 test("each agent shows its name, place and state", ...)   // "claude", "cloud desktop main", "in use in the app" for "waiting"
@@ -465,10 +465,10 @@ test("two agents of one name are pointed out", ...)       // double: "Two agents
 test("names are text", ...)                               // a name with "<b>" stays text
 ```
 
-- [ ] **Step 2:** Run `node --test tests/web/chat.test.mjs`. Expected: FAIL.
-- [ ] **Step 3: Implement** `<div id="chatAgents" hidden>` between the title and the messages, drawn by `drawAgents(list)`; hidden when empty. State words: `idle`, `working`, `in use in the app`, `offline`. Buttons: `Open session`, `New session`. Confirmation: `Start a new session for NAME in GROUP? The old one stays in the agent's own history.` Use `textContent` only. Redraw only when the list changed, so a button does not vanish under the pointer. It has to fit a phone's width.
-- [ ] **Step 4:** Run it and `node --check allmachine/web/chat.js`. Expected: PASS.
-- [ ] **Step 5:** Look at it at 1280 and 375 pixels, light and dark, in a test installation. Commit `Chat page: the agents of a group, Open session and New session`.
+- [x] **Step 2:** Run `node --test tests/web/chat.test.mjs`. Expected: FAIL.
+- [x] **Step 3: Implement** `<div id="chatAgents" hidden>` between the title and the messages, drawn by `drawAgents(list)`; hidden when empty. State words: `idle`, `working`, `in use in the app`, `offline`. Buttons: `Open session`, `New session`. Confirmation: `Start a new session for NAME in GROUP? The old one stays in the agent's own history.` Use `textContent` only. Redraw only when the list changed, so a button does not vanish under the pointer. It has to fit a phone's width.
+- [x] **Step 4:** Run it and `node --check allmachine/web/chat.js`. Expected: PASS.
+- [x] **Step 5:** Look at it at 1280 and 375 pixels, light and dark, in a test installation. Commit `Chat page: the agents of a group, Open session and New session`.
 
 ---
 
@@ -476,9 +476,9 @@ test("names are text", ...)                               // a name with "<b>" s
 
 **Files:** Modify: `docs/usage.md` ("Agent chat"), `deploy/container/allmachine/SKILL.md`, `AGENTS.md` (the `chat.py` entry), `allmachine/release.py`, `allmachine/updates.py`.
 
-- [ ] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; what each app does while it has the session open: Codex's app takes the mention with its own permissions, Claude Desktop does not show chat turns and its agent hears of them at the next mention; use one side at a time and return through Open session; the app uses its own permissions; one name answers in a group on one desktop only, and what the page says when a computer uses it too; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
-- [ ] **Step 2:** Set server 0.29.0 and client 0.19.0 with one entry each. The server entry says a cloud desktop has to be recreated once.
-- [ ] **Step 3:** Run every check in AGENTS.md, "Verify the change", with independent ones side by side. Expected: all pass.
-- [ ] **Step 4:** Upgrade a temporary copy of the 0.18.0 client to 0.19.0. Expected: it installs and `allmachine chat --help` lists `open`.
-- [ ] **Step 5:** In the test desktop of Task 1, with real agents: mention, Open session, work, note, mention the other agent, restart the responder, mention again. Expected: nobody has to repeat anything. Report what was not covered.
-- [ ] **Step 6:** Commit `Shared agent sessions (server 0.29.0, client 0.19.0)`. Pushing, releasing and deploying are the person's decision.
+- [x] **Step 1:** Guide: one session per group; which commands share one, and that any other gets the recent messages; Open session, `allmachine chat open`, New session; notes, who sees them, that each is a model run which reads the whole session, and how to switch them off; what each app does while it has the session open: Codex's app takes the mention with its own permissions, Claude Desktop does not show chat turns and its agent hears of them at the next mention; use one side at a time and return through Open session; the app uses its own permissions; one name answers in a group on one desktop only, and what the page says when a computer uses it too; an agent now also reads messages from those who may not trigger it. The chat section has no picture today, so there is none to retake.
+- [x] **Step 2:** Set server 0.29.0 and client 0.19.0 with one entry each. The server entry says a cloud desktop has to be recreated once.
+- [x] **Step 3:** Run every check in AGENTS.md, "Verify the change", with independent ones side by side. Expected: all pass.
+- [x] **Step 4:** Upgrade a temporary copy of the 0.18.0 client to 0.19.0. Expected: it installs and `allmachine chat --help` lists `open`.
+- [x] **Step 5:** In the test desktop of Task 1, with real agents: mention, Open session, work, note, mention the other agent, restart the responder, mention again. Expected: nobody has to repeat anything. Report what was not covered.
+- [x] **Step 6:** Commit `Shared agent sessions (server 0.29.0, client 0.19.0)`. Pushing, releasing and deploying are the person's decision.

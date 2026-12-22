@@ -205,5 +205,187 @@ class PortableClient(unittest.TestCase):
             run.assert_not_called()
 
 
+class Picture:
+    """A stand-in desktop: a picture that can change, and a record of input."""
+
+    def __init__(self, width=64, height=96):
+        self.width, self.height = width, height
+        self.pixels = bytearray(bytes([10, 20, 30, 0]) * (width * height))
+        self.events = []
+
+    def size(self):
+        return self.width, self.height
+
+    def grab(self):
+        return bytes(self.pixels)
+
+    def key(self, down, keysym):
+        self.events.append(("key", down, keysym))
+
+    def pointer(self, mask, x, y):
+        self.events.append(("pointer", mask, x, y))
+
+
+class ScreenProtocol(unittest.TestCase):
+    """The viewer's side of the conversation, played by the test."""
+
+    def setUp(self):
+        import queue
+        import threading
+        import zlib
+
+        from allmachine import client
+
+        self.client = client
+        self.screen = Picture()
+        self.inbox, self.sent = queue.Queue(), bytearray()
+        self.stop = threading.Event()
+        self.unpack = zlib.decompressobj()
+        self.lock = threading.Lock()
+
+        def receive(wait):
+            try:
+                return self.inbox.get(timeout=wait)
+            except queue.Empty:
+                return None
+
+        def send(data):
+            with self.lock:
+                self.sent += data
+
+        self.session = client.RfbSession(self.screen, receive, send, self.stop.is_set)
+        self.error = []
+
+        def run():
+            try:
+                self.session.run()
+            except Exception as exc:
+                self.error.append(exc)
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.stop.set()
+        self.thread.join(5)
+
+    def read(self, count, wait=5):
+        import time
+
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            with self.lock:
+                if len(self.sent) >= count:
+                    data = bytes(self.sent[:count])
+                    del self.sent[:count]
+                    return data
+            time.sleep(0.01)
+        self.fail(f"The screen server sent {len(self.sent)} of {count} bytes. {self.error}")
+
+    def connect(self, red_first=True, zlib=True):
+        self.assertEqual(self.read(12), b"RFB 003.008\n")
+        self.inbox.put(b"RFB 003.008\n")
+        self.assertEqual(self.read(2), b"\x01\x01")  # One way in: no password.
+        self.inbox.put(b"\x01")
+        self.assertEqual(self.read(4), bytes(4))
+        self.inbox.put(b"\x01")
+        head = self.read(24)
+        self.assertEqual((int.from_bytes(head[:2], "big"), int.from_bytes(head[2:4], "big")), (64, 96))
+        self.assertEqual(self.read(int.from_bytes(head[20:24], "big")), b"Windows desktop")
+        shifts = (0, 8, 16) if red_first else (16, 8, 0)
+        self.inbox.put(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, *shifts, 0, 0, 0]))
+        wanted = ([6] if zlib else []) + [0, -223]
+        self.inbox.put(
+            bytes([2, 0]) + len(wanted).to_bytes(2, "big")
+            + b"".join(w.to_bytes(4, "big", signed=True) for w in wanted)
+        )  # fmt: skip
+
+    def ask(self, incremental):
+        self.inbox.put(bytes([3, incremental]) + bytes(4) + (64).to_bytes(2, "big") + (96).to_bytes(2, "big"))
+
+    def rects(self):
+        head = self.read(4)
+        self.assertEqual(head[0], 0)
+        found = []
+        for _ in range(int.from_bytes(head[2:4], "big")):
+            box = self.read(12)
+            x, y, w, h = (int.from_bytes(box[i : i + 2], "big") for i in (0, 2, 4, 6))
+            kind = int.from_bytes(box[8:12], "big", signed=True)
+            data = b""
+            if kind == 6:
+                data = self.unpack.decompress(self.read(int.from_bytes(self.read(4), "big")))
+            elif kind == 0:
+                data = self.read(w * h * 4)
+            found.append((x, y, w, h, kind, data))
+        return found
+
+    def test_the_whole_screen_then_only_what_changed(self):
+        self.connect()
+        self.ask(0)
+        (x, y, w, h, kind, data), = self.rects()
+        self.assertEqual((x, y, w, h, kind), (0, 0, 64, 96, 6))
+        # The viewer asked for red first; the desktop gives blue first.
+        self.assertEqual(data, bytes([30, 20, 10, 0]) * (64 * 96))
+        # Nothing changed: an incremental request waits and is not answered.
+        self.ask(1)
+        import time
+
+        time.sleep(0.4)
+        self.assertEqual(len(self.sent), 0)
+        # One pixel in the second band of rows changes.
+        offset = (40 * 64 + 5) * 4
+        self.screen.pixels[offset : offset + 4] = bytes([1, 2, 3, 0])
+        (x, y, w, h, kind, data), = self.rects()
+        self.assertEqual((x, y, w, h), (0, 32, 64, 32))
+        self.assertEqual(data[(8 * 64 + 5) * 4 :][:4], bytes([3, 2, 1, 0]))
+
+    def test_keys_and_pointer_reach_the_desktop(self):
+        self.connect()
+        self.inbox.put(bytes([4, 1, 0, 0]) + (0xFF0D).to_bytes(4, "big"))
+        self.inbox.put(bytes([5, 1]) + (300).to_bytes(2, "big") + (40).to_bytes(2, "big"))
+        self.inbox.put(bytes([6, 0, 0, 0]) + (5).to_bytes(4, "big") + b"hello")
+        self.inbox.put(bytes([4, 0, 0, 0]) + (0x61).to_bytes(4, "big"))
+        import time
+
+        end = time.monotonic() + 5
+        while len(self.screen.events) < 3 and time.monotonic() < end:
+            time.sleep(0.01)
+        # Text copied in the viewer is skipped, not typed or stored.
+        self.assertEqual(
+            self.screen.events, [("key", True, 0xFF0D), ("pointer", 1, 300, 40), ("key", False, 0x61)]
+        )
+
+    def test_without_compression_and_blue_first_the_picture_goes_as_it_is(self):
+        self.connect(red_first=False, zlib=False)
+        self.ask(0)
+        (x, y, w, h, kind, data), = self.rects()
+        self.assertEqual((kind, data[:4]), (0, bytes([10, 20, 30, 0])))
+
+    def test_a_new_screen_size_is_announced_before_the_new_picture(self):
+        self.connect()
+        self.ask(0)
+        self.rects()
+        self.screen.width, self.screen.height = 32, 64
+        self.screen.pixels = bytearray(bytes([9, 9, 9, 0]) * (32 * 64))
+        self.ask(1)
+        resize, picture = self.rects()
+        self.assertEqual((resize[2], resize[3], resize[4]), (32, 64, -223))
+        self.assertEqual((picture[2], picture[3], len(picture[5])), (32, 64, 32 * 64 * 4))
+
+    def test_a_viewer_that_asks_for_something_else_is_let_go(self):
+        self.connect()
+        self.inbox.put(bytes([0, 0, 0, 0, 16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0]))
+        self.thread.join(5)
+        self.assertEqual(len(self.error), 1)
+        self.assertIn("picture format", str(self.error[0]))
+
+    def test_special_keys_map_to_windows_keys(self):
+        keys = self.client.RFB_KEYS
+        self.assertEqual((keys[0xFF0D], keys[0xFF1B], keys[0xFFBE], keys[0xFFC9]), (0x0D, 0x1B, 0x70, 0x7B))
+        self.assertEqual((keys[0xFFE3], keys[0xFFE9], keys[0xFF51]), (0xA2, 0xA4, 0x25))
+        self.assertTrue(self.client.RFB_MODIFIERS <= set(keys.values()))
+
+
 if __name__ == "__main__":
     unittest.main()

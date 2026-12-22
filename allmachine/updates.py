@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.11.0",
+        (
+            "Remote desktop on Windows: authorized dashboard users can view and control this PC's screen. The client serves the screen itself, so nothing else has to be installed.",
+        ),
+    ),
     (
         "0.10.0",
         (

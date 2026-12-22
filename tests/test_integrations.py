@@ -264,9 +264,9 @@ class IntegrationTests(unittest.TestCase):
         claim = dict(code=data.pop("code"), setup={k: v for k, v in data.items() if k != "server"})
         self.assertEqual(self.post("device-enroll", claim, who=self.browser)["id"], "new-machine")
         # What Windows cannot do yet is not offered.
-        other = dict(self.profile(desktop=True), id="another")
-        self.post("install-link", dict(kind="windows", setup=other), 400)
-        self.download(dict(kind="windows", setup=dict(self.profile(terminal=True), id="another")))
+        # The terminal and desktop sharing can be asked for, unlike on a headless server.
+        both = dict(self.profile(terminal=True, desktop=True), id="another")
+        self.download(dict(kind="windows", setup=both))
 
     def test_install_authority_and_expiry(self):
         self.operator()

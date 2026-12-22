@@ -2314,6 +2314,9 @@ def install_ubuntu_vnc():
 
 
 def screen_requirements():
+    if WINDOWS:
+        # The client serves the screen itself; only the connection is needed.
+        return [] if websocket_client() else ["websockets"]
     missing = []
     if not screen_server():
         if cosmic_session():
@@ -2469,7 +2472,51 @@ class ScreenShare:
                     pass
                 thread.join(3)
 
+    def serve_windows(self, machine, cert, notify):
+        """Share this Windows desktop: the client answers the viewer itself."""
+        while not self.stop_event.is_set():
+            screen = None
+            try:
+                with folder_connection(machine["server"], cert, "/api/screen") as ws:
+                    ws.send(json.dumps(dict(machine=machine["machine"], key=machine["token"])))
+                    if ws.recv(timeout=8) != "ready":
+                        raise ValueError("Desktop registration was refused.")
+                    notify("Ready · Waiting for a dashboard viewer")
+                    started = False
+                    while not self.stop_event.is_set():
+                        try:
+                            started = ws.recv(timeout=1) == "start"
+                            break
+                        except TimeoutError:
+                            continue
+                    if started and not self.stop_event.is_set():
+                        notify("Viewer connected · Disable remote desktop to disconnect")
+                        screen = WindowsScreen()
+
+                        def receive(wait, ws=ws):
+                            try:
+                                data = ws.recv(timeout=wait)
+                            except TimeoutError:
+                                return None
+                            return data if isinstance(data, bytes) else None
+
+                        RfbSession(screen, receive, ws.send, self.stop_event.is_set).run()
+            except (ValueError, PermissionError) as exc:
+                if "refused" in str(exc) or isinstance(exc, PermissionError):
+                    raise
+                notify(str(exc))
+            except Exception:
+                if not self.stop_event.is_set():
+                    notify("Reconnecting desktop · Check server access and registration")
+            finally:
+                if screen:
+                    # A key or button the viewer still held must not stay down.
+                    screen.release()
+            self.stop_event.wait(2)
+
     def serve(self, machine, cert, notify):
+        if WINDOWS:
+            return self.serve_windows(machine, cert, notify)
         url = address(machine["server"])
         target = urlsplit(url)
         context = trusted_context(cert) if cert else ssl.create_default_context()
@@ -2579,3 +2626,318 @@ class ScreenShare:
                     self.process.kill()
                     self.process.wait()
                 reader.join(timeout=1)
+
+
+# Remote desktop on Windows. There is no screen server to start here: the
+# client speaks the viewer's protocol (RFB, as noVNC does) itself, straight
+# over the connection the dashboard opened. Nothing listens anywhere.
+RFB_KEYS = {
+    0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF8D: 0x0D, 0xFF1B: 0x1B, 0xFF63: 0x2D,
+    0xFFFF: 0x2E, 0xFF50: 0x24, 0xFF57: 0x23, 0xFF55: 0x21, 0xFF56: 0x22, 0xFF51: 0x25,
+    0xFF52: 0x26, 0xFF53: 0x27, 0xFF54: 0x28, 0xFFE1: 0xA0, 0xFFE2: 0xA1, 0xFFE3: 0xA2,
+    0xFFE4: 0xA3, 0xFFE9: 0xA4, 0xFFEA: 0xA5, 0xFE03: 0xA5, 0xFFE7: 0x5B, 0xFFE8: 0x5C,
+    0xFFEB: 0x5B, 0xFFEC: 0x5C, 0xFFE5: 0x14, 0xFF67: 0x5D, 0xFF61: 0x2C, 0xFF13: 0x13,
+    0xFF14: 0x91, 0xFF7F: 0x90,
+    **{0xFFBE + i: 0x70 + i for i in range(12)},
+    **{0xFFB0 + i: 0x60 + i for i in range(10)},
+}  # fmt: skip
+# Keys Windows tells apart from their number pad twins by an extra flag.
+RFB_EXTENDED = {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0xA3, 0xA5, 0x5B, 0x5C, 0x5D}
+RFB_MODIFIERS = {0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C}
+RFB_BAND = 32
+RFB_CHUNK = 256 * 1024
+
+
+class RfbSession:
+    """One viewer's session: sends what changed on the screen, takes keys and pointer.
+
+    screen gives the picture and takes the input, so the protocol can be
+    tested without a Windows desktop: size() -> (width, height), grab() ->
+    the pixels as blue, green, red, unused bytes from the top row down,
+    pointer(mask, x, y) and key(down, keysym).
+    """
+
+    def __init__(self, screen, receive, send, stopped):
+        self.screen, self.receive, self.send, self.stopped = screen, receive, send, stopped
+        self.pending = b""
+        self.swap = False  # The viewer wants red first; Windows gives blue first.
+        self.zlib = False
+        self.resizable = False
+        self.wanted = None  # None, "changes" or "all"
+        self.shown = None
+        self.size = None
+        import zlib
+
+        self.packer = zlib.compressobj(1)
+
+    def take(self, count, wait=None):
+        """The next count bytes from the viewer, or None when wait ran out first."""
+        deadline = None if wait is None else time.monotonic() + wait
+        while len(self.pending) < count:
+            if self.stopped():
+                raise ConnectionError("stopped")
+            data = self.receive(0.05 if wait is not None else 0.5)
+            if data:
+                self.pending += data
+            elif deadline is not None and time.monotonic() >= deadline and not self.pending:
+                return None
+        data, self.pending = self.pending[:count], self.pending[count:]
+        return data
+
+    def write(self, data):
+        for start in range(0, len(data), RFB_CHUNK):
+            self.send(data[start : start + RFB_CHUNK])
+
+    def greet(self):
+        self.write(b"RFB 003.008\n")
+        if not self.take(12).startswith(b"RFB 003."):
+            raise ValueError("Unexpected viewer.")
+        # No password here: the dashboard already decided who may connect.
+        self.write(b"\x01\x01")
+        if self.take(1) != b"\x01":
+            raise ValueError("Unexpected viewer.")
+        self.write(b"\x00\x00\x00\x00")
+        self.take(1)
+        self.size = self.screen.size()
+        name = b"Windows desktop"
+        self.write(
+            self.size[0].to_bytes(2, "big")
+            + self.size[1].to_bytes(2, "big")
+            # 32 bits a pixel, 24 used, little-endian, true colour, blue lowest.
+            + bytes([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])
+            + len(name).to_bytes(4, "big")
+            + name
+        )
+
+    def handle(self, kind):
+        if kind == 0:
+            fmt = self.take(19)[3:]
+            if fmt[0] != 32 or not fmt[3] or fmt[2]:
+                raise ValueError("The viewer asked for a picture format this PC cannot send.")
+            shifts = tuple(fmt[10:13])
+            if shifts not in ((16, 8, 0), (0, 8, 16)):
+                raise ValueError("The viewer asked for a picture format this PC cannot send.")
+            self.swap = shifts == (0, 8, 16)
+        elif kind == 2:
+            count = int.from_bytes(self.take(3)[1:], "big")
+            wanted = [
+                int.from_bytes(self.take(4), "big", signed=True) for _ in range(min(count, 512))
+            ]
+            self.zlib = 6 in wanted
+            self.resizable = -223 in wanted
+        elif kind == 3:
+            incremental = self.take(9)[0]
+            if self.wanted != "all":
+                # Everything, when asked for it or when nothing was shown yet.
+                self.wanted = "changes" if incremental and self.shown is not None else "all"
+        elif kind == 4:
+            data = self.take(7)
+            self.screen.key(bool(data[0]), int.from_bytes(data[3:], "big"))
+        elif kind == 5:
+            data = self.take(5)
+            self.screen.pointer(
+                data[0], int.from_bytes(data[1:3], "big"), int.from_bytes(data[3:5], "big")
+            )
+        elif kind == 6:
+            length = int.from_bytes(self.take(7)[3:], "big")
+            if length > 1024 * 1024:
+                raise ValueError("Unexpected viewer.")
+            self.take(length)  # Text copied in the viewer is not taken over.
+        else:
+            raise ValueError("Unexpected viewer.")
+
+    def rectangle(self, picture, width, top, bottom):
+        raw = picture[top * width * 4 : bottom * width * 4]
+        if self.swap:
+            raw = bytearray(raw)
+            raw[0::4], raw[2::4] = raw[2::4], raw[0::4]
+        head = (
+            (0).to_bytes(2, "big")
+            + top.to_bytes(2, "big")
+            + width.to_bytes(2, "big")
+            + (bottom - top).to_bytes(2, "big")
+        )
+        if not self.zlib:
+            return head + (0).to_bytes(4, "big") + bytes(raw)
+        import zlib
+
+        packed = self.packer.compress(bytes(raw)) + self.packer.flush(zlib.Z_SYNC_FLUSH)
+        return head + (6).to_bytes(4, "big") + len(packed).to_bytes(4, "big") + packed
+
+    def update(self):
+        """Send what the viewer asked for, if there is something to send."""
+        size = self.screen.size()
+        picture = self.screen.grab()
+        width, height = size
+        if not picture or len(picture) != width * height * 4:
+            return
+        rects = []
+        if size != self.size:
+            if not self.resizable:
+                raise ValueError("The screen size changed. Connect again.")
+            self.size, self.shown, self.wanted = size, None, "all"
+            rects.append(
+                bytes(4) + width.to_bytes(2, "big") + height.to_bytes(2, "big")
+                + (-223).to_bytes(4, "big", signed=True)
+            )  # fmt: skip
+        old = None if self.wanted == "all" else self.shown
+        start = None
+        row = width * 4
+        for top in range(0, height + RFB_BAND, RFB_BAND):
+            bottom = min(top + RFB_BAND, height)
+            changed = top < height and (
+                old is None or picture[top * row : bottom * row] != old[top * row : bottom * row]
+            )
+            if changed and start is None:
+                start = top
+            # Neighbouring changed bands go as one rectangle, up to a size
+            # that still packs into a few messages.
+            if start is not None and (not changed or top - start >= 256):
+                rects.append(self.rectangle(picture, width, start, min(top, height)))
+                start = top if changed else None
+        if not rects:
+            return
+        self.shown, self.wanted = picture, None
+        self.write(b"\x00\x00" + len(rects).to_bytes(2, "big") + b"".join(rects))
+
+    def run(self):
+        self.greet()
+        last = 0
+        while not self.stopped():
+            kind = self.take(1, wait=0.04)
+            if kind is not None:
+                self.handle(kind[0])
+                continue
+            if self.wanted and time.monotonic() - last >= 0.08:
+                self.update()
+                last = time.monotonic()
+
+
+class WindowsScreen:
+    """The signed-in person's Windows desktop: its picture, and input into it."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.c, self.w = ctypes, wintypes
+        self.user, self.gdi = ctypes.windll.user32, ctypes.windll.gdi32
+        self.user.GetDC.restype = wintypes.HDC
+        self.gdi.CreateCompatibleDC.restype = wintypes.HDC
+        self.gdi.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        self.gdi.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        self.gdi.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        self.gdi.SelectObject.restype = wintypes.HGDIOBJ
+        self.gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        self.gdi.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        self.gdi.DeleteDC.argtypes = [wintypes.HDC]
+        self.gdi.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]  # fmt: skip
+        self.gdi.GetDIBits.argtypes = [
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+        ]  # fmt: skip
+        self.user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        try:
+            # Real pixels, not ones scaled for a high-resolution display.
+            self.user.SetProcessDPIAware()
+        except (AttributeError, OSError):
+            pass
+        self.buttons = 0
+        self.held = set()
+
+    def size(self):
+        return self.user.GetSystemMetrics(0), self.user.GetSystemMetrics(1)
+
+    def grab(self):
+        c = self.c
+        width, height = self.size()
+        screen = self.user.GetDC(None)
+        memory = self.gdi.CreateCompatibleDC(screen)
+        bitmap = self.gdi.CreateCompatibleBitmap(screen, width, height)
+        try:
+            self.gdi.SelectObject(memory, bitmap)
+            # 0x00CC0020 copies; 0x40000000 includes layered windows.
+            if not self.gdi.BitBlt(memory, 0, 0, width, height, screen, 0, 0, 0x40CC0020):
+                return b""
+            header = c.create_string_buffer(40)
+            # Size, width, minus height for top-down rows, one plane, 32 bits.
+            import struct
+
+            struct.pack_into("<IiiHHI", header, 0, 40, width, -height, 1, 32, 0)
+            pixels = c.create_string_buffer(width * height * 4)
+            if not self.gdi.GetDIBits(memory, bitmap, 0, height, pixels, header, 0):
+                return b""
+            return pixels.raw
+        finally:
+            self.gdi.DeleteObject(bitmap)
+            self.gdi.DeleteDC(memory)
+            self.user.ReleaseDC(None, screen)
+
+    def inputs(self, *events):
+        """Hand keyboard events to Windows as if they were typed."""
+        c, w = self.c, self.w
+
+        class Key(c.Structure):
+            _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD), ("time", w.DWORD), ("extra", c.c_void_p)]  # fmt: skip
+
+        class Union(c.Union):
+            _fields_ = [("key", Key), ("pad", c.c_byte * 32)]
+
+        class Input(c.Structure):
+            _fields_ = [("kind", w.DWORD), ("data", Union)]
+
+        batch = (Input * len(events))()
+        for item, (vk, scan, flags) in zip(batch, events, strict=True):
+            item.kind = 1
+            item.data.key = Key(vk, scan, flags, 0, None)
+        self.user.SendInput(len(events), batch, c.sizeof(Input))
+
+    def key(self, down, keysym):
+        release = 0 if down else 0x0002
+        vk = RFB_KEYS.get(keysym)
+        if vk is None:
+            code = keysym - 0x01000000 if keysym >= 0x01000000 else keysym
+            if not 0x20 <= code <= 0x10FFFF or 0x7F <= code < 0xA0:
+                return
+            if self.held & RFB_MODIFIERS and code < 0x80:
+                # With Ctrl, Alt or the Windows key held it is a shortcut: the
+                # key itself is meant, not the character it would type.
+                vk = self.user.VkKeyScanW(code) & 0xFF
+                if vk == 0xFF:
+                    return
+            else:
+                text = chr(code).encode("utf-16-le")
+                units = [int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text), 2)]
+                self.inputs(*((0, unit, 0x0004 | release) for unit in units))
+                return
+        if down:
+            self.held.add(vk)
+        else:
+            self.held.discard(vk)
+        self.inputs((vk, 0, release | (0x0001 if vk in RFB_EXTENDED else 0)))
+
+    def pointer(self, mask, x, y):
+        self.user.SetCursorPos(x, y)
+        for bit, press, lift in ((1, 0x0002, 0x0004), (2, 0x0020, 0x0040), (4, 0x0008, 0x0010)):
+            if (mask ^ self.buttons) & bit:
+                self.user.mouse_event(press if mask & bit else lift, 0, 0, 0, 0)
+        # Wheel steps arrive as two more buttons, pressed and let go.
+        for bit, turn in ((8, 120), (16, -120)):
+            if mask & bit and not self.buttons & bit:
+                self.user.mouse_event(0x0800, 0, 0, turn, 0)
+        self.buttons = mask
+
+    def release(self):
+        """Let go of whatever the viewer still held when it left."""
+        for vk in list(self.held):
+            self.inputs((vk, 0, 0x0002 | (0x0001 if vk in RFB_EXTENDED else 0)))
+        self.held.clear()
+        self.pointer(0, *self.position())
+
+    def position(self):
+        point = self.w.POINT()
+        self.user.GetCursorPos(self.c.byref(point))
+        return point.x, point.y

@@ -1148,10 +1148,6 @@ rm -f "$f"
                     )
                 # The Windows client is the graphical client on another system.
                 setup = devices.options("client" if kind == "windows" else kind, body["setup"])
-                if kind == "windows" and setup["settings"]["desktop"]:
-                    raise HTTPException(
-                        400, "Remote desktop is not available on Windows yet."
-                    )
             # A temporary command is often sent to someone else to run.
             valid = TEMPORARY_COMMAND if kind == "temporary" else 600
             installers[digest(token)] = (now + valid, origin, digest(sid), kind, setup)

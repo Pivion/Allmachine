@@ -92,7 +92,6 @@ QCheckBox:disabled{color:#91aba3}
 # What the Windows client cannot do yet, said on the page itself.
 WINDOWS_LATER = {
     "Folders": "Connecting and sharing project folders is being built for Windows. Agent commands on this PC work without it.",
-    "Remote desktop": "Viewing and controlling this PC's screen from the dashboard is being built for Windows.",
 }
 
 
@@ -3061,12 +3060,16 @@ class Window(W.QWidget if W else object):
     def check_desktop(self, log=True):
         missing = client.screen_requirements()
         session = (
-            "COSMIC Wayland"
+            "Windows"
+            if client.WINDOWS
+            else "COSMIC Wayland"
             if client.cosmic_session()
             else ("Wayland" if client.wayland() else "X11")
         )
         vnc = (
-            "Install TigerVNC"
+            "Screen sharing built in"
+            if client.WINDOWS
+            else "Install TigerVNC"
             if any(item.endswith("_vnc") for item in missing)
             else "TigerVNC ready"
         )

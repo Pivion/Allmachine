@@ -18,7 +18,7 @@ function integrationControls(){
   if(installKind==="temporary"&&(!admin||!secure||editingDevice))installKind="client";
   const temporary=installKind==="temporary";
   // The Windows client is installed with a PowerShell command and cannot yet
-  // offer remote desktop or dashboard configuration.
+  // be configured or updated from the dashboard.
   const windows=installKind==="windows"&&!editingDevice;
   const cli=installKind==="cli", editing=!!editingDevice;
   const setup=admin&&secure&&($("#configureInstall").checked||temporary);
@@ -28,7 +28,7 @@ function integrationControls(){
     tab.disabled=editing;
   }
   $("#integrationDownload").hidden=editing||setup||windows;
-  if(windows){installField("desktop").checked=false;installField("remote_config").checked=false;installField("remote_updates").checked=false;}
+  if(windows){installField("remote_config").checked=false;installField("remote_updates").checked=false;}
   $("#machineIdRow").hidden=temporary;
   $("#temporaryHours").hidden=!temporary;
   $("#startupRow").hidden=temporary;
@@ -51,7 +51,7 @@ function integrationControls(){
     "Single use · Run it within 60 minutes while you stay signed in. Send it privately: whoever runs it registers that computer.":
     "Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.";
   if(cli)installField("desktop").checked=false;
-  $("#guiOnly").hidden=cli||windows;
+  $("#guiOnly").hidden=cli;
   $("#startupLabel").textContent=cli?"Start with systemd user services":windows?"Start when signing in to Windows":"Start at desktop login";
   $("#machineSettings").hidden=editing||!admin;
   $("#copyInstall").hidden=!secure;

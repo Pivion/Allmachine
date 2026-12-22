@@ -75,7 +75,12 @@ def projects(config, *, demo=False):
     root = Path(config["root"])
     if not root.is_absolute() or root.is_symlink() or not root.is_dir():
         raise ValueError("Project root unavailable")
-    if not demo:
+    if not demo and os.name == "nt":
+        # A drive the client connected itself. There is no mount table to
+        # compare with here: the root has to be a drive that answers.
+        if root != Path(root.anchor) or not any(True for _ in os.scandir(root)):
+            raise ValueError("The connected drive is not available")
+    elif not demo:
         # Force traversal into the filesystem before inspecting the mount.
         with os.scandir(root) as entries:
             next(entries, None)

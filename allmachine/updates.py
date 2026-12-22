@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.12.0",
+        (
+            "Shared folders can be connected on Windows: a folder appears as a drive named after it. It needs WinFsp and SSHFS-Win, which Check connection tools installs. Sharing a folder from a Windows PC is not available yet.",
+        ),
+    ),
     (
         "0.11.1",
         (

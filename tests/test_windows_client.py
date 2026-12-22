@@ -197,6 +197,40 @@ class PortableClient(unittest.TestCase):
                     pass
                 self.assertTrue(terminal_host.shell()[0].startswith("/"))
 
+    def test_folder_tools_on_windows_are_winfsp_and_sshfs_win(self):
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import client
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(client, "WINDOWS", True), patch.dict(
+            "os.environ", {"PROGRAMFILES": folder}
+        ), patch.object(client, "websocket_client", return_value=object()):
+            self.assertEqual(client.requirements(), ["winfsp"])
+            program = Path(folder) / "SSHFS-Win/bin/sshfs.exe"
+            program.parent.mkdir(parents=True)
+            program.touch()
+            self.assertEqual(client.requirements(), [])
+            self.assertEqual(client.sshfs_windows(), program)
+
+    def test_a_connected_folder_on_windows_is_a_drive_and_needs_no_shortcut(self):
+        from pathlib import Path
+
+        from allmachine import client
+
+        with patch.object(client, "WINDOWS", True):
+            share = client.Share("https://work.example.org", "a" * 64, "me", title='Pro/jects: "x"')
+            # The drive's name is kept to characters Explorer and sshfs accept.
+            self.assertEqual(share.title, "Projects x")
+            self.assertIsNone(share.target)
+            self.assertFalse(share.alive())
+            self.assertIsNone(client.mount_info(Path("Z:/")))
+            links = client.MountLinks(Path("/nowhere"), Path("/home/none"))
+            links.prepare()
+            links.remove()
+            self.assertEqual(links.add("Projects", dict(root="Z:/", mount="Z:/")), Path("Z:/"))
+            self.assertEqual(client.Share("https://work.example.org", "a" * 64, "me").title, "Allmachine")
+
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client
 

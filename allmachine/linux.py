@@ -90,9 +90,7 @@ QCheckBox:disabled{color:#91aba3}
 
 
 # What the Windows client cannot do yet, said on the page itself.
-WINDOWS_LATER = {
-    "Folders": "Connecting and sharing project folders is being built for Windows. Agent commands on this PC work without it.",
-}
+WINDOWS_LATER = {}
 
 
 def wording(value):
@@ -1323,6 +1321,10 @@ class Window(W.QWidget if W else object):
         self.remove = button("Forget", self.forget)
         self.local_btn = button("Add local folder", self.add_folder)
         self.publish_btn = button("Share folder", self.change_publication)
+        # Folders from this PC rely on file handling the Windows client does
+        # not have yet; connecting folders from elsewhere works.
+        self.local_btn.setVisible(not client.WINDOWS)
+        self.parents_button.setVisible(not client.WINDOWS)
         self.publish_note = text("", "subtle")
         self.open_root = button("Open location", self.open_location)
         p.addWidget(self.publish_note)
@@ -1824,7 +1826,7 @@ class Window(W.QWidget if W else object):
     def publication_note(self, item):
         local = bool(item and not item.get("remote") and item["kind"] == "local")
         opt = item.get("publication") if local else None
-        self.publish_btn.setVisible(local)
+        self.publish_btn.setVisible(local and not client.WINDOWS)
         self.publish_btn.setText("Stop sharing" if opt else "Share folder")
         self.publish_btn.setEnabled(
             bool(opt or (self.can_publish() and not self.setting_up))
@@ -1864,9 +1866,7 @@ class Window(W.QWidget if W else object):
 
             def launch():
                 projects(place, demo=place["kind"] == "local")
-                subprocess.Popen(
-                    ["/usr/bin/xdg-open", place["root"]], start_new_session=True
-                )
+                client.open_path(place["root"])
 
             self.background(launch, lambda _: None)
 
@@ -1980,11 +1980,11 @@ class Window(W.QWidget if W else object):
         if not item or not place:
             return
         name = item.text()
-        app = self.cfg.get("editor") if edit else ["/usr/bin/xdg-open"]
+        app = self.cfg.get("editor") if edit else None
 
         def launch():
             folder = projects(place, demo=place["kind"] == "local")[name]
-            subprocess.Popen([*app, str(folder)], start_new_session=True)
+            client.open_path(folder, app)
 
         self.background(launch, lambda _: self.report("Opened " + name + "."))
 
@@ -2072,7 +2072,11 @@ class Window(W.QWidget if W else object):
             return
         if not choose(
             "Set up folder access",
-            "Install the missing components on this PC? Linux may request administrator approval for system packages. Python dependencies install for your user.\n\n"
+            (
+                "Install WinFsp and SSHFS-Win on this PC? They make a connected folder appear as a drive. WinFsp is a file system driver, so Windows will ask for an administrator's approval. Both are fetched with winget.\n\n"
+                if client.WINDOWS and "winfsp" in missing
+                else "Install the missing components on this PC? Linux may request administrator approval for system packages. Python dependencies install for your user.\n\n"
+            )
             + ", ".join(missing),
         ):
             return
@@ -2127,7 +2131,7 @@ class Window(W.QWidget if W else object):
                     "Choose Connect folder to install missing components on this PC."
                 )
             return
-        tunnel = client.Share(portal.url, item["share"], approval["user"])
+        tunnel = client.Share(portal.url, item["share"], approval["user"], title=name)
         self.tunnels[name] = tunnel
         self.report("Connecting to " + name + "…")
         self.scan()

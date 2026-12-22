@@ -597,7 +597,33 @@ def websocket_client():
         return None
 
 
+# What winget answers when the newest version is installed already.
+WINGET_PRESENT = 0x8A15002B
+
+
+def sshfs_windows():
+    """The sshfs program of SSHFS-Win, which needs the WinFsp driver beside it."""
+    return Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "SSHFS-Win/bin/sshfs.exe"
+
+
+def open_path(path, app=None):
+    """Show a folder or file in the system's file manager, or in a chosen program."""
+    if app:
+        subprocess.Popen([*app, str(path)], **({} if WINDOWS else dict(start_new_session=True)))
+    elif WINDOWS:
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(["/usr/bin/xdg-open", str(path)], start_new_session=True)
+
+
 def requirements(*, headless=False):
+    if WINDOWS:
+        # One driver and one program, installed together, make a connected
+        # folder appear as a drive.
+        missing = [] if sshfs_windows().is_file() else ["winfsp"]
+        if websocket_client() is None:
+            missing.append("websockets")
+        return missing
     missing = []
     for tool in ("sshfs", "fusermount3", "findmnt", "xdg-open"):
         if not shutil.which(tool) and not (headless and tool == "xdg-open"):
@@ -665,6 +691,24 @@ def packages(missing, exists=os.path.isfile):
 def setup_tools(missing, terminal=False, screen=False, headless=False):
     if WINDOWS:
         # The Windows client has an environment of its own: the packages go there.
+        if "winfsp" in missing:
+            # A file system driver: Windows asks for an administrator's approval.
+            for package in ("WinFsp.WinFsp", "SSHFS-Win.SSHFS-Win"):
+                done = subprocess.run(
+                    [
+                        "winget", "install", "--id", package, "-e", "--source", "winget",
+                        "--accept-package-agreements", "--accept-source-agreements",
+                    ],  # fmt: skip
+                    timeout=900,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                )
+                # The second value is winget's "already installed".
+                if done.returncode not in (0, WINGET_PRESENT, WINGET_PRESENT - (1 << 32)):
+                    raise ValueError(
+                        "WinFsp and SSHFS-Win were not installed. Approve the installation, or install both yourself and try again."
+                    )
+            if not sshfs_windows().is_file():
+                raise ValueError("SSHFS-Win is still missing after the installation.")
         pins = dict(websockets="websockets==15.0.1", terminado="terminado==0.19.0")
         wanted = [pin for name, pin in pins.items() if name in missing]
         if wanted:
@@ -1330,6 +1374,8 @@ class FolderPublisher:
 
 
 def mount_info(path):
+    if WINDOWS:
+        return None
     # Reading mountinfo doesn't trigger a lookup on a dead FUSE connection.
     with open("/proc/self/mountinfo") as mounts:
         for line in mounts:
@@ -1354,6 +1400,9 @@ class MountLinks:
         self.state = config_dir / filename
 
     def prepare(self):
+        if WINDOWS:
+            # A connected folder is a drive with its own name: no shortcut is made.
+            return
         with self._directory():
             if not os.access(self.folder, os.W_OK | os.X_OK):
                 raise ValueError("Choose a writable shortcut folder.")
@@ -1410,6 +1459,8 @@ class MountLinks:
         return None
 
     def add(self, name, place):
+        if WINDOWS:
+            return Path(place["root"])
         target = Path(place["mount"])
         if (
             not label(name)
@@ -1452,6 +1503,8 @@ class MountLinks:
 
     def remove(self, target=None):
         """Remove one disconnected mount's links, or prune stale links at startup."""
+        if WINDOWS:
+            return
         records = self._records()
         if not records:
             return
@@ -1471,10 +1524,23 @@ class MountLinks:
 class Share:
     """One foreground SSHFS process and one authenticated socket per connected folder."""
 
-    def __init__(self, server, identity, user):
+    def __init__(self, server, identity, user, title=None):
         digest = hashlib.sha256(
             json.dumps([server, user, identity]).encode()
         ).hexdigest()[:20]
+        self.source = "allmachine-" + digest
+        self.identity = identity
+        self.closed = threading.Event()
+        self.stopped = threading.Event()
+        self.cleanup_lock = threading.Lock()
+        self.error = ""
+        self.proc = self.ws = None
+        self.origin = None
+        # On Windows the folder is a drive, named after the folder for Explorer.
+        self.title = re.sub(r"[^A-Za-z0-9 _.-]", "", title or "")[:32].strip() or "Allmachine"
+        if WINDOWS:
+            self.target = None
+            return
         runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
         if (
             not runtime.is_absolute()
@@ -1485,14 +1551,6 @@ class Share:
         ):
             raise ValueError("A private Linux desktop runtime directory is required.")
         self.target = runtime / ("allmachine-" + digest)
-        self.source = "allmachine-" + digest
-        self.identity = identity
-        self.closed = threading.Event()
-        self.stopped = threading.Event()
-        self.cleanup_lock = threading.Lock()
-        self.error = ""
-        self.proc = self.ws = None
-        self.origin = None
 
     def place(self):
         return dict(
@@ -1503,6 +1561,14 @@ class Share:
         )
 
     def alive(self):
+        if WINDOWS:
+            return bool(
+                not self.closed.is_set()
+                and self.proc
+                and self.proc.poll() is None
+                and self.target
+                and self.target.exists()
+            )
         return (
             not self.closed.is_set()
             and self.proc
@@ -1510,7 +1576,52 @@ class Share:
             and mount_info(self.target) == ("fuse.sshfs", self.source)
         )
 
+    def start_windows(self, portal, profile, mode):
+        """Connect the folder as a drive, through SSHFS-Win's sshfs."""
+        import string
+
+        program = sshfs_windows()
+        if not program.is_file():
+            raise ValueError("Install WinFsp and SSHFS-Win first: choose Check connection tools.")
+        try:
+            self.ws, self.origin = share_socket(portal, profile, self.identity, mode)
+            if self.closed.is_set():
+                raise ValueError("Connection cancelled.")
+            # The last free letter, the way Windows itself hands out network drives.
+            letter = next(
+                (c for c in reversed(string.ascii_uppercase[3:]) if not Path(c + ":\\").exists()),
+                None,
+            )
+            if not letter:
+                raise ValueError("No drive letter is free for this folder.")
+            self.target = Path(letter + ":\\")
+            options = f"slave,dir_cache=no,sshfs_sync,uid=-1,gid=-1,umask=000,volname={self.title}"
+            self.proc = subprocess.Popen(
+                [str(program), "-f", "-o", options, ":/", letter + ":"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            threading.Thread(target=self.upload, daemon=True).start()
+            threading.Thread(target=self.download, daemon=True).start()
+            for _ in range(250):
+                if self.alive():
+                    return self.place()
+                if self.closed.wait(0.08) or self.proc.poll() is not None:
+                    break
+            self.stop()
+            self.cleanup()
+            raise ValueError("Windows could not connect the shared folder. " + self.error)
+        except BaseException:
+            self.stop()
+            self.cleanup()
+            raise
+
     def start(self, portal, profile, mode):
+        if WINDOWS:
+            return self.start_windows(portal, profile, mode)
         if not os.access("/dev/fuse", os.R_OK | os.W_OK):
             raise ValueError(
                 "Linux FUSE is unavailable. Enable /dev/fuse for this desktop session."
@@ -1603,12 +1714,15 @@ class Share:
             self.error = self.proc.stderr.read(240).decode(errors="replace").strip()
             for pipe in (self.proc.stderr, self.proc.stdin, self.proc.stdout):
                 pipe.close()
-            if mount_info(self.target) == ("fuse.sshfs", self.source):
+            if not WINDOWS and mount_info(self.target) == ("fuse.sshfs", self.source):
                 subprocess.run(
                     ["fusermount3", "-u", "-z", str(self.target)],
                     timeout=6,
                     capture_output=True,
                 )
+        if WINDOWS:
+            # The drive goes with the process that served it.
+            return
         try:
             self.target.rmdir()
         except OSError:

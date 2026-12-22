@@ -64,7 +64,8 @@ class MountLinkTests(unittest.TestCase):
     def test_existing_entries_and_replaced_shortcuts_are_preserved(self):
         one = self.place("one")
         folder = self.links.folder
-        folder.mkdir()
+        # Private whatever the umask: the shortcut folder must not be shared.
+        folder.mkdir(mode=0o700)
         (folder / "Games").write_text("mine")
         (folder / "Games (2)").mkdir()
         (folder / "Games (3)").symlink_to(self.home / "missing")
@@ -970,7 +971,9 @@ class ServiceControlsTest(unittest.TestCase):
         w = self.win
         parent = self.root / "Documents"
         folder = parent / "Work files"
-        folder.mkdir(parents=True)
+        parent.mkdir()
+        # Private whatever the umask: the shortcut folder must not be shared.
+        folder.mkdir(mode=0o700)
         (folder / "Projects").write_text("mine")
         target = self.root / "allmachine-live"
         place = dict(

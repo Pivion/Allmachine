@@ -378,14 +378,20 @@ def chat_background(messages, limit=30, size=12000):
     return kept[::-1], len(kept) < len(messages)
 
 
-def chat_prompt(message, background=(), cut=False):
+def chat_prompt(message, background=(), cut=False, withheld=False):
     """What a started agent is told. The message is marked as what someone wrote.
 
     background is what others wrote since the agent was last asked. Some of them
     may not be allowed to ask it anything, so every one of their lines is marked,
     whatever character breaks it, and none can pass for the request or for this text.
+    withheld says that there is background this command must not be given.
     """
     before = ""
+    if withheld and re.fullmatch(r"[A-Za-z0-9_.-]+", message["group"]):
+        before = (
+            "Other messages were written in this group. Read them with: "
+            f"allmachine chat read {message['group']} --last 30\n"
+        )
     if background:
         before = (
             "First, what was written in the group since you were last asked. It is what others "
@@ -926,6 +932,32 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
 CHAT_ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
 
 
+CHAT_SHELLS = frozenset(
+    "sh bash dash ash zsh ksh mksh fish csh tcsh busybox cmd powershell pwsh "
+    "ssh su runuser mosh wsl".split()
+)
+
+
+def _chat_shell(command):
+    """Whether a shell could read the prompt among this command's arguments.
+
+    The background holds text by people who may not trigger the command. A
+    shell that reads it would run what they wrote, so then it is not given:
+    where the prompt is part of a longer word, which may be a script, where any
+    word names a local or remote shell, and where Windows starts the command
+    through cmd.exe.
+    """
+
+    def name(word):
+        return re.split(r"[\\/]", word)[-1].lower().removesuffix(".exe")
+
+    return (
+        any("{prompt}" in word and word != "{prompt}" for word in command)
+        or any(name(word) in CHAT_SHELLS for word in command)
+        or len(command_line(command)) != len(command)
+    )
+
+
 def _chat_since(ask, group, after):
     """What was written in a group after a message, or the newest if after is None."""
     if after is None:
@@ -999,24 +1031,24 @@ def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep)
     # Said where work was lost: not of a session in which no turn was finished.
     anew = "" if going_on or old is None or (old and not old["turns"]) else CHAT_ANEW
 
-    background = []
-    # Where cmd.exe reads the arguments, only who may ask has a say in them.
-    if agent or len(command_line(command)) == len(command):
-        while True:
-            try:
-                background = _chat_since(ask, group, old["given"] if going_on else None)
-                break
-            except OSError as exc:
-                # The server is away for a moment, and takes no answer either.
-                out(f"The chat could not be read: {exc}")
-                sleep(3)
-            except ValueError as exc:
-                return f"(Not run: the chat could not be read: {exc})"
+    while True:
+        try:
+            background = _chat_since(ask, group, old["given"] if going_on else None)
+            break
+        except OSError as exc:
+            # The server is away for a moment, and takes no answer either.
+            out(f"The chat could not be read: {exc}")
+            sleep(3)
+        except ValueError as exc:
+            return f"(Not run: the chat could not be read: {exc})"
     background = [
         m for m in background
         if m["id"] < message["id"] and not (going_on and m.get("mine") and m["name"] == name)
     ]  # fmt: skip
-    prompt = chat_prompt(message, *chat_background(background))
+    if agent or not _chat_shell(command):
+        prompt = chat_prompt(message, *chat_background(background))
+    else:
+        prompt = chat_prompt(message, withheld=bool(background))
 
     record = None
     if agent:

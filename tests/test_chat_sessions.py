@@ -315,6 +315,18 @@ class Background(unittest.TestCase):
         cut = worker.chat_prompt(message(2, "@claude hi"), [message(1, "x")], True)
         self.assertIn("\nOlder messages were left out; read them with: allmachine chat read general --last 100\n| ", cut)
 
+    def test_messages_that_are_not_given_are_pointed_to(self):
+        ask = message(2, "@claude hi")
+        line = "Other messages were written in this group. Read them with: allmachine chat read {} --last 30\n"
+        for name in ("general", "Release_1.0-b"):
+            named = dict(ask, group=name)
+            pointed = worker.chat_prompt(named, withheld=True)
+            self.assertEqual(pointed, worker.chat_prompt(named).replace("-----\n", line.format(name) + "-----\n", 1))
+        # A shell may read the name too.
+        for name in ("a b", "a;id", "$(id)", "a\n", "caf\u00e9", ""):
+            named = dict(ask, group=name)
+            self.assertEqual(worker.chat_prompt(named, withheld=True), worker.chat_prompt(named))
+
 
 # Stands in for both agents: takes exactly the arguments they were measured to
 # take, with the prompt on standard input, and keeps session files of their shape.
@@ -377,6 +389,7 @@ else:
     write(path, dict(type="event_msg", payload=dict(type="task_complete", turn_id=a)))
     print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text=text))))
 """
+OTHERS = "Other messages were written in this group. Read them with: allmachine chat read website --last 30"
 ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
 
 
@@ -712,7 +725,7 @@ class Continuing(unittest.TestCase):
         self.assertEqual((self.calls(), self.record()), ([], None))
 
     def test_any_other_command_runs_as_before_with_the_recent_messages(self):
-        for command in ("other --message", "other --message {prompt}", "other --message={prompt} x"):
+        for command in ("other --message", "other --message {prompt}", "other {prompt} --shell-like=bash"):
             self.prepare()
             self.program("other", "import sys\nprint('said', len(sys.stdin.read()), len(sys.argv) - 1)\n"
                          "print(*sys.argv[1:], file=open(sys.argv[0] + '.log', 'a'))")  # fmt: skip
@@ -737,6 +750,36 @@ class Continuing(unittest.TestCase):
         for answer in self.answers():
             self.assertTrue(answer.startswith("You were mentioned"), answer)
             self.assertNotIn("whoami", answer)
+            self.assertIn(OTHERS, answer)
+
+    def test_a_command_that_runs_through_a_shell_gets_only_the_mention(self):
+        # Prints the prompt it was given, whatever it is called.
+        show = "import sys\nprint(next(a for a in sys.argv if 'You were mentioned' in a))"
+        for command in ("other --message={prompt}", "other 'run {prompt}'", "bash -c x", "other ssh host tool", "other /bin/SH.exe {prompt}"):
+            self.prepare()
+            for name in ("other", "bash"):
+                self.program(name, show)
+            self.run_responder(self.agent_says("a; whoami", "x"), self.says("@claude a"), command=command)
+            (answer,) = self.answers()
+            self.assertNotIn("whoami", answer, command)
+            self.assertIn(f"\n{OTHERS}\n-----\n@claude a\n-----", answer, command)
+        # Nothing was written before: today's prompt.
+        self.prepare()
+        self.program("bash", show)
+        self.run_responder(self.says("@claude a"), command="bash -c x")
+        self.assertEqual(self.answers(), [worker.chat_prompt(self.chat.read("website", after=0)["messages"][0])])
+
+    def test_which_commands_a_shell_could_read(self):
+        shells = ("sh bash dash ash zsh ksh mksh fish csh tcsh busybox cmd powershell pwsh "
+                  "ssh su runuser mosh wsl").split()  # fmt: skip
+        for shell in shells:
+            for word in (shell, f"/usr/bin/{shell}", f"C:\\bin\\{shell.upper()}.EXE"):
+                self.assertTrue(worker._chat_shell([word, "-c", "x"]), word)
+                self.assertTrue(worker._chat_shell(["timeout", "60", word, "tool"]), word)
+        for command in (["tool", "--message={prompt}"], ["tool", "{prompt}{prompt}"], ["tool", "{prompt}", " {prompt}"]):
+            self.assertTrue(worker._chat_shell(command), command)
+        for command in (["tool"], ["tool", "{prompt}"], ["gemini", "-p"], ["bashful"], ["/ssh/tool", "cmdline", "--x=sh"]):
+            self.assertFalse(worker._chat_shell(command), command)
 
     @for_both
     def test_the_record_is_private(self):

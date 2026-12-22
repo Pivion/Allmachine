@@ -126,9 +126,10 @@ async def main():
         # Only where an administrator allowed installs from inside this desktop.
         helper = software_helper.serve()
         threading.Thread(target=helper.serve_forever, daemon=True).start()
-    if os.environ.get("DESKTOP_CONTROL", "off") != "off":
-        # Only where an administrator let this desktop manage Allmachine.
-        control_relay.Relay().start()
+    # The relay decides nothing and holds nothing: the dashboard connects to
+    # it only for a desktop that was given a control level or Proxmox
+    # permissions, and checks every request it passes on.
+    control_relay.Relay().start()
     children = []
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

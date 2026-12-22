@@ -220,6 +220,43 @@ Understand what this grants before enabling it. The deployment container receive
 
 Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log`, `web` and `deploy`.
 
+### Proxmox: virtual machines and containers for agents
+
+**Settings → Proxmox** connects one Proxmox VE host or cluster, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
+
+Prepare Proxmox first:
+
+1. Create a user for Allmachine, for example `allmachine@pve`, and an API token for it with **Privilege Separation** on.
+2. Give the token a role only where it should reach: a resource pool for the guests, the storage for their disks, the templates to clone and, for backups, the backup storage. `PVEVMAdmin` on the pool, `PVEDatastoreUser` on the storage and `PVETemplateUser` on the templates cover creating and running guests; registering a virtual machine through its guest agent also needs `VM.GuestAgent.Unrestricted` (`VM.Monitor` before Proxmox 9), and host status needs `Sys.Audit` on `/`.
+3. Make at least one template to clone. For virtual machines a cloud image with cloud-init and the QEMU guest agent works best.
+
+Then, in **Settings → Proxmox**, enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
+
+What each cloud desktop may do is ticked per desktop, and nothing is allowed until you tick it:
+
+| Permission | Allows |
+| --- | --- |
+| view | Seeing the hosts, storage and every virtual machine and container |
+| power | Start, shut down, stop and restart |
+| create | Creating from templates, and changing cores, memory and disk |
+| snapshot | Taking, rolling back and removing snapshots |
+| backup | Backing up to the backup storage |
+| delete | Deleting a guest and its disks for good |
+| register | Registering a guest with Allmachine as a machine |
+| existing | Acting on guests Allmachine did not create |
+
+How it is kept in bounds:
+
+- The token's secret is stored in the dashboard's data folder, readable by the dashboard only. It is never sent to a browser or a desktop, and the dashboard talks to the one confirmed certificate.
+- A desktop's request travels over the same private channel as [Allmachine control](#allmachine-control-from-a-cloud-desktop), but the two are separate: Proxmox permissions work with the control level off, and a control level grants nothing on Proxmox. A desktop cannot change its permissions, the connection or the limits, and giving a desktop more asks for your password.
+- Guests created here are tagged `allmachine`. Without **existing**, a desktop can act only on those, so the virtual machines you already run are visible but out of reach. Deleting asks for the guest's name as well as its number.
+- Every change a desktop makes is recorded with the desktop it came from, in the same log as Allmachine control.
+- What the token cannot do in Proxmox, nothing here can do. Scope the token, not only the tick boxes.
+
+Registering is a choice made each time: `allmachine vm create … --register`, or `allmachine vm register ID` later. For a virtual machine with the guest agent running, the dashboard runs the Allmachine installer inside it as the Linux user you name (`ubuntu` by default), with agent commands and the remote terminal on and started at boot. For a container, or a virtual machine without the agent, it prints a command that works once, within 15 minutes, for the agent to run inside the guest, for example over SSH. Either way the guest then appears under **Machines**, and `allmachine run` works on it like on any machine. Treat **register** together with **create** as the ability to add machines that take commands.
+
+Treat these permissions as a grant to everyone who can open that desktop and to every program running in it.
+
 ### Updating the server from the dashboard
 
 Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.

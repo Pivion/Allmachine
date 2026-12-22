@@ -669,6 +669,111 @@ class DesktopIntegration(unittest.TestCase):
         names = [u["name"] for u in Accounts(self.path).users()]
         self.assertNotIn("third", names)
 
+    def test_proxmox_is_connected_by_an_administrator_and_used_within_a_desktops_grants(self):
+        from tests.test_proxmox import SECRET, TOKEN, Stand
+
+        stand, pve = Stand(), self.app.state.proxmox
+        mark = "AB:" * 31 + "AB"
+
+        class Fake:
+            def __init__(self, *args):
+                pass
+
+            def trusted(self):
+                return False
+
+            def presented(self):
+                return mark
+
+            def request(self, *args, **kwargs):
+                return stand.request(*args, **kwargs)
+
+        pve.connect = Fake
+        secret = self.creds["password"]
+        host = dict(
+            op="configure", url="https://pve.lan:8006", token=TOKEN, secret=SECRET,
+            fingerprint=mark, storage="local-lvm",
+        )  # fmt: skip
+        self.post("proxmox", host, 403, self.op)
+        # Looking at the certificate asks for nothing; storing a token does.
+        self.assertEqual(
+            self.post("proxmox", dict(op="probe", url=host["url"])).json(),
+            dict(trusted=False, fingerprint=mark),
+        )
+        self.post("proxmox", host, 428)
+        self.post("proxmox", dict(host, authorize="not-the-password"), 403)
+        saved = self.post("proxmox", dict(host, authorize=secret))
+        self.assertTrue(saved.json()["connected"])
+        shown = self.c.get("/api/settings")
+        self.assertEqual(shown.json()["proxmox"]["token"], TOKEN)
+        for reply in (saved, shown):
+            self.assertNotIn(SECRET, reply.text)
+        create = dict(op="create", name="QA", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        other = self.post("desktops", dict(create, name="Other")).json()["id"]
+        # An administrator on the dashboard can do everything the token can.
+        self.assertEqual(len(self.post("proxmox", dict(op="list")).json()["guests"]), 3)
+        asked = dict(op="proxmox", body=dict(op="list"))
+        self.assertEqual(self.control(key, **asked)["status"], 403)
+        grant = dict(op="grant", desktop=key, permissions=["view", "power"])
+        self.post("proxmox", grant, 428)
+        self.post("proxmox", dict(grant, authorize=secret))
+        # Taking away asks for nothing; adding again does.
+        self.post("proxmox", dict(grant, permissions=["view"]))
+        self.post("proxmox", dict(grant, permissions=["view", "delete"]), 428)
+        self.post("proxmox", dict(grant, permissions=["view", "power"], authorize=secret))
+        # The desktop reaches Proxmox with the control level still off.
+        self.assertEqual(self.d.items[key]["options"]["control"], "off")
+        self.assertIn(key, self.app.state.control.changed())
+        listed = self.control(key, **asked)
+        self.assertEqual((listed["status"], len(listed["data"]["guests"])), (200, 3))
+        self.assertEqual(self.control(other, **asked)["status"], 403)
+        for body, status in (
+            (dict(op="start", id=100), 403),
+            (dict(op="create", kind="vm", name="x-1", template=9000, cores=1, memory=512), 403),
+            (dict(op="grant", desktop=key, permissions=list(pve.public()["permissions"])), 400),
+            (dict(op="configure", url="https://evil.example:8006"), 400),
+            ("list", 400),
+        ):
+            self.assertEqual(self.control(key, op="proxmox", body=body)["status"], status, body)
+        self.assertEqual(pve.grants(key), ["view", "power"])
+        self.assertEqual(self.control(key, method="GET", action="state")["status"], 403)
+        log = [(e["action"], e["status"]) for e in self.app.state.control.recent()]
+        self.assertIn(("proxmox start 100", 403), log)
+        self.assertNotIn(("proxmox list", 200), log)
+        # Registration hands out a command that works once and needs no typing.
+        self.post(
+            "proxmox",
+            dict(grant, permissions=["view", "register", "existing"], authorize=secret),
+        )
+        made = self.control(
+            key, op="proxmox", body=dict(op="register", id=100, deliver="command", user="dev")
+        )
+        self.assertEqual(made["status"], 200, made)
+        ticket = made["data"]["registration"]
+        self.assertEqual(ticket["machine"], "web")
+        token = ticket["command"].split("Allmachine-Install ")[1].split("'")[0]
+        fresh = TestClient(self.app, base_url=URL)
+        self.addCleanup(fresh.close)
+        headers = {"authorization": "Allmachine-Install " + token}
+        script = fresh.get("/api/install", headers=headers)
+        self.assertEqual(script.status_code, 200, script.text[:200])
+        self.assertIn("client.pyz install --profile setup.json --approved", script.text)
+        self.assertEqual(fresh.get("/api/install", headers=headers).status_code, 403)
+        refused = self.control(key, op="proxmox", body=dict(op="register", id=100, user="root"))
+        self.assertEqual(refused["status"], 400)
+        # With the guest agent the dashboard runs it inside the virtual machine.
+        done = self.control(key, op="proxmox", body=dict(op="register", id=100))
+        self.assertEqual(done["data"]["registration"], dict(machine="web", registered=True))
+        ran = stand.execs[7]
+        self.assertEqual(ran["command"], ["sh"])
+        self.assertIn("u=ubuntu", ran["input-data"])
+        self.assertIn("Allmachine-Install ", ran["input-data"])
+        # A disconnect takes every desktop's permissions with it.
+        self.post("proxmox", dict(op="disconnect"), 428)
+        self.post("proxmox", dict(op="disconnect", authorize=secret))
+        self.assertEqual(self.control(key, **asked)["status"], 403)
+
     def test_control_levels_limit_what_a_desktop_can_do(self):
         from allmachine import control
 

@@ -207,6 +207,10 @@ class Control:
         self.levels = {}
         self.tasks = {}
         self.tickets = {}
+        # Set by the server where Proxmox is available: the connection, and
+        # how a new guest is registered as a machine.
+        self.proxmox = None
+        self.registration = None
         with transaction(accounts.path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS control_log(time INT, desktop TEXT, action TEXT, status INT)"
@@ -285,8 +289,42 @@ class Control:
         except (OSError, ValueError):
             return dict(state="none", step="No deployment has run since the last one was cleared.")
 
+    def virtual(self, key, body):
+        """A desktop's request to Proxmox, held to the permissions it was given."""
+        from .proxmox import Refused
+
+        item = self.desktops.items.get(key)
+        allowed = (
+            self.proxmox.grants(key)
+            if self.proxmox and item and not item.get("deleted")
+            else []
+        )
+        if not allowed:
+            return dict(
+                status=403,
+                data=dict(
+                    error="This desktop has no Proxmox permissions. An administrator grants them in Settings → Proxmox."
+                ),
+            )
+        op = str(body.get("op"))[:24] if isinstance(body, dict) else "?"
+        target = body.get("id", body.get("name", "")) if isinstance(body, dict) else ""
+        try:
+            sid = self.session(key)
+            data = self.proxmox.perform(body, allowed, self.registration(digest(sid)))
+            status = 200
+        except Refused as exc:
+            status, data = 403, dict(error=str(exc))
+        except ValueError as exc:
+            status, data = 400, dict(error=str(exc))
+        if op not in ("status", "list", "templates", "info", "snapshots", "backups"):
+            self.record(key, f"proxmox {op} {target}".strip(), status)
+        return dict(status=status, data=data)
+
     async def handle(self, key, request):
         level = self.level(key)
+        if isinstance(request, dict) and request.get("op") == "proxmox":
+            # Separate from the control level: its own permissions decide.
+            return await run_in_threadpool(self.virtual, key, request.get("body"))
         if level == "off":
             return dict(status=403, data=dict(error="Allmachine control is off."))
         if isinstance(request, dict) and request.get("op") == "level":
@@ -365,11 +403,18 @@ class Control:
 
     def changed(self):
         """Desktops whose control level differs from the last look."""
-        wanted = {
-            key: self.level(key)
-            for key in self.desktops.items
-            if self.level(key) != "off"
-        }
+        wanted = {}
+        for key, item in self.desktops.items.items():
+            level = self.level(key)
+            grants = (
+                self.proxmox.grants(key)
+                if self.proxmox and not item.get("deleted")
+                else []
+            )
+            if level != "off" or grants:
+                # A desktop is connected to for either reason, and a change
+                # in either ends its sessions.
+                wanted[key] = (level, tuple(grants))
         keys = [
             key
             for key in {*self.levels, *wanted}

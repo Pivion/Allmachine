@@ -1551,8 +1551,12 @@ class Share:
             pass
 
 
-def provision(path, kind, target, prepare=None):
-    """Review a single-use, admin-issued profile on this machine before enrollment."""
+def provision(path, kind, target, prepare=None, approved=False):
+    """Review a single-use, admin-issued profile on this machine before enrollment.
+
+    approved means whoever started this already agreed on the command line,
+    as when a server registers a virtual machine it has just created.
+    """
     from .common import device_settings
 
     if os.geteuid() == 0:
@@ -1605,7 +1609,9 @@ def provision(path, kind, target, prepare=None):
             + ", even if currently off. This grants access to this Linux account. Folder controls can connect shared folders and publish subfolders of locally approved parents.",
             flush=True,
         )
-    if any(
+    if approved:
+        print("Approved on the command line.", flush=True)
+    elif any(
         use[k]
         for k in (
             "terminal",

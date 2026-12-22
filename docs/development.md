@@ -63,6 +63,7 @@ What the suite covers:
 | `tests/test_desktop_origin.py` | The separate cloud desktop address and the protocol number |
 | `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
 | `tests/test_server_update.py` | Signed server releases and the update feed |
+| `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
 
 Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.

@@ -286,6 +286,9 @@ label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
 #integrationsDialog h2{margin:0;overflow-wrap:anywhere}
 #integrationsDialog h3{margin:15px 0 8px;font-size:15px}
 .launcher-choice,.install-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grantRow{margin:14px 0 0;padding:14px;border:1px solid var(--line);border-radius:10px;display:grid;gap:10px;max-width:none;background:none}
+.grantRow button{justify-self:start}
+#askText{overflow-wrap:anywhere;white-space:pre-line}
 .launcher-choice #temporaryKind:not([hidden]){grid-column:1/-1}
 .launcher-choice{margin:18px 0 12px}
 .launcher-choice button{display:grid;gap:4px;text-align:left;padding:14px;min-width:0}

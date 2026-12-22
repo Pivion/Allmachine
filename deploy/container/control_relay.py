@@ -1,7 +1,8 @@
 """Carry this desktop's Allmachine control requests to the dashboard.
 
-Runs as root beside the desktop session, and only where an administrator gave
-this desktop a control level. The dashboard connects to a socket in this
+Runs as root beside the desktop session. It is of use only where an
+administrator gave this desktop a control level or Proxmox permissions: the
+dashboard connects to no other. The dashboard connects to a socket in this
 desktop's private bridge folder; the desktop user's tool connects to a local
 socket here. The relay passes one request line up and one reply line back.
 It decides nothing: the dashboard checks every request against the level.
@@ -91,7 +92,7 @@ class Relay:
                             dict(
                                 status=503,
                                 data=dict(
-                                    error="The dashboard is not connected to this desktop yet. Try again in a few seconds."
+                                    error="The dashboard is not connected to this desktop. An administrator has to give it a control level or Proxmox permissions first; right after that, try again in a few seconds."
                                 ),
                             )
                         ).encode()

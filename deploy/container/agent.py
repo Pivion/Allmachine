@@ -27,6 +27,10 @@ def main():
         # Ubuntu packages for this desktop: search, install, remove, update.
         tool = "/usr/local/bin/allmachine-software"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["vm"]:
+        # Virtual machines and containers on Proxmox, where this desktop may.
+        tool = "/usr/local/bin/allmachine-vm"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["admin"]:
         # Manage Allmachine itself, where an administrator allowed this desktop to.
         tool = "/usr/local/bin/allmachine-admin"
@@ -44,6 +48,9 @@ def main():
     commands.add_parser("context")
     commands.add_parser(
         "software", help="Search, install, remove or update Ubuntu packages here"
+    )
+    commands.add_parser(
+        "vm", help="Virtual machines and containers on Proxmox, if this desktop may"
     )
     commands.add_parser(
         "admin", help="Manage Allmachine from this desktop, if it was allowed to"

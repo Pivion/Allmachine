@@ -325,8 +325,13 @@ else:
     return data.getvalue()
 
 
-def install_script(kind, payload, config=None):
-    """One response, no second token. Verify all bytes before running setup."""
+def install_script(kind, payload, config=None, approved=False):
+    """One response, no second token. Verify all bytes before running setup.
+
+    approved is for a guest Allmachine itself created and registers: nobody
+    sits at its terminal, so the settings are approved on the command line
+    instead of being typed there.
+    """
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     stage = (
@@ -347,6 +352,8 @@ def install_script(kind, payload, config=None):
 ALLMACHINE_PROFILE"""
         if kind in ("cli", "temporary"):
             stage += " --profile setup.json"
+            if approved and kind == "cli":
+                stage += " --approved"
         else:
             stage += """
     python3 -c 'from allmachine.client import setup_gui;setup_gui("../setup.json")'"""

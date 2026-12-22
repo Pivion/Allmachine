@@ -53,6 +53,7 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
     install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
     install -m755 container/software.py /usr/local/bin/allmachine-software && \
     install -m755 container/admin.py /usr/local/bin/allmachine-admin && \
+    install -m755 container/vm.py /usr/local/bin/allmachine-vm && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
     install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

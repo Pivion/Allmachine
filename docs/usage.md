@@ -71,7 +71,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ### Settings
 
-**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings and your account. Desktops and machines are managed from their cards on the home page.
+**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, Proxmox and your account. Desktops and machines are managed from their cards on the home page.
 
 ## The Linux client
 
@@ -152,6 +152,27 @@ Settings for `set`: `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `
 | `allmachine update` | Install it. |
 
 Run any command with `--help` for its options.
+
+## Virtual machines on Proxmox
+
+Where an administrator connected a Proxmox host and gave a cloud desktop permissions under **Settings → Proxmox**, `allmachine vm` in that desktop creates and looks after virtual machines and containers. See the [deployment guide](../deploy/README.md#proxmox-virtual-machines-and-containers-for-agents) for connecting the host and what each permission allows.
+
+| Command | Effect |
+| --- | --- |
+| `allmachine vm status` | Hosts, storage, the limits for new guests and the Proxmox version |
+| `allmachine vm list` | Virtual machines and containers, and which ones Allmachine created |
+| `allmachine vm templates` | Templates to clone and container images |
+| `allmachine vm create NAME --template ID --cores N --memory MB` | A virtual machine cloned from a template. `--disk GB` grows its disk, `--ssh-key FILE` and `--user NAME` set up access, `--no-start` leaves it off, `--register` also makes it an Allmachine machine |
+| `allmachine vm create NAME --container --template ID` | A container from a container template, or with `--node NODE --template storage:vztmpl/FILE` from an image |
+| `allmachine vm info ID` | One guest, with its network addresses |
+| `allmachine vm start`, `shutdown`, `stop`, `reboot` `ID` | Power |
+| `allmachine vm resize ID` | `--cores`, `--memory`, `--disk`. Disks only grow |
+| `allmachine vm snapshot ID NAME`, `snapshots ID`, `rollback ID NAME`, `unsnapshot ID NAME` | Snapshots |
+| `allmachine vm backup ID`, `backups ID` | Backups on the backup storage |
+| `allmachine vm delete ID --confirm NAME` | Deletes the guest and its disks for good |
+| `allmachine vm register ID` | Registers the guest with Allmachine as a machine. `--command` only prints the one-use command to run inside it |
+
+Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
 
 ## Accounts, roles and sessions
 

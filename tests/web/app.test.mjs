@@ -171,3 +171,27 @@ test("the temporary option asks for a name, services and a time, nothing else", 
   assert.equal(web.$("#temporaryKind").hidden, true);
   assert.equal(web.run("installKind"), "client");
 });
+
+test("the Proxmox pane lists each desktop's permissions and never a secret", () => {
+  const web = page("app.js", "admin.js");
+  const pve = {
+    connected: true, url: "https://pve.lan:8006", token: "allmachine@pve!agents", fingerprint: "AB:".repeat(31) + "AB",
+    pool: "", storage: "local-lvm", backup: "", bridge: "vmbr0",
+    limits: {guests: 16, cores: 8, memory: 16384, disk: 200},
+    grants: {d1: ["view", "power"]},
+    permissions: {view: "See", power: "Power", delete: "Delete"},
+  };
+  web.run("adminData={}");
+  web.run("renderProxmox")(pve, [{id: "d1", name: "Agent desktop"}, {id: "d2", name: "Design"}, {id: "d3", name: "Gone", deleted: true}]);
+  const rows = web.$("#proxmoxGrants").children;
+  assert.equal(rows.length, 2);
+  const ticks = rows[0].querySelectorAll("input").map(input => [input.name, input.checked]);
+  assert.deepEqual(ticks, [["view", true], ["power", true], ["delete", false]]);
+  assert.equal(rows[1].querySelectorAll("input").some(input => input.checked), false);
+  assert.match(web.$("#proxmoxState").textContent, /Connected to https:\/\/pve\.lan:8006/);
+  assert.equal(web.$("#proxmoxDisconnect").hidden, false);
+  // Not connected: nothing to grant yet, and the secret becomes required.
+  web.run("renderProxmox")({...pve, connected: false, url: "", grants: {}}, []);
+  assert.equal(web.$("#proxmoxGrants").children.length, 1);
+  assert.equal(web.$("#proxmoxDisconnect").hidden, true);
+});

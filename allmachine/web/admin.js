@@ -82,11 +82,12 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="proxmoxPane"?!data.proxmox||!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
   if(!config)return;
+  if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
   const network=config.network;
   loadValues("#networkForm",{...network,aliases:network.aliases.join("\n")});
   for(const key of ["lan_http","lan_enabled"])controls("#networkForm",key).disabled=!network.lan_url;
@@ -393,3 +394,65 @@ async function browseFolders(kind,input){
   dialog.showModal();
   await navigate(input.value.trim());
 }
+
+// Settings → Proxmox: the connection, and what each cloud desktop may do with it.
+function renderProxmox(pve,desktops){
+  const form=$("#proxmoxForm");
+  if(!form.contains(document.activeElement))loadValues("#proxmoxForm",{...pve,...pve.limits,secret:""});
+  controls("#proxmoxForm","secret").required=!pve.connected;
+  $("#proxmoxDisconnect").hidden=!pve.connected;
+  $("#proxmoxState").textContent=pve.connected?
+    "Connected to "+pve.url+(pve.fingerprint?" · Certificate "+pve.fingerprint.slice(0,23)+"…":" · Certificate trusted by this system"):
+    "Not connected.";
+  const active=desktops.filter(d=>!d.deleted);
+  $("#proxmoxGrants").replaceChildren(...(!pve.connected?[el("small","Connect a Proxmox host first.")]:!active.length?[el("small","There are no cloud desktops yet.")]:active.map(d=>{
+    const row=el("form",undefined,"grantRow"),held=pve.grants[d.id]||[];
+    row.append(el("strong",d.name));
+    const boxes=el("div",undefined,"install-grid");
+    for(const [key,text] of Object.entries(pve.permissions)){
+      const box=el("label",undefined,"check"),input=el("input");
+      input.type="checkbox";input.name=key;input.checked=held.includes(key);
+      box.append(input,text);
+      boxes.append(box);
+    }
+    const save=el("button","Save for "+d.name);
+    row.append(boxes,save);
+    row.onsubmit=async event=>{
+      event.preventDefault();
+      save.disabled=true;
+      try{
+        const permissions=Object.keys(pve.permissions).filter(key=>row.elements.namedItem(key).checked);
+        adminData.proxmox=await request("proxmox",{op:"grant",desktop:d.id,permissions});
+        renderProxmox(adminData.proxmox,desktops);
+        status(permissions.length?d.name+" can now use Proxmox with "+permissions.length+(permissions.length===1?" permission.":" permissions."):d.name+" can no longer use Proxmox.");
+      }catch(error){failure(error);}finally{save.disabled=false;}
+    };
+    return row;
+  })));
+}
+$("#proxmoxForm").onsubmit=async event=>{
+  event.preventDefault();
+  const {guests,cores,memory,disk,...values}=formValues($("#proxmoxForm"));
+  const body={op:"configure",...values,limits:{guests,cores,memory,disk},fingerprint:""};
+  try{
+    const seen=await request("proxmox",{op:"probe",url:values.url});
+    if(!seen.trusted){
+      // A host with a certificate of its own making: the person compares it,
+      // unless it is the one already confirmed for this host.
+      if(seen.fingerprint!==adminData.proxmox?.fingerprint&&!await ask("Trust this Proxmox certificate? SHA-256 fingerprint: "+seen.fingerprint+"\n\nCompare it with the one the Proxmox host shows under System → Certificates. Only this certificate will be accepted afterwards.","Trust certificate"))return;
+      body.fingerprint=seen.fingerprint;
+    }
+    const reply=await request("proxmox",body);
+    adminData.proxmox=reply;
+    renderProxmox(reply,adminData.desktops?.items||[]);
+    status("Connected to Proxmox"+(reply.version?" "+reply.version:"")+".");
+  }catch(error){failure(error);}
+};
+$("#proxmoxDisconnect").onclick=async()=>{
+  if(!await ask("Disconnect Proxmox? The stored API token and every desktop's Proxmox permissions are removed. Virtual machines and containers stay as they are.","Disconnect"))return;
+  try{
+    adminData.proxmox=await request("proxmox",{op:"disconnect"});
+    renderProxmox(adminData.proxmox,adminData.desktops?.items||[]);
+    status("Proxmox disconnected.");
+  }catch(error){failure(error);}
+};

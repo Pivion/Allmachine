@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.9.1",
+        (
+            "The headless installer can be approved on its command line, for a virtual machine the server created and registers itself.",
+        ),
+    ),
     (
         "0.9.0",
         (

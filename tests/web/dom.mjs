@@ -27,7 +27,7 @@ export class Element {
       if (!fields.has(name)) fields.set(name, new Element("input"));
       return fields.get(name);
     };
-    this.elements = new Proxy({namedItem: field}, {
+    this.elements = new Proxy({namedItem: field, [Symbol.iterator]: () => fields.values()}, {
       get: (target, name) => (name in target || typeof name !== "string" ? target[name] : field(name)),
     });
     this.options = [];

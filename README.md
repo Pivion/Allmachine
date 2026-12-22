@@ -10,6 +10,7 @@
 - **One set of project folders.** Keep projects on the server or a NAS. Every cloud desktop and every registered computer opens the same folders, at home over the LAN and away over HTTPS, with no VPN and nothing to sync.
 - **Your computers as work machines.** Register a laptop, a workstation or a headless build server with the small Linux client. Then build, test or render on it from anywhere, open its terminal in the browser, or view its screen.
 - **A good home for AI agents.** Run Claude Code, Codex or any other agent inside a cloud desktop. It gets the same projects, a tool for running commands on your other machines, and a guide that tells it how. A game can be edited on the server and launched on the PC with the graphics card.
+- **Virtual machines on demand.** Connect a Proxmox host and agents in the cloud desktops you choose create, snapshot and look after virtual machines and containers, within the permissions and limits you set.
 - **Yours to run.** One Docker Compose project, no account with anyone, no telemetry. Free software under the AGPL.
 
 ## Is it for you?

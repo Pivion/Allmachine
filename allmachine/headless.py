@@ -246,7 +246,7 @@ def replace_binary(payload):
         path.unlink(missing_ok=True)
 
 
-def install(profile):
+def install(profile, approved=False):
     if profile and KEY.exists():
         raise ValueError(
             "Already registered. Use config-menu or forget the registration first."
@@ -267,7 +267,7 @@ def install(profile):
             "import FILE",
         )
         return
-    machine = client.provision(profile, "cli", KEY)
+    machine = client.provision(profile, "cli", KEY, approved=approved)
     print("Registered", machine["machine"], flush=True)
     try:
         setup_unit()
@@ -1303,6 +1303,7 @@ def parser(*, graphical=False):
     if not graphical:
         p = sub.add_parser("install", help="Install for this Linux user")
         p.add_argument("--profile", type=Path, help=argparse.SUPPRESS)
+        p.add_argument("--approved", action="store_true", help=argparse.SUPPRESS)
         p = sub.add_parser(
             "temporary",
             help="Register for a while with a command copied from the dashboard",
@@ -1463,7 +1464,7 @@ def dispatch(args):
     if action == "install":
         if os.getuid() == 0:
             raise ValueError("Run the installer as an unprivileged user.")
-        return install(args.profile)
+        return install(args.profile, args.approved)
     if action == "temporary":
         return temporary(args.profile)
     if action == "tools":

@@ -1,0 +1,280 @@
+#!/usr/bin/python3 -I
+"""Virtual machines and containers on Proxmox, from a cloud desktop.
+
+Every request goes to the dashboard, which holds the Proxmox API token and
+checks the request against the permissions an administrator gave this
+desktop. Nothing here talks to Proxmox directly.
+"""
+
+import argparse
+import json
+import socket
+import sys
+import time
+
+SOCKET = "/run/allmachine-admin/admin.sock"
+NONE = (
+    "This desktop has no Proxmox permissions. An administrator grants them in "
+    "the dashboard: Settings, Proxmox."
+)
+
+
+def ask(body):
+    """Send one request. Returns its data, or ends with the reason it failed."""
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            # Cloning a large template or a backup can take a long time.
+            conn.settimeout(3700)
+            conn.connect(SOCKET)
+            conn.sendall(json.dumps(dict(op="proxmox", body=body)).encode() + b"\n")
+            reply = json.loads(conn.makefile("rb").readline(8 * 1024 * 1024))
+    except FileNotFoundError:
+        raise SystemExit(
+            NONE + " If it was just granted, update this desktop's image first."
+        ) from None
+    except (OSError, ValueError):
+        raise SystemExit("The dashboard did not answer.") from None
+    data = reply.get("data")
+    if reply.get("status") != 200:
+        text = data.get("error") if isinstance(data, dict) else data
+        raise SystemExit(str(text or "The request failed.")[:800])
+    return data
+
+
+def age(seconds):
+    if not seconds:
+        return "-"
+    if seconds >= 172800:
+        return f"{seconds // 86400}d"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h"
+    return f"{max(1, seconds // 60)}m"
+
+
+def table(rows, columns):
+    if not rows:
+        print("Nothing to list.")
+        return
+    cells = [[str(row.get(key, "")) for key, _ in columns] for row in rows]
+    widths = [
+        max(len(title), *(len(line[i]) for line in cells))
+        for i, (_, title) in enumerate(columns)
+    ]
+    for line in ([title for _, title in columns], *cells):
+        print("  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip())
+
+
+def guest_line(g):
+    return dict(
+        g,
+        kind="container" if g["kind"] == "ct" else "vm",
+        memory=f"{g['memory']} MB",
+        disk=f"{g['disk']} GB",
+        up=age(g.get("uptime")),
+        by="Allmachine" if g["managed"] else "-",
+    )
+
+
+GUEST = (
+    ("id", "ID"),
+    ("name", "NAME"),
+    ("kind", "KIND"),
+    ("node", "NODE"),
+    ("status", "STATUS"),
+    ("cores", "CORES"),
+    ("memory", "MEMORY"),
+    ("disk", "DISK"),
+    ("up", "UP"),
+    ("by", "CREATED BY"),
+)
+
+
+def parser():
+    top = argparse.ArgumentParser(
+        prog="allmachine vm",
+        description="Virtual machines and containers on the Proxmox host this Allmachine is connected to.",
+        epilog="What works depends on the Proxmox permissions an administrator gave this desktop. Without the permission to act on existing guests, only those created here can be changed.",
+    )
+    top.add_argument("--json", action="store_true", help="Print the reply as JSON")
+    sub = top.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="Hosts, storage, limits and Proxmox version")
+    p = sub.add_parser("list", help="Virtual machines and containers")
+    p.add_argument("--all", action="store_true", help="Include templates")
+    sub.add_parser("templates", help="What a new guest can be created from")
+    sub.add_parser("info", help="One guest, with its addresses").add_argument("id", type=int)
+    p = sub.add_parser("create", help="Create a virtual machine or container from a template")
+    p.add_argument("name", help="Host name: lowercase letters, digits and hyphens")
+    p.add_argument(
+        "--template",
+        required=True,
+        help="A template's ID, or for a container an image such as local:vztmpl/debian-12.tar.zst",
+    )
+    p.add_argument("--container", action="store_true", help="Create a container, not a virtual machine")
+    p.add_argument("--node", help="Node for a container made from an image")
+    p.add_argument("--cores", type=int, required=True)
+    p.add_argument("--memory", type=int, required=True, help="In megabytes")
+    p.add_argument("--disk", type=int, help="Grow the first disk to this many gigabytes")
+    p.add_argument("--ssh-key", help="File with one public key to allow in the guest")
+    p.add_argument("--user", help="Cloud-init user of a virtual machine")
+    p.add_argument("--no-start", action="store_true")
+    p.add_argument(
+        "--register",
+        action="store_true",
+        help="Also register it with Allmachine as a machine, with agent commands and the terminal on",
+    )
+    for name, text in (
+        ("start", "Start"),
+        ("shutdown", "Shut down cleanly"),
+        ("stop", "Stop at once, like pulling the plug"),
+        ("reboot", "Restart"),
+    ):
+        sub.add_parser(name, help=text).add_argument("id", type=int)
+    p = sub.add_parser("resize", help="Change cores or memory, or grow the first disk")
+    p.add_argument("id", type=int)
+    p.add_argument("--cores", type=int)
+    p.add_argument("--memory", type=int, help="In megabytes")
+    p.add_argument("--disk", type=int, help="In gigabytes. Disks only grow")
+    sub.add_parser("snapshots", help="List a guest's snapshots").add_argument("id", type=int)
+    p = sub.add_parser("snapshot", help="Take a snapshot")
+    p.add_argument("id", type=int)
+    p.add_argument("name")
+    p.add_argument("--description")
+    for name, text in (
+        ("rollback", "Go back to a snapshot. Changes since then are lost"),
+        ("unsnapshot", "Remove a snapshot"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("id", type=int)
+        p.add_argument("name")
+    sub.add_parser("backup", help="Back up to the backup storage").add_argument("id", type=int)
+    sub.add_parser("backups", help="List a guest's backups").add_argument("id", type=int)
+    p = sub.add_parser("delete", help="Delete a guest and its disks for good")
+    p.add_argument("id", type=int)
+    p.add_argument("--confirm", required=True, metavar="NAME", help="The guest's name")
+    p = sub.add_parser(
+        "register",
+        help="Register a guest with Allmachine as a machine, so agents can run commands in it",
+    )
+    p.add_argument("id", type=int)
+    p.add_argument("--user", help="Linux user in the guest to register as (default ubuntu)")
+    p.add_argument(
+        "--command",
+        action="store_true",
+        help="Only print the one-use command to run inside the guest",
+    )
+    return top
+
+
+def registration(result):
+    if not result:
+        return
+    if result.get("registered"):
+        print(f"Registered with Allmachine as {result['machine']}. It appears under Machines once its client connects.")
+    else:
+        print(result.get("note", ""))
+        print(result.get("command", ""))
+
+
+def main():
+    args = parser().parse_args()
+    action = args.action
+    body = dict(op=action)
+    if hasattr(args, "id"):
+        body["id"] = args.id
+    if action == "create":
+        template = int(args.template) if args.template.isdigit() else args.template
+        body.update(
+            kind="ct" if args.container else "vm",
+            name=args.name,
+            template=template,
+            node=args.node,
+            cores=args.cores,
+            memory=args.memory,
+            disk=args.disk,
+            user=args.user,
+            start=not args.no_start,
+            register=args.register,
+        )
+        if args.ssh_key:
+            try:
+                with open(args.ssh_key, encoding="utf-8") as source:
+                    body["ssh_key"] = source.read(16384).strip()
+            except OSError as exc:
+                raise SystemExit(f"Cannot read {args.ssh_key}: {exc.strerror}") from None
+    elif action == "resize":
+        body.update(cores=args.cores, memory=args.memory, disk=args.disk)
+    elif action in ("snapshot", "rollback", "unsnapshot"):
+        body["name"] = args.name
+        if action == "snapshot":
+            body["description"] = args.description
+    elif action == "delete":
+        body["confirm"] = args.confirm
+    elif action == "register":
+        body["user"] = args.user
+        if args.command:
+            body["deliver"] = "command"
+    body = {k: v for k, v in body.items() if v is not None}
+    data = ask(body)
+    if args.json:
+        print(json.dumps(data, indent=2, sort_keys=True))
+        return 0
+    if action == "status":
+        print("Proxmox", data.get("version") or "")
+        table(
+            [
+                dict(
+                    n,
+                    state="online" if n["online"] else "offline",
+                    cpu=f"{n['cpu']}% of {n['cores']}",
+                    memory=f"{n['memory_used']} / {n['memory']} MB",
+                    disk=f"{n['disk_used']} / {n['disk']} GB",
+                    up=age(n["uptime"]),
+                )
+                for n in data["nodes"]
+            ],
+            (("node", "NODE"), ("state", "STATE"), ("cpu", "CPU"), ("memory", "MEMORY"), ("disk", "DISK"), ("up", "UP")),
+        )
+        print()
+        table(
+            [
+                dict(s, use=f"{s['used']} / {s['size']} GB", state="ok" if s["online"] else "unavailable")
+                for s in data["storage"]
+            ],
+            (("storage", "STORAGE"), ("node", "NODE"), ("use", "USED"), ("content", "HOLDS"), ("state", "STATE")),
+        )
+        limits = data["limits"]
+        print(
+            f"\nLimits for guests created here: {limits['guests']} guests, each up to "
+            f"{limits['cores']} cores, {limits['memory']} MB memory and {limits['disk']} GB disk."
+        )
+    elif action == "list":
+        guests = [g for g in data["guests"] if args.all or not g["template"]]
+        table([guest_line(g) for g in sorted(guests, key=lambda g: g["id"])], GUEST)
+    elif action == "templates":
+        print("Templates to clone (use the ID with --template):")
+        table([guest_line(g) for g in data["templates"]], GUEST[:4] + GUEST[5:8])
+        if data["container_images"]:
+            print("\nContainer images (use with --container --node NODE --template IMAGE):")
+            table(data["container_images"], (("node", "NODE"), ("image", "IMAGE")))
+    elif action in ("info", "create", "resize", "register"):
+        table([guest_line(data)], GUEST)
+        if data.get("addresses"):
+            print("Addresses:", ", ".join(data["addresses"]))
+        registration(data.get("registration"))
+    elif action == "snapshots":
+        table(
+            [dict(s, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(s["time"])) if s["time"] else "-") for s in data["snapshots"]],
+            (("name", "NAME"), ("when", "TAKEN"), ("description", "DESCRIPTION")),
+        )
+    elif action == "backups":
+        table(
+            [dict(b, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(b["time"])), size=f"{b['size']} GB") for b in data["backups"]],
+            (("file", "FILE"), ("when", "TAKEN"), ("size", "SIZE")),
+        )
+    else:
+        print("Done:", data.get("done", action), data.get("name") or "", f"(guest {data.get('id')})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

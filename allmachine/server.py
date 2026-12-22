@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from pathlib import Path
@@ -43,6 +44,9 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
+from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
+from .proxmox import USER as PROXMOX_USER
+from .proxmox import Proxmox, Refused
 from .release import (
     PROTOCOL_MINIMUM,
     SERVER_CHANGES,
@@ -388,6 +392,110 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         managed.start()
     # Filled in once the application exists; the API reaches it through here.
     control = {}
+    proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
+
+    def guest_registration(session):
+        """How a new Proxmox guest becomes an Allmachine machine.
+
+        session is the hashed session of whoever asked: an administrator, or
+        a cloud desktop's service account. The command it makes works once.
+        """
+
+        def register(api, item, path, body):
+            primary = sites.network["primary"]
+            if not primary.startswith("https://"):
+                raise ValueError("Set the primary HTTPS address under Web access first.")
+            user = body.get("user") or "ubuntu"
+            if not isinstance(user, str) or not PROXMOX_USER.fullmatch(user) or user == "root":
+                raise ValueError("Name the Linux user in the guest to register as, not root.")
+            machine = item["name"][:40]
+            if machine in queue.machines or machine == "vm":
+                machine = f"{machine}-{item['id']}"
+            setup = devices.options(
+                "cli",
+                dict(
+                    id=machine,
+                    name=item["name"],
+                    settings=dict(
+                        worker=True,
+                        metrics=True,
+                        commands=True,
+                        terminal=True,
+                        desktop=False,
+                        autostart=True,
+                        remote_config=False,
+                        remote_updates=True,
+                        timeout=1800,
+                    ),
+                ),
+            )
+            token = secrets.token_urlsafe(32)
+            installers[digest(token)] = (
+                time.monotonic() + 900, primary, session, "cli", setup, True,
+            )  # fmt: skip
+            command = (
+                "curl -fsS --proto '=https' -H 'Authorization: Allmachine-Install "
+                + token
+                + "' '"
+                + primary
+                + "/api/install' | sh"
+            )
+            by_hand = dict(
+                machine=machine,
+                command=command,
+                note=f"Run this once inside the guest, as {user}, within 15 minutes. It installs the Allmachine client with agent commands and the terminal on.",
+            )
+            if item["kind"] != "vm" or body.get("deliver") == "command":
+                return by_hand
+            # A virtual machine with the QEMU guest agent can be told directly.
+            for _ in range(40):
+                try:
+                    api.request("POST", path + "/agent/ping", timeout=8)
+                    break
+                except (ValueError, Refused):
+                    time.sleep(3)
+            else:
+                return dict(
+                    by_hand,
+                    note="The guest agent did not answer, so nothing was run in the guest. "
+                    + by_hand["note"],
+                )
+            script = f"""set -e
+u={user}
+id "$u" >/dev/null 2>&1 || useradd -m -s /bin/bash "$u"
+if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv curl >/dev/null 2>&1 || true
+fi
+loginctl enable-linger "$u" 2>/dev/null || true
+uid=$(id -u "$u"); n=0
+while [ ! -S "/run/user/$uid/bus" ] && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done
+f=$(mktemp)
+chown "$u" "$f"
+chmod 600 "$f"
+cat > "$f" <<'ALLMACHINE_REGISTER'
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+{command}
+ALLMACHINE_REGISTER
+runuser -l "$u" -s /bin/sh -c "sh $f"
+rm -f "$f"
+"""
+            started = api.request(
+                "POST", path + "/agent/exec", {"command": ["sh"], "input-data": script}, 30
+            )
+            pid = (started or {}).get("pid")
+            for _ in range(120):
+                time.sleep(3)
+                state = api.request("GET", path + "/agent/exec-status", dict(pid=pid), 15)
+                if (state or {}).get("exited"):
+                    if state.get("exitcode") != 0:
+                        tail = re.sub(
+                            r"[^ -~\n]", " ", str(state.get("err-data") or state.get("out-data") or "")
+                        )[-400:]
+                        raise ValueError("Registering inside the guest failed. " + tail)
+                    return dict(machine=machine, registered=True)
+            raise ValueError("Registering inside the guest did not finish in time.")
+
+        return register
     releases = Updates(db_path) if managed and not demo else None
     abilities = {}
 
@@ -497,7 +605,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
             ticket = installers.pop(digest(auth.split(" ", 1)[1]), None)
             if not ticket or ticket[0] <= time.monotonic() or ticket[1] != site.origin:
                 raise HTTPException(403, "Copy a new install command in Integrations.")
-            _, origin, session, kind, setup = ticket
+            _, origin, session, kind, setup, *approved = ticket
             owner = await run_in_threadpool(accounts.session_user, session)
             if not sites.permits("client_access", owner):
                 raise HTTPException(403, "Installer access has expired.")
@@ -508,7 +616,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
             enrollment = devices.issue(setup, origin, session) if setup else None
             payload = await run_in_threadpool(package, kind, owner, origin)
             return PlainTextResponse(
-                install_script(kind, payload, enrollment),
+                install_script(kind, payload, enrollment, approved=bool(approved)),
                 media_type="text/x-shellscript",
             )
         if action == "control-login" and request.method == "GET" and control:
@@ -863,6 +971,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
                         if admin and site.secure
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
+                        proxmox=proxmox.public() if admin and proxmox else None,
                         host=await run_in_threadpool(
                             lambda: {
                                 k: v for k, v in host_abilities().items() if k != "until"
@@ -1197,6 +1306,41 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
             and site.origin not in local_origins
         ):
             raise HTTPException(403, "Use the HTTPS dashboard for this.")
+        if action == "proxmox" and proxmox:
+            # Settings are a person's: a credential is stored, and a desktop
+            # is given power over the virtual machines.
+            op = body.get("op")
+            try:
+                if op == "probe" and not user["name"].startswith(SERVICE):
+                    return JSONResponse(await run_in_threadpool(proxmox.probe, body))
+                if op in ("configure", "disconnect", "grant"):
+                    if op != "grant" or proxmox.raises(body):
+                        await run_in_threadpool(
+                            accounts.confirm, user, body.get("authorize"), source
+                        )
+                    elif user["name"].startswith(SERVICE):
+                        raise HTTPException(
+                            403, "An administrator has to do this on the dashboard."
+                        )
+                    if op == "grant":
+                        return JSONResponse(
+                            await run_in_threadpool(proxmox.grant, body, managed.items)
+                        )
+                    return JSONResponse(await run_in_threadpool(proxmox.configure, body))
+                if user["name"].startswith(SERVICE):
+                    # A desktop's web session holds what the desktop was given.
+                    allowed = proxmox.grants(user["name"][len(SERVICE) :])
+                else:
+                    allowed = list(PROXMOX_PERMISSIONS)
+                return JSONResponse(
+                    await run_in_threadpool(
+                        proxmox.perform, body, allowed, guest_registration(digest(sid))
+                    )
+                )
+            except Refused as exc:
+                raise HTTPException(403, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         if action == "nfs" and managed:
             if body.get("op") == "attach":
                 await run_in_threadpool(
@@ -1299,6 +1443,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         control["channel"] = app.state.control = Control(
             app, accounts, sites, managed
         )
+        control["channel"].proxmox = proxmox
+        control["channel"].registration = guest_registration
+        app.state.proxmox = proxmox
 
     async def headers(request, call_next):
         request.state.site = sites.resolve(request)

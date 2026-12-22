@@ -419,10 +419,13 @@ header a.button[hidden]{display:none}
 .chat-shell aside{padding:20px;overflow:auto;display:grid;gap:10px;align-content:start;border-right:1px solid var(--line)}
 .chat-shell aside h2{margin:0;font-size:15px}
 #chatGroups{display:grid;gap:3px}
-#chatGroups button{display:flex;gap:8px;align-items:center;text-align:left;border:0;background:transparent;padding:8px 10px;border-radius:8px;overflow-wrap:anywhere}
+#chatGroups button{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;align-items:start;text-align:left;border:0;background:transparent;padding:8px 10px;border-radius:8px;overflow-wrap:anywhere}
 #chatGroups button[aria-pressed=true]{background:var(--active,#e3efeb);font-weight:650}
-.chat-kind{font-size:11px;color:var(--quiet)}
-.chat-new{margin-left:auto;font-size:11px;padding:1px 7px;border-radius:8px;background:var(--accent);color:white}
+/* The kind stands under the name, so that a long name has the row to wrap in. */
+#chatGroups button:before{margin-top:4px}
+.chat-name{grid-area:1/2}
+.chat-kind{grid-area:2/2;font-size:11px;color:var(--quiet)}
+.chat-new{grid-area:1/3;white-space:nowrap;font-size:11px;padding:1px 7px;border-radius:8px;background:var(--accent);color:white}
 [data-theme=dark] .chat-new{color:#0f2a25}
 .chat-shell main{min-height:0;display:flex;flex-direction:column;padding:16px 24px;gap:10px}
 .chat-shell main h1{margin:0;font-size:19px;overflow-wrap:anywhere}

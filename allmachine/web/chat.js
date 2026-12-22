@@ -172,8 +172,9 @@ function messageNode(message){
 function drawGroups(){
   const read=seen();
   $("#chatGroups").replaceChildren(...groups.map(group=>{
-    const button=el("button",group.name);
+    const button=el("button");
     button.type="button";
+    button.append(el("span",group.name,"chat-name"));
     button.setAttribute("aria-pressed",String(group.name===chosen));
     if(group.kind!=="own")button.append(el("span",group.kind,"chat-kind"));
     if(group.name!==chosen&&group.last>(read[group.name]||0))button.append(el("span","new","chat-new"));

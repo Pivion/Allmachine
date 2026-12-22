@@ -2428,7 +2428,7 @@ class TerminalShare:
         """
         from websockets.sync.client import connect
 
-        from .worker import command_environment
+        from .worker import command_environment, system_program
 
         parent, child = socket.socketpair()
         with parent, child:
@@ -2460,7 +2460,7 @@ class TerminalShare:
                 # does not close them when the helper goes, so the whole tree
                 # is ended while the helper still names it.
                 subprocess.run(
-                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    [system_program("taskkill.exe"), "/PID", str(process.pid), "/T", "/F"],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

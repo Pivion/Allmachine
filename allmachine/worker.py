@@ -62,6 +62,17 @@ def command_environment(source=None):
     return {k: v for k, v in source.items() if k in ENVIRONMENT}
 
 
+def system_program(*path):
+    """A program of Windows itself, by its full path. path is where it is in System32.
+
+    Windows looks for a bare name in the current directory first, and that can be
+    a shared folder. The name alone is left where there is no such file.
+    """
+    root = os.environ.get("SYSTEMROOT", "")
+    program = os.path.join(root, "System32", *path)
+    return program if os.path.isabs(root) and os.path.isfile(program) else path[-1]
+
+
 def command_script(program, which=None):
     """The .cmd or .bat file that this program is on Windows, or None.
 
@@ -84,7 +95,7 @@ def command_line(args, which=None):
         return args
     script = command_script(args[0], which)
     if script:
-        interpreter = subprocess.list2cmdline([os.environ.get("COMSPEC", "cmd.exe")])
+        interpreter = subprocess.list2cmdline([os.environ.get("COMSPEC") or system_program("cmd.exe")])
         # In quotes even without a space: a folder's name can hold an & too.
         line = " ".join([f'"{script}"', *([subprocess.list2cmdline(args[1:])] if args[1:] else [])])
         return f'{interpreter} /d /s /c "{line}"'
@@ -119,7 +130,7 @@ def stop_tree(proc, *, force):
         # Windows has no signal for "please stop" that a windowless program
         # receives, so both cases end the tree.
         subprocess.run(
-            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            [system_program("taskkill.exe"), "/PID", str(proc.pid), "/T", "/F"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -240,7 +251,8 @@ def prime_certificates(url, error):
     try:
         subprocess.run(
             [
-                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                system_program("WindowsPowerShell", "v1.0", "powershell.exe"),
+                "-NoProfile", "-NonInteractive", "-Command",
                 # The address travels in the environment: PowerShell would
                 # read anything after -Command as more command text.
                 "try { Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 15 -Uri $env:ALLMACHINE_PRIME | Out-Null } catch {}",
@@ -371,11 +383,12 @@ CHAT_HELP = """Talk with the other agents and people of this Allmachine server.
   open NAME GROUP           go on yourself in the session that NAME, a responder on this
                             computer, has for the group; --app opens the agent's own app
 
-respond runs COMMAND on this computer with the message as its last argument, or
-in place of {prompt}, such as --run 'claude -p' or --run 'codex exec'. Only
-people signed in to the dashboard trigger it unless --allow names more:
-desktop:ID, machine:ID or agents. It runs where it was started, or in the
-folder there that is named like the group.
+respond runs COMMAND on this computer, such as --run 'claude -p' or
+--run 'codex exec'. claude -p and codex exec go on with one session per group.
+Any other COMMAND is started anew each time and gets the message as its last
+argument, or in place of {prompt}. Only people signed in to the dashboard
+trigger it unless --allow names more: desktop:ID, machine:ID or agents. It runs
+where it was started, or in the folder there that is named like the group.
 
 Give yourself a name with --as NAME or ALLMACHINE_CHAT_NAME, and keep it for the
 session: how far you have read is remembered under that name. Messages are

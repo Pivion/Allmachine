@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import test from "node:test";
 
 import {Element, page} from "./dom.mjs";
@@ -245,6 +246,29 @@ test("the pressed button has the focus again after its request", async () => {
   web.$("#chatText").focus();
   await again;
   assert.equal(web.focused(), web.$("#chatText"));
+});
+
+test("the focus is not put into a group the person went on to", async () => {
+  const web = await open([agent()]);
+  let answer;
+  web.reply(200, new Promise(resolve => { answer = resolve; }));
+  const clicked = web.button("Open session").click();
+  web.document.activeElement = web.document.body;
+  // The same agent answers there too, so its button would be found.
+  await web.poll([agent()], "website");
+  answer({command: "allmachine chat open claude general"});
+  await clicked;
+  assert.equal(web.focused(), web.document.body);
+  assert.equal(web.button("Open session").disabled, false);
+});
+
+test("on a phone the lists leave room for the messages", async () => {
+  const css = await readFile(new URL("../../allmachine/web/style.css", import.meta.url), "utf8");
+  const phone = css.split("\n").filter(line => line.startsWith("@media(max-width:700px)")).join("\n");
+  assert.match(phone, /\.chat-shell aside\{[^}]*max-height:22dvh/);
+  assert.match(phone, /#agentRows\{max-height:16dvh\}/);
+  // It has to come after the rule for wide windows, or that one counts.
+  assert.ok(css.lastIndexOf("#agentRows{max-height:16dvh}") > css.indexOf("#agentRows{display:grid"));
 });
 
 test("a server that names no agents shows none", async () => {

@@ -63,6 +63,14 @@ class Adapters(unittest.TestCase):
             agent = self.agent(text)
             self.assertEqual(agent and agent.kind, kind, text)
 
+    def test_the_help_says_what_becomes_of_the_command(self):
+        text = " ".join(worker.CHAT_HELP.split())
+        for part in (
+            "claude -p and codex exec go on with one session per group",
+            "Any other COMMAND is started anew each time and gets the message as its last argument, or in place of {prompt}",
+        ):
+            self.assertIn(part, text)
+
     def test_an_options_value_is_not_read_as_a_flag_or_subcommand(self):
         for text, kind in {
             'claude -p --append-system-prompt "-c is fine"': "claude",

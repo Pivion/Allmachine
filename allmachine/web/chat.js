@@ -151,8 +151,8 @@ async function ask(op,agent){
   }finally{
     asking=false;
     enable();
-    // Disabling it took the focus away; give it back unless it went elsewhere.
-    if(!document.activeElement||document.activeElement===document.body){
+    // Disabling it took the focus away; give it back unless it or the person went elsewhere.
+    if(group===chosen&&(!document.activeElement||document.activeElement===document.body)){
       focusAction(keyOf(agent,op==="open"?"Open session":"New session"));
     }
   }

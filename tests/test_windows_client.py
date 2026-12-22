@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from collections import deque
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 from allmachine import worker
 
@@ -54,6 +54,34 @@ class PortableWorker(unittest.TestCase):
             self.assertEqual(
                 worker.command_line(["claude", "", "a b"], {"claude": "C:\\My\\claude.exe"}.get), ["C:\\My\\claude.exe", "", "a b"]
             )
+
+    def test_windows_own_programs_are_named_in_full(self):
+        # Windows looks for a bare name in the current directory first.
+        with tempfile.TemporaryDirectory() as folder:
+            system = Path(folder).resolve() / "System32"
+            names = ("taskkill.exe",), ("cmd.exe",), ("WindowsPowerShell", "v1.0", "powershell.exe")
+            for name in names:
+                system.joinpath(*name).parent.mkdir(parents=True, exist_ok=True)
+                system.joinpath(*name).touch()
+            taskkill, cmd, powershell = (str(system.joinpath(*name)) for name in names)
+            run = patch.object(worker.subprocess, "run")
+            flag = patch.object(worker.subprocess, "CREATE_NO_WINDOW", 0, create=True)
+            environment = patch.dict("os.environ", {"SYSTEMROOT": str(system.parent)})
+            with patch.object(worker, "WINDOWS", True), flag, environment, run as started:
+                os.environ.pop("COMSPEC", None)
+                worker.stop_tree(Mock(pid=7), force=True)
+                self.assertEqual(started.call_args.args[0][:3], [taskkill, "/PID", "7"])
+                url = "https://system-programs.example.com"
+                with patch.object(worker, "primed", set()):
+                    worker.prime_certificates(url, OSError("CERTIFICATE_VERIFY_FAILED"))
+                self.assertEqual(started.call_args.args[0][0], powershell)
+                line = worker.command_line(["npm"], {"npm": "C:\\npm.cmd"}.get)
+                self.assertEqual(line, subprocess.list2cmdline([cmd]) + ' /d /s /c ""C:\\npm.cmd""')
+                # What is not there, or not said where, is left for Windows to look for.
+                self.assertEqual(worker.system_program("nothere.exe"), "nothere.exe")
+                for root in ("", "."):
+                    os.environ["SYSTEMROOT"] = root
+                    self.assertEqual(worker.system_program("cmd.exe"), "cmd.exe")
 
     @unittest.skipUnless(worker.WINDOWS, "the real command interpreter")
     def test_a_script_gets_its_words_wherever_it_lies(self):
@@ -218,6 +246,26 @@ class PortableClient(unittest.TestCase):
             kept = "Linux desktops that run on your server and open in the browser."
             self.assertEqual(linux.wording(kept), kept)
             self.assertIsNone(linux.wording(None))
+
+    def test_a_terminal_is_ended_with_windows_own_program(self):
+        from allmachine import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            taskkill = Path(folder).resolve() / "System32/taskkill.exe"
+            taskkill.parent.mkdir()
+            taskkill.touch()
+            # No connection to the helper: what was started is ended all the same.
+            with (
+                patch.dict("os.environ", {"SYSTEMROOT": folder}),
+                patch.object(client.socket, "socketpair", return_value=(MagicMock(), MagicMock())),
+                patch.object(client.subprocess, "CREATE_NO_WINDOW", 0, create=True),
+                patch.object(client.subprocess, "Popen", return_value=MagicMock(pid=7)),
+                patch.object(client.subprocess, "run") as run,
+                patch("websockets.sync.client.connect", side_effect=OSError("gone")),
+                self.assertRaisesRegex(OSError, "gone"),
+            ):
+                client.TerminalShare.windows_session(Mock(), Mock(), "python")
+            self.assertEqual(run.call_args.args[0][:3], [os.path.join(folder, "System32", "taskkill.exe"), "/PID", "7"])
 
     def test_settings_and_program_folders_follow_the_system(self):
         from pathlib import Path

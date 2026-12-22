@@ -6,10 +6,17 @@ server: a registered computer its own outbound WebSocket, a cloud desktop the
 socket of the `allmachine tunnel` command that opened the tunnel. The server
 only passes frames between two ends of a tunnel it knows.
 
-What a computer allows is decided on that computer and enforced there: it
-names the ports that may be reached, and refuses every other. The server
-checks the same list first, to answer with a reason. A tunnel lives as long as
-the command that opened it, and nothing about it is kept.
+A computer publishes ports: each is one of its own ports and the public port
+others know it by. What is published is enforced on the computer itself, which
+refuses every other port; the server checks the same list first, to answer
+with a reason. The settings live on the computer. The dashboard changes them
+only by asking a computer that allows remote configuration, and that computer
+checks the permission again itself.
+
+A tunnel opened by a command in a cloud desktop lives as long as that command.
+A computer can also take a published port for as long as its settings say so:
+the server then keeps that tunnel up whenever both computers are connected.
+Nothing about tunnels is stored on the server.
 """
 
 import asyncio
@@ -32,6 +39,7 @@ from .worker import (
     TUNNEL_DATA,
     TUNNEL_EOF,
     TUNNEL_OPEN,
+    tunnel_config,
     tunnel_frame,
     tunnel_parse,
     tunnel_permits,
@@ -53,6 +61,11 @@ class Link:
     waiting: dict = field(default_factory=dict)
     next: int = 2
     alive: bool = True
+    # A computer's own settings as it reported them; None from a client of
+    # the first version, which only names ports.
+    settings: dict | None = None
+    remote: bool = False
+    states: dict = field(default_factory=dict)
 
     @property
     def key(self):
@@ -71,6 +84,8 @@ class Tunnel:
     by: str
     state: str = "starting"
     created: float = field(default_factory=time.time)
+    # For a tunnel a computer's settings ask for: (computer, source, public, proto).
+    key: tuple | None = None
 
 
 class Refused(ValueError):
@@ -96,6 +111,25 @@ def valid_ranges(value):
     return good
 
 
+def published(link):
+    """What a computer offers: public port, protocol, name."""
+    if link.settings is None:
+        return [dict(public=a, proto="tcp", name="") for a, b in link.ports if a == b]
+    return link.settings["publish"] if link.settings["enabled"] else []
+
+
+def offers(link, public, proto):
+    if link.settings is None:
+        return tunnel_permits(link.ports, public)
+    return any(p["public"] == public and p["proto"] == proto for p in published(link))
+
+
+def offered(link):
+    return ", ".join(
+        str(p["public"]) + ("/udp" if p["proto"] == "udp" else "") for p in published(link)
+    ) or (ranges_text(link.ports) if link.settings is None else "none")
+
+
 class Tunnels:
     def __init__(self, sites, queue):
         self.sites = sites
@@ -103,6 +137,8 @@ class Tunnels:
         self.links = {}
         self.tunnels = {}
         self.count = 0
+        self.dirty = False
+        self.task = None
 
     def enabled(self):
         return self.sites.general["tunnel_access"] != "off"
@@ -166,8 +202,12 @@ class Tunnels:
             if not allowed():
                 return
             link = Link("machine", name, valid_ranges(hello.get("ports")))
+            if "settings" in hello:
+                link.settings = tunnel_config(hello["settings"])
+                link.remote = hello.get("remote") is True
             self.links[link.key] = link
             await ws.send_text("ready")
+            self.changed()
 
             async def watch():
                 while allowed():
@@ -275,6 +315,8 @@ class Tunnels:
                 await self.end(tunnel, f"{link.name.split('#')[0]} disconnected.")
         with suppress(asyncio.QueueFull):
             link.queue.put_nowait(None)
+        if link.kind == "machine":
+            self.changed()
 
     # Tunnels.
 
@@ -285,6 +327,7 @@ class Tunnels:
         return link
 
     async def create(self, holder, request):
+        """A tunnel for a command in a cloud desktop."""
         op, proto = request.get("op"), request.get("proto")
         port, other = request.get("port"), request.get("other", 0)
         if proto not in ("tcp", "udp") or type(port) is not int or not 1 <= port <= 65535:
@@ -301,15 +344,18 @@ class Tunnels:
                 raise Refused("Choose two different computers.")
         else:
             raise Refused("Unknown request.")
-        if serve.kind == "machine" and not tunnel_permits(serve.ports, port):
+        return await self.establish(serve, listen, holder, proto, port, other or port)
+
+    async def establish(self, serve, listen, holder, proto, port, local, key=None):
+        if serve.kind == "machine" and not offers(serve, port, proto):
             raise Refused(
-                f"Port {port} is not allowed on {serve.name}. Allowed there: {ranges_text(serve.ports)}."
+                f"Port {port} is not published on {serve.name}. Published there: {offered(serve)}."
             )
         if len(self.tunnels) >= TUNNELS:
             raise Refused("Too many tunnels are open.")
         tunnel = Tunnel(
-            os.urandom(6).hex(), proto, serve, port, listen, other or port, holder,
-            holder.name.split("#")[0],
+            os.urandom(6).hex(), proto, serve, port, listen, local, holder,
+            holder.name.split("#")[0], key=key,
         )
         self.tunnels[tunnel.id] = tunnel
         waiter = listen.waiting[tunnel.id] = asyncio.get_running_loop().create_future()
@@ -318,12 +364,115 @@ class Tunnels:
             tunnel.local = await asyncio.wait_for(waiter, 10)
         except (TimeoutError, Refused) as exc:
             await self.end(tunnel, "")
-            where = "here" if listen is holder else "on " + listen.name
+            where = "here" if listen is holder and holder.kind == "desktop" else "on " + listen.name
             raise Refused(f"Could not listen {where}. {exc if isinstance(exc, Refused) else 'No answer.'}") from None
         finally:
             listen.waiting.pop(tunnel.id, None)
         tunnel.state = "open"
         return tunnel
+
+    # Tunnels that computers' settings ask for.
+
+    def changed(self):
+        """Something about the computers changed: bring the lasting tunnels in line."""
+        self.dirty = True
+        if not self.task or self.task.done():
+            self.task = asyncio.get_running_loop().create_task(self.settle())
+
+    async def settle(self):
+        while self.dirty:
+            self.dirty = False
+            with suppress(OSError, ValueError, RuntimeError):
+                await self.reconcile()
+
+    async def reconcile(self):
+        machines = [link for link in list(self.links.values()) if link.kind == "machine"]
+        wanted = {}
+        for link in machines:
+            if link.settings and link.settings["enabled"]:
+                for use in link.settings["use"]:
+                    wanted[(link.name, use["machine"], use["public"], use["proto"])] = (link, use)
+        for tunnel in list(self.tunnels.values()):
+            if tunnel.key is None:
+                continue
+            link, use = wanted.get(tunnel.key, (None, None))
+            if (
+                link is not tunnel.listen
+                or use["local"] != tunnel.local
+                or not tunnel.serve.alive
+                or not offers(tunnel.serve, tunnel.port, tunnel.proto)
+            ):
+                await self.end(tunnel, "")
+        have = {tunnel.key for tunnel in self.tunnels.values() if tunnel.key}
+        for link in machines:
+            link.states = {k: v for k, v in link.states.items() if (link.name, *k) in wanted}
+        for key, (link, use) in wanted.items():
+            if not link.alive:
+                continue
+            if key in have:
+                link.states[key[1:]] = ("open", "")
+                continue
+            source = self.links.get(("machine", use["machine"]))
+            if not self.enabled():
+                link.states[key[1:]] = ("waiting", "Port tunnels are switched off on the server.")
+            elif source is link:
+                link.states[key[1:]] = ("failed", "That is this computer's own port.")
+            elif not source or not offers(source, use["public"], use["proto"]):
+                link.states[key[1:]] = ("waiting", "Not published right now.")
+            else:
+                try:
+                    await self.establish(
+                        source, link, link, use["proto"], use["public"], use["local"], key
+                    )
+                    link.states[key[1:]] = ("open", "")
+                except Refused as exc:
+                    link.states[key[1:]] = ("failed", str(exc))
+        catalog = self.catalog()
+        for link in machines:
+            if link.alive and link.settings is not None:
+                await self.tell(
+                    link,
+                    catalog=[item for item in catalog if item["machine"] != link.name],
+                    uses=self.uses(link),
+                )
+
+    def catalog(self):
+        return [
+            dict(machine=link.name, public=p["public"], proto=p["proto"], name=p["name"])
+            for link in self.links.values()
+            if link.kind == "machine"
+            for p in published(link)
+        ]
+
+    def uses(self, link):
+        result = []
+        for use in link.settings["use"] if link.settings else []:
+            state, error = link.states.get(
+                (use["machine"], use["public"], use["proto"]), ("waiting", "")
+            )
+            result.append(dict(use, state=state, error=error))
+        return result
+
+    async def configure(self, name, settings):
+        """Change a computer's settings from the dashboard, where it allows that."""
+        link = self.links.get(("machine", name)) if label(name) else None
+        if not link or link.settings is None:
+            raise Refused("That computer is not connected, or its client is too old for this.")
+        if not link.remote:
+            raise Refused("That computer does not allow configuration from the dashboard.")
+        try:
+            settings = tunnel_config(settings)
+        except ValueError as exc:
+            raise Refused(str(exc)) from None
+        waiter = link.waiting["configure"] = asyncio.get_running_loop().create_future()
+        try:
+            await self.tell(link, configure=settings)
+            await asyncio.wait_for(waiter, 8)
+        except TimeoutError:
+            raise Refused("The computer did not answer.") from None
+        finally:
+            link.waiting.pop("configure", None)
+        return self.describe()
 
     async def end(self, tunnel, reason):
         if self.tunnels.pop(tunnel.id, None) is None:
@@ -339,7 +488,9 @@ class Tunnels:
 
     async def close(self, tunnel_id):
         tunnel = self.tunnels.get(tunnel_id)
-        if not tunnel:
+        # A tunnel from a computer's settings would only come straight back:
+        # it is ended by changing those settings.
+        if not tunnel or tunnel.key:
             return False
         await self.end(tunnel, "Closed from the dashboard.")
         return True
@@ -347,10 +498,20 @@ class Tunnels:
     def describe(self):
         return dict(
             machines=[
-                dict(name=link.name, ports=link.ports)
+                dict(
+                    name=link.name,
+                    ports=link.ports,
+                    offered=offered(link),
+                    known=link.settings is not None,
+                    enabled=bool(link.settings and link.settings["enabled"]) or link.settings is None,
+                    remote=link.remote,
+                    publish=link.settings["publish"] if link.settings else [],
+                    use=self.uses(link),
+                )
                 for link in self.links.values()
                 if link.kind == "machine"
             ],
+            catalog=self.catalog(),
             tunnels=[
                 dict(
                     id=t.id,
@@ -362,6 +523,7 @@ class Tunnels:
                     target_kind=t.listen.kind,
                     local=t.local,
                     by=t.by,
+                    lasting=t.key is not None,
                     connections=sum(1 for e in t.listen.streams.values() if e[3] is t),
                     created=int(t.created),
                 )
@@ -387,6 +549,17 @@ class Tunnels:
                         waiter.set_exception(Refused(str(message.get("error") or "Refused.")[:200]))
             if link.kind == "machine" and "ports" in message:
                 link.ports = valid_ranges(message["ports"])
+            if link.kind == "machine" and ("settings" in message or "refused" in message):
+                waiter = link.waiting.get("configure")
+                if "settings" in message:
+                    link.settings = tunnel_config(message["settings"])
+                    link.remote = message.get("remote") is True
+                    self.changed()
+                if waiter and not waiter.done():
+                    if "refused" in message:
+                        waiter.set_exception(Refused(str(message["refused"])[:200]))
+                    else:
+                        waiter.set_result(True)
             return
         if kind == TUNNEL_OPEN:
             await self.open(link, sid, json.loads(content))
@@ -422,8 +595,8 @@ class Tunnels:
         serve = tunnel.serve
         if not serve.alive or len(serve.streams) >= STREAMS or len(link.streams) >= STREAMS:
             return await refuse("Too many connections.")
-        if serve.kind == "machine" and not tunnel_permits(serve.ports, tunnel.port):
-            return await refuse("That port is no longer allowed on the computer.")
+        if serve.kind == "machine" and not offers(serve, tunnel.port, tunnel.proto):
+            return await refuse("That port is no longer published on the computer.")
         peer_sid, serve.next = serve.next, serve.next + 2
         ended = set()
         link.streams[sid] = (serve, peer_sid, tunnel.proto, tunnel, ended)

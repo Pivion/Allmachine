@@ -59,7 +59,8 @@ from .shares import Shares
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
-from .tunnels import Tunnels
+from .tunnels import Refused as TunnelRefused
+from .tunnels import Tunnels, offered
 from .worker import Resources, system_details
 
 ASSETS = Path(__file__).with_name("web")
@@ -876,7 +877,7 @@ rm -f "$f"
                     tunnel = tunnels.links.get(("machine", machine["id"]))
                     if tunnel and tunnels.enabled():
                         # The ports this computer allows to be reached.
-                        machine["tunnel_ports"] = tunnel.ports
+                        machine["tunnel_ports"] = offered(tunnel)
                     screen = desktops.online.get(machine["id"])
                     if screen and site.secure and sites.permits("remote_access", user):
                         machine["remote"] = "busy" if screen.viewing else "ready"
@@ -979,7 +980,7 @@ rm -f "$f"
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
                         proxmox=proxmox.public() if admin and proxmox else None,
-                        tunnels=tunnels.describe()["tunnels"] if admin else [],
+                        tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
                             lambda: {
                                 k: v for k, v in host_abilities().items() if k != "until"
@@ -1213,6 +1214,17 @@ rm -f "$f"
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
             )
+        if action == "tunnel-config" and not demo:
+            # A computer's own settings, changed by asking that computer. It
+            # agrees only where its owner allowed remote configuration.
+            if not admin or not site.secure:
+                raise HTTPException(403, "Only an administrator on HTTPS configures port tunnels.")
+            if set(body) != {"machine", "settings"}:
+                raise HTTPException(400, "Supply a machine and its settings.")
+            try:
+                return JSONResponse(await tunnels.configure(body["machine"], body["settings"]))
+            except TunnelRefused as exc:
+                raise HTTPException(409, str(exc)) from exc
         if action == "tunnel-close" and not demo:
             if not admin:
                 raise HTTPException(403, "Only an administrator closes port tunnels.")

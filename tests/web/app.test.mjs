@@ -208,6 +208,64 @@ test("Integrations lists the Proxmox hosts and each desktop's permissions on the
   assert.equal(web.$("#proxmoxForm").hidden, true);
 });
 
+test("port tunnels are shown per computer and changed only where the computer allows it", async () => {
+  const web = page("app.js", "settings.js", "admin.js");
+  // An action that fails is to fail this test, not only show a message.
+  web.run("failure=e=>{throw e}");
+  const catalog = [{machine: "alpha", public: 18080, proto: "tcp", name: "web"}, {machine: "beta", public: 53, proto: "udp", name: ""}];
+  const data = {
+    catalog,
+    machines: [
+      {name: "alpha", known: true, enabled: true, remote: false, offered: "18080", publish: [{port: 8080, public: 18080, proto: "tcp", name: "web"}], use: []},
+      {name: "beta", known: true, enabled: true, remote: true, offered: "53/udp", publish: [{port: 53, public: 53, proto: "udp", name: ""}],
+        use: [{machine: "gone", public: 9000, proto: "tcp", local: 9001, state: "waiting", error: "Not published right now."}]},
+      {name: "old", known: false, enabled: true, remote: false, offered: "8080", publish: [], use: []},
+    ],
+    tunnels: [
+      {id: "a1", proto: "tcp", source: "alpha", port: 18080, target: "main", local: 9000, by: "main", lasting: false, connections: 1},
+      {id: "b2", proto: "tcp", source: "alpha", port: 18080, target: "beta", local: 18080, by: "beta", lasting: true, connections: 0},
+    ],
+  };
+  web.run("adminData={}");
+  web.run("adminData").tunnels = data;
+  web.run("renderTunnels")(data);
+  const [alpha, beta, old] = web.$("#tunnelMachines").children;
+  // Read-only where remote configuration is not allowed, or the client is older.
+  assert.match(alpha.textContent, /On · publishes 8080 as 18080 · web · takes nothing\./);
+  assert.match(alpha.textContent, /allow remote configuration on that computer/);
+  assert.match(old.textContent, /Its client is older/);
+  assert.equal(alpha.children.some(node => node.tagName === "BUTTON"), false);
+  // Only a tunnel opened by a command has a Close button.
+  const [byCommand, kept] = web.$("#tunnelList").children;
+  assert.equal(byCommand.children.length, 2);
+  assert.equal(kept.children.length, 1);
+  assert.match(kept.textContent, /kept by beta's settings/);
+  // beta can be changed: take alpha's port on another local port, keep the one that is away.
+  const takes = beta.children.filter(node => node.className === "tunnel-rows")[1];
+  assert.equal(takes.children.length, 2);
+  assert.match(takes.children[0].textContent, /alpha:18080 · web/);
+  const [label, , local] = takes.children[0].children;
+  label.children[0].checked = true;
+  local.value = "8081";
+  takes.children[0].oninput();
+  assert.equal(beta.dataset.dirty, "1");
+  // A refresh while someone edits keeps their block.
+  web.run("renderTunnels")(data);
+  assert.equal(web.$("#tunnelMachines").children[1], beta);
+  web.reply(200, {...data, machines: data.machines});
+  await beta.children.at(-1).onclick();
+  const saved = web.sent.find(item => /tunnel-config$/.test(item.url));
+  assert.deepEqual(saved.body, {
+    machine: "beta",
+    settings: {
+      enabled: true,
+      publish: [{port: 53, public: 53, proto: "udp", name: ""}],
+      use: [{machine: "alpha", public: 18080, proto: "tcp", local: 8081}, {machine: "gone", public: 9000, proto: "tcp", local: 9001}],
+    },
+  });
+  assert.notEqual(web.$("#tunnelMachines").children[1], beta);
+});
+
 test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');

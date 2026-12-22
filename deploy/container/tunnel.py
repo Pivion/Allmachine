@@ -66,10 +66,10 @@ def main(argv=None, path=SOCKET, out=print):
         "this command is stopped; run it in the background to keep working.",
     )
     actions = parser.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="Computers that allow tunnels, their ports, and open tunnels")
-    opened = actions.add_parser("open", help="Make a computer's port appear on 127.0.0.1 here")
+    actions.add_parser("list", help="Computers that allow tunnels, what they publish, and open tunnels")
+    opened = actions.add_parser("open", help="Make a computer's published port appear on 127.0.0.1 here")
     opened.add_argument("machine")
-    opened.add_argument("port", type=int)
+    opened.add_argument("port", type=int, help="The public port the computer publishes it under")
     opened.add_argument("--local", type=int, default=0, help="Port to use here; the same by default")
     share = actions.add_parser("share", help="Make a port of this desktop appear on a computer")
     share.add_argument("port", type=int)
@@ -118,11 +118,16 @@ def main(argv=None, path=SOCKET, out=print):
                 if not message["machines"]:
                     out("No connected computer allows port tunnels.")
                 for item in message["machines"]:
-                    out(f"{item['name']}: ports {ranges(item['ports'])}")
+                    out(f"{item['name']}: publishes {item.get('offered') or ranges(item['ports'])}")
+                for item in message.get("catalog", []):
+                    if item["name"]:
+                        shown = str(item["public"]) + ("/udp" if item["proto"] == "udp" else "")
+                        out(f"  {item['machine']}:{shown} is {item['name']}")
                 for item in message["tunnels"]:
                     out(
                         f"open: {item['source']}:{item['port']} -> {item['target']}:{item['local']} "
-                        f"({item['proto']}, {item['connections']} in use, by {item['by']})"
+                        f"({item['proto']}, {item['connections']} in use, "
+                        + ("kept by " if item.get("lasting") else "by ") + f"{item['by']})"
                     )
                 return 0
             if "opened" in message:

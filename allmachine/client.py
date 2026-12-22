@@ -20,7 +20,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from queue import SimpleQueue
 from urllib.error import HTTPError
@@ -2156,45 +2156,103 @@ def terminal_requirements():
 
 
 def tunnel_settings(config):
-    """What this computer allows for port tunnels. Decided here, never remotely."""
+    """This computer's port tunnel settings: what it publishes and what it takes."""
     try:
-        saved = json.loads((config / "tunnels.json").read_text())
-        enabled, ports = saved["enabled"] is True, str(saved["ports"])
-        return dict(enabled=enabled, ports=ports, ranges=worker.tunnel_ports(ports))
-    except (OSError, ValueError, KeyError, TypeError):
-        return dict(enabled=False, ports="", ranges=[])
+        return worker.tunnel_config(json.loads((config / "tunnels.json").read_text()))
+    except (OSError, ValueError, TypeError):
+        return dict(enabled=False, publish=[], use=[])
 
 
-def save_tunnel_settings(config, enabled, ports):
-    ranges = worker.tunnel_ports(ports)
-    text = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
-    private_json(config / "tunnels.json", dict(enabled=bool(enabled), ports=text))
-    return dict(enabled=bool(enabled), ports=text, ranges=ranges)
+def save_tunnel_settings(config, settings):
+    settings = worker.tunnel_config(settings)
+    private_json(config / "tunnels.json", settings)
+    return settings
 
 
 class TunnelShare:
-    """This computer's end of port tunnels, while its owner allows them.
+    """This computer's end of port tunnels.
 
     The connection is the computer's own, outbound like every other. Through
-    it the server may reach the ports named in the settings, on 127.0.0.1
-    only, and may ask for a port here to listen for a tunnel from elsewhere.
+    it the server may reach the published ports, on 127.0.0.1 only, and may
+    ask for a port here to listen for a tunnel from elsewhere. The settings
+    are this computer's: the dashboard can change them only where remote
+    configuration was allowed here, which is checked here.
     """
 
-    def __init__(self, settings):
+    def __init__(self, settings, config, on_settings=None, on_status=None):
         self.settings = settings
+        self.config = config
+        self.on_settings = on_settings or (lambda settings: None)
+        self.on_status = on_status or (lambda catalog, uses: None)
         self.stop_event = threading.Event()
+        self.catalog, self.uses = [], []
+        self.send = None
+        self.remote = False
+        self.reconnect = False
 
     def stop(self):
         self.stop_event.set()
 
     def permits(self, proto, port):
+        if not self.settings["enabled"]:
+            return False
         if proto == "listen":
             return True
-        return worker.tunnel_permits(self.settings["ranges"], port)
+        for item in self.settings["publish"]:
+            if item["public"] == port and item["proto"] == proto:
+                return item["port"]  # the local port behind the public one
+        return False
+
+    def announce(self):
+        if self.send:
+            self.send(
+                worker.tunnel_frame(
+                    worker.TUNNEL_CONTROL, 0, dict(settings=self.settings, remote=self.remote)
+                )
+            )
+
+    def update(self, settings):
+        """New local settings, without dropping tunnels that stay as they are."""
+        switched = settings["enabled"] != self.settings["enabled"]
+        self.settings = settings
+        if switched:
+            self.reconnect = True  # everything through this computer ends
+        else:
+            with suppress(Exception):
+                self.announce()
+
+    def message(self, message):
+        if "configure" in message:
+            if not self.remote:
+                reply = dict(refused="Remote configuration is not allowed on this computer.")
+            else:
+                try:
+                    switched = message["configure"].get("enabled") is not self.settings["enabled"]
+                    self.settings = save_tunnel_settings(self.config, message["configure"])
+                    self.reconnect = self.reconnect or switched
+                    self.on_settings(self.settings)
+                    reply = dict(settings=self.settings, remote=True)
+                except (ValueError, OSError, AttributeError) as exc:
+                    reply = dict(refused=str(exc)[:200])
+            self.send(worker.tunnel_frame(worker.TUNNEL_CONTROL, 0, reply))
+        if isinstance(message.get("catalog"), list) and isinstance(message.get("uses"), list):
+            self.catalog, self.uses = message["catalog"], message["uses"]
+            self.on_status(self.catalog, self.uses)
+
+    def summary(self):
+        if not self.settings["enabled"]:
+            return "Off · Waiting for configuration from the dashboard"
+        taken = sum(1 for use in self.uses if use.get("state") == "open")
+        return (
+            f"On · {len(self.settings['publish'])} published · "
+            f"{taken} of {len(self.settings['use'])} taken ports open"
+        )
 
     def serve(self, machine, cert, notify):
         if not websocket_client():
             raise ValueError("Port tunnels need the websockets package.")
+        self.remote = folder_control(machine)
+        delay = 5
         while not self.stop_event.is_set():
             end = None
             try:
@@ -2204,34 +2262,45 @@ class TunnelShare:
                             dict(
                                 machine=machine["machine"],
                                 key=machine["token"],
-                                ports=self.settings["ranges"],
+                                settings=self.settings,
+                                remote=self.remote,
                             )
                         )
                     )
                     if ws.recv(timeout=8) != "ready":
                         raise ConnectionError("Port tunnels are switched off on the server.")
-                    notify("Ready · " + (self.settings["ports"] or "no ports") + " may be reached")
+                    delay, self.reconnect = 5, False
                     lock = threading.Lock()
 
                     def send(frame, ws=ws, lock=lock):
                         with lock:
                             ws.send(frame)
 
+                    self.send = send
                     end = worker.TunnelEnd(send, self.permits)
-                    while not self.stop_event.is_set() and not end.ended:
+                    notify(self.summary())
+                    while not (self.stop_event.is_set() or end.ended or self.reconnect):
                         try:
                             frame = ws.recv(timeout=0.5)
                         except TimeoutError:
                             continue
                         if isinstance(frame, bytes):
-                            end.feed(frame)
+                            message = end.feed(frame)
+                            if isinstance(message, dict):
+                                self.message(message)
+                                notify(self.summary())
             except Exception as exc:
                 if not self.stop_event.is_set():
-                    notify("Reconnecting · " + (str(exc) if isinstance(exc, ConnectionError) else "Check the connection to the server"))
+                    refused = isinstance(exc, ConnectionError)
+                    delay = 30 if refused else 5
+                    notify("Reconnecting · " + (str(exc) if refused else "Check the connection to the server"))
             finally:
+                self.send = None
+                self.catalog, self.uses = [], []
                 if end:
                     end.close()
-            self.stop_event.wait(5)
+            if not self.reconnect:
+                self.stop_event.wait(delay)
 
 
 class TerminalShare:

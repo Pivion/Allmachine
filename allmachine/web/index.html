@@ -98,8 +98,12 @@
       <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
       <button class="primary">Save general settings</button>
     </form>
+    <h3>Port tunnels by computer</h3>
+    <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here only where remote configuration was allowed on that computer.</p>
+    <p id="tunnelMachinesNone">No connected computer has port tunnels on or allows remote configuration.</p>
+    <div id="tunnelMachines"></div>
     <h3>Open port tunnels</h3>
-    <p id="tunnelNone">None. Tunnels are opened in a cloud desktop with <code>allmachine tunnel</code> and end with the command that opened them.</p>
+    <p id="tunnelNone">None. A tunnel is open while a computer takes a published port, or while an <code>allmachine tunnel</code> command runs in a cloud desktop.</p>
     <div id="tunnelList" class="controls"></div>
   </section>
   <section class="pane" id="devicePane" hidden>

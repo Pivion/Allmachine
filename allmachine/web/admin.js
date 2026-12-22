@@ -88,7 +88,7 @@ function renderAdmin(data){
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
-  renderTunnels(data.tunnels||[]);
+  renderTunnels(data.tunnels);
   const network=config.network;
   loadValues("#networkForm",{...network,aliases:network.aliases.join("\n")});
   for(const key of ["lan_http","lan_enabled"])controls("#networkForm",key).disabled=!network.lan_url;
@@ -399,15 +399,96 @@ async function browseFolders(kind,input){
 // Settings → Integrations: the Proxmox hosts, and what each cloud desktop may do on each.
 // proxmoxChosen is the host being edited: its name, "" for a new one, null for none.
 let proxmoxChosen=null;
-function renderTunnels(tunnels){
-  $("#tunnelNone").hidden=tunnels.length>0;
-  $("#tunnelList").replaceChildren(...tunnels.map(t=>{
+function portLabel(item){return item.public+(item.proto==="udp"?"/udp":"")+(item.name?" · "+item.name:"");}
+function tunnelInput(type,value,label,width){
+  const input=el("input");
+  input.type=type;input.value=value;input.setAttribute("aria-label",label);input.placeholder=label;
+  if(type==="number"){input.min=1;input.max=65535;}
+  if(width)input.style.width=width;
+  return input;
+}
+function tunnelMachine(machine,catalog){
+  const box=el("div",undefined,"tunnel-machine");
+  box.dataset.machine=machine.name;
+  box.append(el("h4",machine.name));
+  if(!machine.known){
+    box.append(el("p","Publishes "+machine.offered+". Its client is older: update it to see and change more."));
+    return box;
+  }
+  const uses=machine.use.map(u=>u.machine+":"+portLabel(u)+" on 127.0.0.1:"+u.local+(u.state==="open"?"":" ("+(u.error||"waiting")+")"));
+  if(!machine.remote){
+    box.append(el("p",(machine.enabled?"On":"Off")+" · publishes "+(machine.publish.map(p=>p.port+" as "+portLabel(p)).join(", ")||"nothing")+" · takes "+(uses.join(", ")||"nothing")+"."));
+    box.append(el("small","Changed on the computer itself. To change it here, allow remote configuration on that computer."));
+    return box;
+  }
+  const dirty=()=>{box.dataset.dirty="1";};
+  const enabled=el("input");enabled.type="checkbox";enabled.checked=machine.enabled;enabled.onchange=dirty;
+  const toggle=el("label",undefined,"check");toggle.append(enabled,"Allow port tunnels on this computer");
+  box.append(toggle,el("small","Published ports: a port of this computer, and the public port others see it under."));
+  const rows=el("div",undefined,"tunnel-rows");
+  // The fields are kept here, so saving reads them without searching the page.
+  let published=[];
+  const addRow=item=>{
+    const row=el("div",undefined,"row");
+    const proto=el("select");
+    for(const name of ["tcp","udp"]){const option=el("option",name.toUpperCase());option.value=name;proto.append(option);}
+    proto.value=item.proto;proto.setAttribute("aria-label","Protocol");
+    const fields={port:tunnelInput("number",item.port,"Port there","7em"),public:tunnelInput("number",item.public,"Public port","7em"),proto,name:tunnelInput("text",item.name,"Name","10em")};
+    const remove=el("button","Remove");remove.type="button";
+    remove.onclick=()=>{published=published.filter(x=>x!==fields);rows.replaceChildren(...published.map(x=>x.row));dirty();};
+    fields.row=row;
+    row.append(fields.port,fields.public,proto,fields.name,remove);
+    row.oninput=dirty;
+    published.push(fields);
+    rows.append(row);
+  };
+  machine.publish.forEach(addRow);
+  const add=el("button","Add a port");add.type="button";add.onclick=()=>{addRow({port:"",public:"",proto:"tcp",name:""});dirty();};
+  box.append(rows,add,el("small","Ports of other computers that answer on this one:"));
+  const takes=el("div",undefined,"tunnel-rows");
+  const offers=[];
+  const taken=new Map(machine.use.map(u=>[u.machine+"|"+u.public+"|"+u.proto,u]));
+  const offered=catalog.filter(c=>c.machine!==machine.name);
+  const keys=new Set(offered.map(c=>c.machine+"|"+c.public+"|"+c.proto));
+  for(const item of [...offered,...machine.use.filter(u=>!keys.has(u.machine+"|"+u.public+"|"+u.proto))]){
+    const used=taken.get(item.machine+"|"+item.public+"|"+item.proto);
+    const row=el("div",undefined,"row");
+    const tick=el("input");tick.type="checkbox";tick.checked=Boolean(used);
+    const label=el("label",undefined,"check");label.append(tick,item.machine+":"+portLabel(item));
+    const local=tunnelInput("number",used?used.local:item.public,"Local port","7em");
+    offers.push({item,tick,local});
+    row.append(label,el("span","on 127.0.0.1:"),local,el("span",used?(used.state==="open"?"Open":used.error||"Waiting"):""));
+    row.oninput=dirty;
+    takes.append(row);
+  }
+  if(!offers.length)takes.append(el("small","No other computer publishes a port."));
+  box.append(takes);
+  box.append(actionButton("Save "+machine.name,async()=>{
+    const publish=published.map(f=>({port:Number(f.port.value),public:Number(f.public.value||f.port.value),proto:f.proto.value,name:String(f.name.value).trim()}));
+    const use=offers.filter(o=>o.tick.checked).map(o=>({machine:o.item.machine,public:o.item.public,proto:o.item.proto,local:Number(o.local.value)}));
+    adminData.tunnels=await request("tunnel-config",{machine:machine.name,settings:{enabled:enabled.checked,publish,use}});
+    delete box.dataset.dirty;
+    renderTunnels(adminData.tunnels,true);
+    status("Port tunnels of "+machine.name+" saved.");
+  },"primary"));
+  return box;
+}
+function renderTunnels(data,force){
+  const open=data?.tunnels||[];
+  $("#tunnelNone").hidden=open.length>0;
+  $("#tunnelList").replaceChildren(...open.map(t=>{
     const row=el("div",undefined,"row");
     const used=t.connections?" · "+t.connections+" in use":"";
-    row.append(el("span",t.source+":"+t.port+" → "+t.target+":"+t.local+" · "+t.proto.toUpperCase()+used+" · opened from "+t.by));
-    row.append(actionButton("Close",async()=>{await request("tunnel-close",{id:t.id});adminData.tunnels=adminData.tunnels.filter(x=>x.id!==t.id);renderTunnels(adminData.tunnels);status("Tunnel closed.");}));
+    row.append(el("span",t.source+":"+t.port+" → "+t.target+":"+t.local+" · "+t.proto.toUpperCase()+used+" · "+(t.lasting?"kept by "+t.by+"'s settings":"opened from "+t.by)));
+    if(!t.lasting)row.append(actionButton("Close",async()=>{await request("tunnel-close",{id:t.id});adminData.tunnels.tunnels=adminData.tunnels.tunnels.filter(x=>x.id!==t.id);renderTunnels(adminData.tunnels);status("Tunnel closed.");}));
     return row;
   }));
+  const host=$("#tunnelMachines");
+  const machines=data?.machines||[];
+  $("#tunnelMachinesNone").hidden=machines.length>0;
+  // Keep a block someone is editing as it is; refresh the others.
+  const kept=new Map([...host.children].filter(box=>box.dataset.dirty&&!force).map(box=>[box.dataset.machine,box]));
+  host.replaceChildren(...machines.map(m=>kept.get(m.name)||tunnelMachine(m,data.catalog||[])));
 }
 function renderProxmox(pve,desktops){
   const form=$("#proxmoxForm");

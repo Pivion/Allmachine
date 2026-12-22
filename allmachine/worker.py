@@ -565,6 +565,63 @@ def tunnel_permits(ranges, port):
     return type(port) is int and any(low <= port <= high for low, high in ranges)
 
 
+def _tunnel_port(value):
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise ValueError("Ports are numbers from 1 to 65535.")
+    return value
+
+
+def tunnel_config(data):
+    """One computer's port tunnel settings, checked and in one form.
+
+    publish: ports of this computer others may reach, each under the public
+    port they see it as. use: published ports of other computers that appear
+    on this one, on the public port unless local names another.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("Invalid port tunnel settings.")
+    publish, use = data.get("publish", []), data.get("use", [])
+    if "ports" in data and "publish" not in data:
+        # Settings from the first version: a list of ports and ranges.
+        publish = [
+            dict(port=port, public=port)
+            for low, high in tunnel_ports(data["ports"])
+            for port in range(low, high + 1)
+        ][:64]
+    if not isinstance(publish, list) or not isinstance(use, list) or max(len(publish), len(use)) > 64:
+        raise ValueError("Use at most 64 published ports and 64 taken ones.")
+    result = dict(enabled=data.get("enabled") is True, publish=[], use=[])
+    seen = set()
+    for item in publish:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid published port.")
+        proto, name = item.get("proto", "tcp"), item.get("name", "")
+        port = _tunnel_port(item.get("port"))
+        public = _tunnel_port(item.get("public", port))
+        if proto not in ("tcp", "udp"):
+            raise ValueError("Choose TCP or UDP.")
+        if not isinstance(name, str) or len(name) > 40 or not name.isprintable():
+            raise ValueError("Use a name of at most 40 characters.")
+        if (public, proto) in seen:
+            raise ValueError(f"Public port {public} is used twice.")
+        seen.add((public, proto))
+        result["publish"].append(dict(port=port, public=public, proto=proto, name=name.strip()))
+    seen = set()
+    for item in use:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid taken port.")
+        machine, proto = item.get("machine"), item.get("proto", "tcp")
+        public = _tunnel_port(item.get("public"))
+        local = _tunnel_port(item.get("local", public))
+        if not label(machine) or proto not in ("tcp", "udp"):
+            raise ValueError("Choose a computer and TCP or UDP.")
+        if (machine, public, proto) in seen:
+            continue
+        seen.add((machine, public, proto))
+        result["use"].append(dict(machine=machine, public=public, proto=proto, local=local))
+    return result
+
+
 class _TunnelStream:
     def __init__(self, proto):
         self.proto = proto
@@ -583,8 +640,9 @@ class TunnelEnd:
     """This computer's end of every tunnel that uses one connection to the server.
 
     send takes one frame and may be called from any thread. permits says
-    whether the server may open a stream to a local port; a listening end
-    needs none. feed is given every frame that arrives.
+    whether the server may open a stream to a port, and may answer with the
+    local port that stands behind a public one; asked about "listen", whether
+    a port here may listen for a tunnel. feed is given every frame that arrives.
     """
 
     def __init__(self, send, permits=lambda proto, port: False, report=lambda message: None):
@@ -772,8 +830,11 @@ class TunnelEnd:
 
     def accept(self, sid, request):
         proto, port = request.get("proto"), request.get("port")
-        if proto not in ("tcp", "udp") or not self.permits(proto, port):
-            return self.send(TUNNEL_CLOSE, sid, b"That port is not allowed on the computer.")
+        allowed = proto in ("tcp", "udp") and type(port) is int and self.permits(proto, port)
+        if not allowed:
+            return self.send(TUNNEL_CLOSE, sid, b"That port is not published on the computer.")
+        if type(allowed) is int:
+            port = allowed  # the local port behind the public one
         with self.lock:
             if self.ended or sid in self.streams or len(self.streams) >= TUNNEL_STREAMS:
                 return self.send(TUNNEL_CLOSE, sid, b"Too many connections.")

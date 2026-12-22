@@ -9,6 +9,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import queue
 import socket
 import tempfile
 import threading
@@ -20,7 +21,7 @@ from unittest.mock import patch
 
 from starlette.websockets import WebSocketDisconnect
 
-from allmachine import tunnels, worker
+from allmachine import client, tunnels, worker
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("tunnel_tool", ROOT / "deploy/container/tunnel.py")
@@ -50,6 +51,7 @@ class Socket:
         self.sent = []
         self.frames = None
         self.closed = False
+        self.wire = None
 
     async def accept(self):
         pass
@@ -62,6 +64,8 @@ class Socket:
 
     async def send_text(self, text):
         self.sent.append(text)
+        if self.wire:
+            self.wire.inbox.put(text)
 
     async def send_bytes(self, data):
         # What a client's connection to the server accepts in one message.
@@ -70,6 +74,35 @@ class Socket:
 
     async def close(self, code=1000):
         self.closed = True
+        if self.wire:
+            self.wire.inbox.put(None)
+
+
+class Wire:
+    """What the real client sees of the same connection."""
+
+    def __init__(self, loop, ws):
+        self.loop, self.ws, self.inbox = loop, ws, queue.Queue()
+        ws.wire, ws.frames = self, self.inbox.put
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.loop.call_soon_threadsafe(self.ws.inbox.put_nowait, None)
+
+    def send(self, data):
+        item = dict(text=data) if isinstance(data, str) else dict(bytes=data)
+        self.loop.call_soon_threadsafe(self.ws.inbox.put_nowait, item)
+
+    def recv(self, timeout=None):
+        try:
+            item = self.inbox.get(timeout=timeout)
+        except queue.Empty:
+            raise TimeoutError() from None
+        if item is None:
+            raise ConnectionError("closed")
+        return item
 
 
 def free_port(kind=socket.SOCK_STREAM):
@@ -167,6 +200,48 @@ class PortTunnels(unittest.TestCase):
         self.addCleanup(end.close)
         return ws, end
 
+    def client(self, name, settings, remote=False):
+        """A registered computer running the client's real tunnel code."""
+        folder = Path(self.folder.name) / name
+        folder.mkdir(exist_ok=True)
+        seen = dict(status=[], settings=[], notes=[])
+        share = client.TunnelShare(
+            worker.tunnel_config(settings),
+            folder,
+            seen["settings"].append,
+            lambda catalog, uses: seen["status"].append((catalog, uses)),
+        )
+        machine = dict(
+            server=SITE.origin, machine=name, token="key",
+            managed=dict(grants=dict(remote_config=remote)),
+        )
+
+        def connect(origin, pem, endpoint):
+            ws = Socket()
+            wire = Wire(self.loop, ws)
+            asyncio.run_coroutine_threadsafe(self.broker.machine(ws), self.loop)
+            return wire
+
+        def serve():
+            with patch.object(client, "folder_connection", connect), patch.object(
+                client, "websocket_client", lambda: True
+            ):
+                share.serve(machine, None, seen["notes"].append)
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(share.stop)
+        self.assertTrue(self.wait(lambda: ("machine", name) in self.broker.links), seen)
+        return share, seen, folder
+
+    def answers(self, port, word=b"ping", expect=None):
+        try:
+            with socket.create_connection(("127.0.0.1", port), 2) as conn:
+                conn.settimeout(3)
+                conn.sendall(word)
+                return conn.recv(100) == (expect or word)
+        except OSError:
+            return False
+
     def wait(self, check, seconds=5):
         until = time.monotonic() + seconds
         while time.monotonic() < until:
@@ -221,7 +296,7 @@ class PortTunnels(unittest.TestCase):
             self.assertEqual(conn.recv(100), b"")
         listed, done = self.command("list")
         self.assertTrue(self.wait(lambda: "code" in done))
-        self.assertIn(f"alpha: ports {port}", listed)
+        self.assertIn(f"alpha: publishes {port}", listed)
         self.assertTrue(any(line.startswith(f"open: alpha:{port} -> main:{local}") for line in listed), listed)
 
     def test_only_the_ports_the_computer_allows_can_be_reached(self):
@@ -231,7 +306,7 @@ class PortTunnels(unittest.TestCase):
         ws, end = self.computer("alpha", "1000-1010")
         lines, result = self.command("open", "alpha", str(port), "--local", str(free_port()))
         self.assertTrue(self.wait(lambda: result))
-        self.assertIn(f"Port {port} is not allowed on alpha. Allowed there: 1000-1010.", str(result["code"]))
+        self.assertIn(f"Port {port} is not published on alpha. Published there: 1000-1010.", str(result["code"]))
         # A server that asked anyway is refused by the computer itself.
         refused = []
         end.send_frame = refused.append
@@ -330,6 +405,96 @@ class PortTunnels(unittest.TestCase):
         self.assertTrue(self.wait(lambda: result))
         self.assertIn("is in use on this computer", str(result["code"]))
         self.assertEqual(self.broker.tunnels, {})
+
+    def test_a_published_port_is_known_by_its_public_port(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public, local = server.getsockname()[1], 18000 + os.getpid() % 1000, free_port()
+        self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public, name="web")]))
+        lines, result = self.command("open", "alpha", str(public), "--local", str(local))
+        self.assertIn(f"127.0.0.1:{local} here reaches port {public} on alpha", self.opened(lines, result))
+        self.assertTrue(self.answers(local))
+        # The port behind it is the computer's own business.
+        if port != public:
+            lines, result = self.command("open", "alpha", str(port), "--local", str(free_port()))
+            self.assertTrue(self.wait(lambda: result))
+            self.assertIn(f"Port {port} is not published on alpha. Published there: {public}.", str(result["code"]))
+        listed, done = self.command("list")
+        self.assertTrue(self.wait(lambda: "code" in done))
+        self.assertIn(f"alpha: publishes {public}", listed)
+        self.assertIn(f"  alpha:{public} is web", listed)
+
+    def test_a_computer_takes_a_published_port_for_as_long_as_its_settings_say(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public, local = server.getsockname()[1], 19000 + os.getpid() % 1000, free_port()
+        use = dict(machine="alpha", public=public, local=local)
+        # The taking computer is there first: it waits for the port to be published.
+        beta, seen, _ = self.client("beta", dict(enabled=True, use=[use]))
+        self.assertTrue(self.wait(lambda: beta.uses and beta.uses[0]["state"] == "waiting"), beta.uses)
+        self.assertFalse(self.answers(local))
+        alpha, _, _ = self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public)]))
+        self.assertTrue(self.wait(lambda: self.answers(local)))
+        self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "open"), beta.uses)
+        self.assertEqual(beta.catalog, [dict(machine="alpha", public=public, proto="tcp", name="")])
+        self.assertIn("1 of 1 taken ports open", beta.summary())
+        tunnel = self.broker.describe()["tunnels"][0]
+        self.assertTrue(tunnel["lasting"])
+        # Not closed from the dashboard: it would only come back.
+        self.assertFalse(self.run_async(self.broker.close(tunnel["id"])))
+        # No longer published: gone on the taking computer, and back when published again.
+        alpha.update(worker.tunnel_config(dict(enabled=True)))
+        self.assertTrue(self.wait(lambda: not self.answers(local)))
+        self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "waiting"))
+        alpha.update(worker.tunnel_config(dict(enabled=True, publish=[dict(port=port, public=public)])))
+        self.assertTrue(self.wait(lambda: self.answers(local)))
+        # Unticked on the taking computer: gone for good.
+        beta.update(worker.tunnel_config(dict(enabled=True)))
+        self.assertTrue(self.wait(lambda: not self.answers(local)))
+        self.assertTrue(self.wait(lambda: self.broker.describe()["tunnels"] == []))
+
+    def test_the_dashboard_changes_settings_only_where_the_computer_allows_it(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public, local = server.getsockname()[1], 20000 + os.getpid() % 1000, free_port()
+        alpha, _, alpha_folder = self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public)]))
+        beta, seen, folder = self.client("beta", dict(enabled=False), remote=True)
+        wanted = dict(enabled=True, use=[dict(machine="alpha", public=public, local=local)])
+        with self.assertRaises(tunnels.Refused) as refused:
+            self.run_async(self.broker.configure("alpha", wanted))
+        self.assertIn("does not allow configuration", str(refused.exception))
+        self.assertFalse((alpha_folder / "tunnels.json").exists())
+        # A server that asked anyway is refused by the computer itself.
+        alpha.message(dict(configure=wanted)) if alpha.send else None
+        self.assertEqual(alpha.settings["use"], [])
+        with self.assertRaises(tunnels.Refused):
+            self.run_async(self.broker.configure("beta", dict(enabled=True, publish=[dict(port=0)])))
+        described = self.run_async(self.broker.configure("beta", wanted))
+        self.assertEqual(json.loads((folder / "tunnels.json").read_text())["use"][0]["local"], local)
+        self.assertEqual(seen["settings"][-1]["enabled"], True)
+        machine = next(m for m in described["machines"] if m["name"] == "beta")
+        self.assertTrue(machine["remote"] and machine["enabled"])
+        self.assertTrue(self.wait(lambda: self.answers(local)))
+
+    def test_settings_are_read_strictly(self):
+        config = worker.tunnel_config
+        self.assertEqual(config(dict(enabled=1)), dict(enabled=False, publish=[], use=[]))
+        # Settings of the first version: a list of ports.
+        old = config(dict(enabled=True, ports="8080, 9000-9001"))
+        self.assertEqual([p["public"] for p in old["publish"]], [8080, 9000, 9001])
+        for bad in (
+            dict(publish=[dict(port=0)]),
+            dict(publish=[dict(port=80, public=70000)]),
+            dict(publish=[dict(port=80, proto="icmp")]),
+            dict(publish=[dict(port=80), dict(port=81, public=80)]),
+            dict(publish=[dict(port=80, name="x" * 41)]),
+            dict(use=[dict(machine="../x", public=80)]),
+            dict(use=[dict(machine="a", public=80, local=0)]),
+            dict(publish="80"),
+            [],
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                config(bad)
 
     def test_port_lists_are_read_strictly(self):
         self.assertEqual(worker.tunnel_ports("8000-8100, 3000 5432"), [[3000, 3000], [5432, 5432], [8000, 8100]])

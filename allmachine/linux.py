@@ -412,7 +412,7 @@ class Window(W.QWidget if W else object):
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
-            if name in ("Agent commands", "Remote desktop", "Remote terminal"):
+            if name in ("Agent commands", "Remote desktop", "Remote terminal", "Port tunnels"):
                 badge = W.QLabel(tab)
                 badge.setFixedSize(36, 21)
                 badge.setAlignment(C.Qt.AlignCenter)
@@ -2784,65 +2784,214 @@ class Window(W.QWidget if W else object):
 
     def ports_page(self, p):
         self.port_share = None
+        self.port_catalog, self.port_uses = [], []
         self.port_settings = client.tunnel_settings(self.path.parent)
         self.ports_btn = checkbox("Allow port tunnels")
         self.ports_btn.setChecked(self.port_settings["enabled"])
-        self.ports_btn.clicked.connect(self.change_ports)
+        self.ports_btn.clicked.connect(self.save_ports)
         p.addLayout(row(self.ports_btn, None))
-        self.ports_state = text("Disabled", "notice")
+        self.ports_state = text("Off", "notice")
         p.addWidget(self.ports_state)
         p.addWidget(
             text(
-                "Agents and people in cloud desktops of your server can then reach the ports you name below, on this computer only (127.0.0.1), and can make one of their ports appear on this computer. Nothing else on your network is reachable through a tunnel.",
+                "A port tunnel makes a port of one computer answer on 127.0.0.1 of another, through your server. Only 127.0.0.1 of each computer is used, never another host on its network.",
                 "subtle",
             )
         )
-        self.ports_edit = W.QLineEdit(self.port_settings["ports"])
-        self.ports_edit.setPlaceholderText("3000, 5432, 8000-8100")
-        self.ports_edit.editingFinished.connect(self.change_ports)
-        p.addLayout(row(text("Ports that may be reached"), self.ports_edit))
+        p.addWidget(text("Published from this computer", "section"))
         p.addWidget(
             text(
-                "Leave empty to allow none. This is decided here and cannot be changed from the dashboard.",
+                "Ports of this computer that other registered computers and cloud desktops of your server may reach. The public port is the number they see it under.",
                 "subtle",
             )
         )
+        self.publish_table = W.QTableWidget(0, 4)
+        self.publish_table.setHorizontalHeaderLabels(["Port here", "Public port", "Protocol", "Name"])
+        self.publish_table.horizontalHeader().setStretchLastSection(True)
+        self.publish_table.verticalHeader().hide()
+        self.publish_table.setMinimumHeight(150)
+        p.addWidget(self.publish_table)
+        p.addLayout(
+            row(
+                button("Add a port", lambda: self.publish_row(dict(port="", public="", proto="tcp", name=""))),
+                button("Remove selected", self.remove_publish),
+                None,
+            )
+        )
+        p.addWidget(text("Published by other computers", "section"))
+        p.addWidget(
+            text(
+                "Tick a port to make it answer on this computer, on the local port shown. It stays until you untick it, and reconnects by itself.",
+                "subtle",
+            )
+        )
+        self.use_table = W.QTableWidget(0, 5)
+        self.use_table.setHorizontalHeaderLabels(["Use here", "Computer", "Public port", "Local port", "State"])
+        self.use_table.horizontalHeader().setStretchLastSection(True)
+        self.use_table.verticalHeader().hide()
+        self.use_table.setMinimumHeight(150)
+        self.use_table.setColumnWidth(0, 80)
+        self.use_table.setColumnWidth(1, 170)
+        self.use_table.setColumnWidth(2, 210)
+        p.addWidget(self.use_table)
+        self.ports_save = button("Save port tunnels", self.save_ports, True)
+        p.addLayout(row(self.ports_save, None))
+        p.addWidget(
+            text(
+                "A dashboard administrator can change these settings only if remote configuration is allowed under Preferences.",
+                "subtle",
+            )
+        )
+        self.fill_ports()
         p.addStretch()
 
-    def change_ports(self, *_):
-        try:
-            saved = client.save_tunnel_settings(
-                self.path.parent, self.ports_btn.isChecked(), self.ports_edit.text()
+    def publish_row(self, item):
+        table = self.publish_table
+        at = table.rowCount()
+        table.insertRow(at)
+        table.setItem(at, 0, W.QTableWidgetItem(str(item["port"])))
+        table.setItem(at, 1, W.QTableWidgetItem(str(item["public"])))
+        proto = W.QComboBox()
+        proto.addItems(["TCP", "UDP"])
+        proto.setCurrentIndex(1 if item["proto"] == "udp" else 0)
+        table.setCellWidget(at, 2, proto)
+        table.setItem(at, 3, W.QTableWidgetItem(item["name"]))
+
+    def remove_publish(self):
+        for index in sorted({i.row() for i in self.publish_table.selectedIndexes()}, reverse=True):
+            self.publish_table.removeRow(index)
+
+    def fill_ports(self):
+        """Show the saved settings and what other computers publish."""
+        self.ports_btn.setChecked(self.port_settings["enabled"])
+        self.publish_table.setRowCount(0)
+        for item in self.port_settings["publish"]:
+            self.publish_row(item)
+        self.fill_uses()
+
+    def fill_uses(self):
+        table = self.use_table
+        table.setRowCount(0)
+        taken = {(u["machine"], u["public"], u["proto"]): u for u in self.port_settings["use"]}
+        states = {(u["machine"], u["public"], u["proto"]): u for u in self.port_uses}
+        offered = {(c["machine"], c["public"], c["proto"]): c for c in self.port_catalog}
+        for key in [*offered, *(k for k in taken if k not in offered)]:
+            machine, public, proto = key
+            use, known = taken.get(key), offered.get(key)
+            at = table.rowCount()
+            table.insertRow(at)
+            tick = W.QTableWidgetItem()
+            tick.setFlags(C.Qt.ItemIsUserCheckable | C.Qt.ItemIsEnabled)
+            tick.setCheckState(C.Qt.Checked if use else C.Qt.Unchecked)
+            tick.setData(C.Qt.UserRole, [machine, public, proto])
+            table.setItem(at, 0, tick)
+            name = (known or {}).get("name") or ""
+            label_ = f"{public}" + ("/udp" if proto == "udp" else "") + (f" · {name}" if name else "")
+            for column, value in ((1, machine), (2, label_)):
+                cell = W.QTableWidgetItem(value)
+                cell.setFlags(C.Qt.ItemIsEnabled)
+                table.setItem(at, column, cell)
+            table.setItem(at, 3, W.QTableWidgetItem(str((use or {}).get("local", public))))
+            state = states.get(key, {})
+            words = (
+                ""
+                if not use
+                else "Open on 127.0.0.1:" + str(use["local"])
+                if state.get("state") == "open"
+                else state.get("error") or ("Not published right now." if not known else "Connecting…")
             )
+            cell = W.QTableWidgetItem(words)
+            cell.setFlags(C.Qt.ItemIsEnabled)
+            table.setItem(at, 4, cell)
+
+    def read_ports(self):
+        """The settings as the page shows them now."""
+
+        def number(cell):
+            value = (cell.text() if cell else "").strip()
+            if not value.isdigit():
+                raise ValueError("Ports are numbers from 1 to 65535.")
+            return int(value)
+
+        publish = []
+        for at in range(self.publish_table.rowCount()):
+            port = number(self.publish_table.item(at, 0))
+            public = self.publish_table.item(at, 1)
+            publish.append(
+                dict(
+                    port=port,
+                    public=number(public) if public and public.text().strip() else port,
+                    proto="udp" if self.publish_table.cellWidget(at, 2).currentIndex() else "tcp",
+                    name=(self.publish_table.item(at, 3).text() if self.publish_table.item(at, 3) else "").strip(),
+                )
+            )
+        use = []
+        for at in range(self.use_table.rowCount()):
+            tick = self.use_table.item(at, 0)
+            if tick.checkState() == C.Qt.Checked:
+                machine, public, proto = tick.data(C.Qt.UserRole)
+                use.append(
+                    dict(machine=machine, public=public, proto=proto, local=number(self.use_table.item(at, 3)))
+                )
+        return dict(enabled=self.ports_btn.isChecked(), publish=publish, use=use)
+
+    def save_ports(self, *_):
+        try:
+            saved = client.save_tunnel_settings(self.path.parent, self.read_ports())
         except (ValueError, OSError) as exc:
+            self.ports_btn.setChecked(self.port_settings["enabled"])
             self.failed(exc)
             return
-        if {k: saved[k] for k in ("enabled", "ports")} == {
-            k: self.port_settings[k] for k in ("enabled", "ports")
-        }:
-            return
         self.port_settings = saved
-        self.ports_edit.setText(saved["ports"])
-        self.pause_ports()
+        self.fill_ports()
+        if self.port_share:
+            self.port_share.update(saved)
         self.resume_ports()
+        if not self.ports_wanted():
+            self.pause_ports()
+        self.report("Port tunnels saved.")
+        self.refresh_controls()
+
+    def ports_wanted(self):
+        """Connected while tunnels are on, or to take settings from the dashboard."""
+        return bool(
+            self.machine.get("token")
+            and (self.port_settings["enabled"] or client.folder_control(self.machine))
+        )
 
     def pause_ports(self):
         if self.port_share:
             self.port_share.stop()
             self.port_share = None
-        self.ports_state.setText("Disabled")
+        self.port_uses = []
+        self.ports_state.setText("Off")
 
     def resume_ports(self):
-        if (
-            self.port_share
-            or self.closing
-            or not self.port_settings["enabled"]
-            or not self.machine.get("token")
-        ):
+        if self.port_share or self.closing or not self.ports_wanted():
             return
-        session = client.TunnelShare(self.port_settings)
-        self.port_share = session
         machine = dict(self.machine)
+
+        def settings_changed(settings):
+            # Changed from the dashboard, where this computer allows that.
+            if self.port_share is session:
+                self.port_settings = settings
+                self.fill_ports()
+                self.report("Port tunnels were changed from the dashboard.")
+                self.refresh_controls()
+
+        def status(found):
+            if self.port_share is session:
+                self.port_catalog, self.port_uses = found
+                if not self.use_table.hasFocus():
+                    self.fill_uses()
+
+        session = client.TunnelShare(
+            self.port_settings,
+            self.path.parent,
+            lambda settings: self.pending.put((settings_changed, settings)),
+            lambda catalog, uses: self.pending.put((status, (catalog, uses))),
+        )
+        self.port_share = session
         cert = self.portal.certificate if self.portal else machine.get("certificate")
         self.ports_state.setText("Connecting…")
 
@@ -2853,7 +3002,8 @@ class Window(W.QWidget if W else object):
         def done(error):
             if self.port_share is session:
                 self.port_share = None
-                self.ports_state.setText(str(error) if error else "Disabled")
+                self.ports_state.setText(str(error) if error else "Off")
+                self.refresh_controls()
 
         self.background(
             lambda: session.serve(
@@ -3494,6 +3644,7 @@ class Window(W.QWidget if W else object):
         self.check_btn.setEnabled(available)
         self.vnc_btn.setEnabled(available)
         self.indicate("Remote terminal", bool(self.terminal))
+        self.indicate("Port tunnels", bool(self.port_share) and self.port_settings["enabled"])
         terminal_on = self.service_enabled("terminal")
         self.terminal_btn.setChecked(terminal_on)
         self.terminal_btn.setEnabled(

@@ -182,24 +182,44 @@ Add `--json` before the action for machine-readable output. A command that is no
 
 ## Port tunnels
 
-A port tunnel makes one port of one computer appear on `127.0.0.1` of another, through the server: a database or development server on a registered PC inside a cloud desktop, a port of a cloud desktop on a PC, or a port of one PC on another. TCP and UDP both work. Nothing is opened to the network on either side, and only `127.0.0.1` of the computer itself is ever reached, never another host on its network.
+A port tunnel makes one port of one computer answer on `127.0.0.1` of another, through the server: a database or development server on a registered PC inside a cloud desktop or on another PC, or a port of a cloud desktop on a PC. TCP and UDP both work. Nothing is opened to the network on either side, and only `127.0.0.1` of the computer itself is ever reached, never another host on its network.
 
-Each computer decides for itself. In the client, open **Port tunnels**, tick **Allow port tunnels** and name the ports that may be reached, such as `3000, 5432, 8000-8100`. On a headless machine, run `allmachine tunnels on --ports "5432, 8000-8100"`, and `allmachine tunnels off` to stop. A computer that allows tunnels can also be given a port from elsewhere, which needs no port named. This is not part of remote configuration: the dashboard cannot switch it on or change the ports. A temporary machine has no tunnels.
+### Publish a port
 
-Tunnels are opened in a cloud desktop attached to the shared workspace, by you or an agent:
+A computer publishes the ports others may reach. In the client, open **Port tunnels**, tick **Allow port tunnels**, add a row under **Published from this computer** and save. Each row is a port of this computer, the **public port** others see it under, TCP or UDP, and an optional name. The public port lets two computers both publish their port 8080 under different numbers, and keeps the real port the computer's own business. The marker beside **Port tunnels** in the client shows whether tunnels are on.
+
+On a headless machine:
 
 ```sh
-allmachine tunnel list                         # computers that allow tunnels, and open tunnels
-allmachine tunnel open workstation 5432        # workstation's port 5432 on 127.0.0.1:5432 here
-allmachine tunnel open workstation 3000 --local 8080
-allmachine tunnel share 8000 workstation       # this desktop's port 8000 on workstation
-allmachine tunnel link build-box 9000 laptop   # build-box's port 9000 on laptop
+allmachine tunnels on --publish 8080:18080=web --publish 5432
+allmachine tunnels            # settings, what others publish, state of taken ports
+allmachine tunnels --unpublish 18080
+```
+
+### Take a published port on a computer
+
+The same page lists what other computers publish under **Published by other computers**. Tick a port and save, and it answers on `127.0.0.1` of this computer, on the local port shown, which you can change if that number is in use. It stays until you untick it: the tunnel comes back by itself after a restart of either computer or the server, and waits while the other computer is away. Headless: `allmachine tunnels --use build-box:18080` or `--use build-box:18080:8080` for another local port, and `--unuse build-box:18080`.
+
+### From a cloud desktop
+
+In a cloud desktop attached to the shared workspace, you or an agent open tunnels with a command, and they last as long as the command:
+
+```sh
+allmachine tunnel list                          # what each computer publishes, and open tunnels
+allmachine tunnel open workstation 18080        # that published port on 127.0.0.1:18080 here
+allmachine tunnel open workstation 18080 --local 9000
+allmachine tunnel share 8000 workstation        # this desktop's port 8000 on workstation
+allmachine tunnel link build-box 9000 laptop    # build-box's published port on laptop, until stopped
 allmachine tunnel open game-box 27015 --udp
 ```
 
-A tunnel lasts as long as its command: stop the command and the tunnel is gone; add `&` to keep working in the same terminal. Nothing is remembered across a restart of the server or the client. An administrator sees the open tunnels under **Settings → General → Open port tunnels** and can close each one, and **Port tunnels** in the same pane switches the function off for the whole server, which closes them all. A machine's card shows the ports it allows.
+Port 8080 is used inside every cloud desktop, so choose another number with `--local` there.
 
-UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
+### From the dashboard
+
+**Settings → General → Port tunnels by computer** shows what each connected computer publishes and takes. Where **remote configuration** was allowed on a computer, an administrator can change all of it there: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open port tunnels** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. **Port tunnels** in the same pane switches the function off for the whole server. A machine's card shows what it publishes.
+
+A temporary machine has no tunnels. UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
 
 ## Accounts, roles and sessions
 

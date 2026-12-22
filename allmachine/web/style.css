@@ -404,3 +404,8 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .hero #serverWarnings{color:#9a3412;font-weight:550}
 [data-theme=dark] .hero #serverWarnings{color:#fdba74}
 #nfsPane{margin-top:22px}
+.tunnel-machine{display:grid;gap:8px;margin:0 0 18px;padding:14px 16px;background:white;border:1px solid var(--line);border-radius:12px}
+.tunnel-machine h4{margin:0}
+.tunnel-rows{display:grid;gap:6px}
+.tunnel-rows .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.tunnel-machine button{justify-self:start}

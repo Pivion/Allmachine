@@ -797,6 +797,7 @@ class Runtime:
         self.work_options = None
         self.terminal_status = "Off"
         self.worker_status = "Off"
+        self.tunnels_status = "Off"
         self.reexec = False
         self.terminal_sudo = False
         self.update_feedback = None
@@ -993,27 +994,35 @@ class Runtime:
     def apply_tunnels(self):
         """Port tunnels follow the local settings, picked up while running."""
         wanted = client.tunnel_settings(CONFIG)
-        share, used = getattr(self, "port_share", None), getattr(self, "port_settings", None)
-        chosen = {k: wanted[k] for k in ("enabled", "ports")}
-        if chosen == used and (not share or not share.stop_event.is_set()):
-            return
-        if share:
+        share = getattr(self, "port_share", None)
+        needed = wanted["enabled"] or client.folder_control(self.machine)
+        if share and (not needed or share.stop_event.is_set()):
             share.stop()
-        self.port_settings, self.port_share = chosen, None
-        if not wanted["enabled"]:
+            share = self.port_share = None
+            (CONFIG / "tunnel-state.json").unlink(missing_ok=True)
+        if share:
+            if share.settings != wanted:
+                share.update(wanted)
             return
-        share = self.port_share = client.TunnelShare(wanted)
+        if not needed:
+            return
         machine = dict(self.machine)
+
+        def status(catalog, uses):
+            client.private_json(CONFIG / "tunnel-state.json", dict(catalog=catalog, uses=uses))
+
+        share = self.port_share = client.TunnelShare(wanted, CONFIG, None, status)
 
         def serve():
             try:
                 share.serve(
                     machine,
                     machine.get("certificate"),
-                    lambda msg: print("Port tunnels", msg, flush=True),
+                    lambda msg: self.notify("tunnels", msg),
                 )
             except Exception as exc:
-                print("Port tunnels", exc, flush=True)
+                self.notify("tunnels", str(exc))
+            share.stop()
 
         threading.Thread(target=serve, daemon=True).start()
 
@@ -1436,10 +1445,27 @@ def parser(*, graphical=False):
     sub.add_parser("logout", help="Revoke the saved folder sign-in on this machine")
     p = sub.add_parser(
         "tunnels",
-        help="Allow port tunnels to this machine, and name the ports that may be reached",
+        help="Port tunnels: publish ports of this machine, take ports other computers publish",
+        description="Without arguments, show the settings, what other computers publish and "
+        "the state of the ports taken here. A running client picks a change up in a few seconds.",
     )
     p.add_argument("state", nargs="?", choices=("on", "off"))
-    p.add_argument("--ports", metavar="LIST", help='Such as "5432, 8000-8100"; "" for none')
+    p.add_argument(
+        "--publish", action="append", default=[], metavar="PORT[:PUBLIC][/udp][=NAME]",
+        help="Publish a port of this machine, such as 8080, 8080:18080=web or 53/udp",
+    )
+    p.add_argument(
+        "--unpublish", action="append", default=[], metavar="PUBLIC[/udp]",
+        help="Stop publishing the port others see under this number",
+    )
+    p.add_argument(
+        "--use", action="append", default=[], metavar="MACHINE:PUBLIC[:LOCAL][/udp]",
+        help="Make a port another computer publishes answer on this machine",
+    )
+    p.add_argument(
+        "--unuse", action="append", default=[], metavar="MACHINE:PUBLIC[/udp]",
+        help="Stop taking that port",
+    )
     sub.add_parser("roots", help="List approved parent directories")
     p = sub.add_parser(
         "approve-root",
@@ -1589,17 +1615,7 @@ def dispatch(args):
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
     if action == "tunnels":
-        saved = client.tunnel_settings(CONFIG)
-        if args.state or args.ports is not None:
-            saved = client.save_tunnel_settings(
-                CONFIG,
-                saved["enabled"] if not args.state else args.state == "on",
-                saved["ports"] if args.ports is None else args.ports,
-            )
-        print("Port tunnels:", "on" if saved["enabled"] else "off")
-        print("Ports that may be reached:", saved["ports"] or "none")
-        print("A running client picks a change up within a few seconds.")
-        return None
+        return tunnels_command(args)
     if action in (
         "login",
         "logout",
@@ -1642,6 +1658,84 @@ def dispatch(args):
             if op in ("start", "restart") and not code:
                 linger_note()
             return code
+
+
+def tunnels_command(args):
+    def split(text, least, most):
+        text, _, name = text.partition("=")
+        text, slash, proto = text.partition("/")
+        parts = text.split(":")
+        if not least <= len(parts) <= most or (slash and proto not in ("tcp", "udp")):
+            raise ValueError("See allmachine tunnels --help for how to write this.")
+        return parts, proto or "tcp", name
+
+    def number(text):
+        if not text.isdigit():
+            raise ValueError("Ports are numbers from 1 to 65535.")
+        return int(text)
+
+    saved = client.tunnel_settings(CONFIG)
+    changed = bool(args.state or args.publish or args.unpublish or args.use or args.unuse)
+    if args.state:
+        saved["enabled"] = args.state == "on"
+    for text in args.unpublish:
+        (public,), proto, _ = split(text, 1, 1)
+        saved["publish"] = [
+            p for p in saved["publish"] if (p["public"], p["proto"]) != (number(public), proto)
+        ]
+    for text in args.publish:
+        parts, proto, name = split(text, 1, 2)
+        port = number(parts[0])
+        saved["publish"].append(
+            dict(port=port, public=number(parts[1]) if len(parts) > 1 else port, proto=proto, name=name)
+        )
+    for text in args.unuse:
+        (machine, public), proto, _ = split(text, 2, 2)
+        saved["use"] = [
+            u for u in saved["use"] if (u["machine"], u["public"], u["proto"]) != (machine, number(public), proto)
+        ]
+    for text in args.use:
+        parts, proto, _ = split(text, 2, 3)
+        public = number(parts[1])
+        saved["use"].append(
+            dict(machine=parts[0], public=public, proto=proto, local=number(parts[2]) if len(parts) > 2 else public)
+        )
+    if changed:
+        saved = client.save_tunnel_settings(CONFIG, saved)
+    try:
+        state = json.loads((CONFIG / "tunnel-state.json").read_text())
+    except (OSError, ValueError):
+        state = dict(catalog=[], uses=[])
+
+    def shown(public, proto):
+        return str(public) + ("/udp" if proto == "udp" else "")
+
+    print("Port tunnels:", "on" if saved["enabled"] else "off")
+    print("Published from this machine:" + ("" if saved["publish"] else " none"))
+    for item in saved["publish"]:
+        print(
+            f"  port {item['port']} as {shown(item['public'], item['proto'])}"
+            + (f" · {item['name']}" if item["name"] else "")
+        )
+    states = {(u["machine"], u["public"], u["proto"]): u for u in state["uses"]}
+    print("Taken on this machine:" + ("" if saved["use"] else " none"))
+    for item in saved["use"]:
+        known = states.get((item["machine"], item["public"], item["proto"]), {})
+        words = (
+            "open" if known.get("state") == "open" else known.get("error") or "waiting for the client"
+        )
+        print(
+            f"  {item['machine']}:{shown(item['public'], item['proto'])} on 127.0.0.1:{item['local']} · {words}"
+        )
+    print("Published by other computers:" + ("" if state["catalog"] else " none known"))
+    for item in state["catalog"]:
+        print(
+            f"  {item['machine']}:{shown(item['public'], item['proto'])}"
+            + (f" · {item['name']}" if item["name"] else "")
+        )
+    if changed:
+        print("Saved. A running client picks this up within a few seconds.")
+    return None
 
 
 def main():

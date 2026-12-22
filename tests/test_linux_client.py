@@ -1443,6 +1443,60 @@ class ServiceControlsTest(unittest.TestCase):
     "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
 )
 class NativeWorkflowTest(unittest.TestCase):
+    def test_the_port_tunnels_page_saves_what_it_shows(self):
+        gui = linux.W.QApplication.instance() or linux.W.QApplication([])
+        self.assertIsNotNone(gui)
+        url = "https://example.test"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            root = Path(tmp)
+            client.private_json(
+                root / "preferences.json", dict(check_updates=False, mode="files")
+            )
+            # Settings of the first version are shown as published ports.
+            client.private_json(root / "tunnels.json", dict(enabled=True, ports="8080"))
+            win = linux.Window(root, root, dict(url=url))
+            self.addCleanup(win.close)
+            win.closing = True  # nothing connects in this test
+            self.assertIn("Port tunnels", win.indicators)
+            self.assertTrue(win.ports_btn.isChecked())
+            self.assertEqual(win.publish_table.rowCount(), 1)
+            win.publish_table.item(0, 1).setText("18080")
+            win.publish_table.item(0, 3).setText("web")
+            win.publish_row(dict(port=53, public=53, proto="udp", name=""))
+            # What another computer publishes, and one port taken that is not offered now.
+            win.port_catalog = [dict(machine="alpha", public=5432, proto="tcp", name="db")]
+            win.port_settings["use"] = [dict(machine="gone", public=9000, proto="tcp", local=9001)]
+            win.fill_uses()
+            self.assertEqual(win.use_table.rowCount(), 2)
+            self.assertEqual(win.use_table.item(0, 2).text(), "5432 · db")
+            self.assertEqual(win.use_table.item(1, 4).text(), "Not published right now.")
+            win.use_table.item(0, 0).setCheckState(linux.C.Qt.Checked)
+            win.use_table.item(0, 3).setText("15432")
+            win.save_ports()
+            saved = json.loads((root / "tunnels.json").read_text())
+            self.assertEqual(
+                saved["publish"],
+                [
+                    dict(port=8080, public=18080, proto="tcp", name="web"),
+                    dict(port=53, public=53, proto="udp", name=""),
+                ],
+            )
+            self.assertEqual(
+                saved["use"],
+                [
+                    dict(machine="alpha", public=5432, proto="tcp", local=15432),
+                    dict(machine="gone", public=9000, proto="tcp", local=9001),
+                ],
+            )
+            # A port that is no number is refused and nothing is saved.
+            win.publish_table.item(0, 0).setText("eighty")
+            win.save_ports()
+            self.assertEqual(json.loads((root / "tunnels.json").read_text()), saved)
+            self.assertIn("Ports are numbers", win.notice.text())
+
     def test_theme_and_local_sharing_consent(self):
         gui = linux.W.QApplication.instance() or linux.W.QApplication([])
         url = "https://work.example.org"

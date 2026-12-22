@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.15.1"
+VERSION = "0.16.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.16.0",
+        (
+            "Port tunnels: the section shows On or Off like the other services.",
+            "Port tunnels: publish each port under a public port and a name, and tick ports other computers publish to have them answer on this computer for good.",
+            "Port tunnels can be set from the dashboard where you allowed remote configuration.",
+        ),
+    ),
     (
         "0.15.1",
         (

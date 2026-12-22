@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import socket
+import subprocess
 import threading
 import time
 import unittest
@@ -217,6 +218,27 @@ class Reports(Reporting):
             )  # fmt: skip
         self.assertEqual((self.answers(), self.said("TypeError('odd')")), (["turn 1"], 1), self.seen)
 
+    def test_a_log_that_cannot_be_written_ends_nothing(self):
+        self.display()
+        self.run_responder(self.says("@claude a"))
+        errors, real = [ConnectionError("not there")], self.seen.append
+
+        class Log(list):
+            def append(log, line):
+                if "report" in line or "opened" in line:
+                    raise UnicodeEncodeError("charmap", line, 0, 1, "no such character")
+                real(line)
+
+        self.seen = Log()
+        self.asked.clear()
+        ask = self.refusing(errors)
+
+        def two():
+            self.requests += [dict(group="website", op="open"), dict(group="website", op="new")]
+
+        self.run_responder(lambda: self.assertTrue(eventually(lambda: self.tries > 3)), errors.clear, two, self.fetched, nothing,
+                           lambda: self.assertIsNone(self.record()), ask=ask)  # fmt: skip
+
     def test_a_record_that_cannot_be_read_now_is_no_trouble_of_the_server(self):
         with mock.patch.object(worker.ChatSessions, "all", side_effect=PermissionError("not now")):
             self.run_responder(lambda: self.reported(sessions=[]))
@@ -335,6 +357,7 @@ class StartingOver(Reporting):
                 lambda: look(False), full.clear, nothing, lambda: look(True), self.says(f"@{self.name} b"),
             )  # fmt: skip
         self.assertGreater(len(tries), 2)
+        self.assertEqual(self.said("disk full"), 1, self.seen)
         # What the app did is told of once.
         self.assertEqual(self.answers(), ["turn 1", NONE, "turn 1"])
 
@@ -483,11 +506,37 @@ class Opening(Reporting):
             self.open(self.name, "website")
         argv = [self.name, "--resume" if self.name == "claude" else "resume", record["id"]]
         self.assertEqual(started, [(str(self.work), self.name, argv)])
-        # On Windows nothing takes another program's place.
+        # On Windows nothing takes another program's place, and none is taken from the
+        # folder of the session or the one that this is started in.
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        os.chdir(elsewhere)
+        for folder in (self.work, elsewhere):
+            (folder / f"{self.name}.exe").touch()
         with mock.patch.object(worker, "WINDOWS", True), mock.patch.object(worker.subprocess, "call", return_value=3) as call:
+            with self.assertRaisesRegex(ValueError, f"^{self.name} is not installed here"):
+                self.open(self.name, "website")
+            call.assert_not_called()
+            self.program(f"{self.name}.exe", "")
             self.assertEqual(self.open(self.name, "website"), 3)
-        self.assertEqual(call.call_args.args[0][1:], argv[1:])
-        self.assertEqual(call.call_args.kwargs, dict(cwd=str(self.work)))
+        self.assertEqual(call.call_args.args[0], [str(self.root / f"bin/{self.name}.exe"), *argv[1:]])
+        self.assertEqual(call.call_args.kwargs["cwd"], str(self.work))
+        self.assertEqual(call.call_args.kwargs["env"]["NoDefaultCurrentDirectoryInExePath"], "1")
+        self.assertEqual(Path.cwd(), elsewhere)
+
+    def test_on_windows_a_program_named_from_a_folder_is_recorded_whole(self):
+        # Later it would mean another one, seen from wherever the person is.
+        self.program("claude.exe", "")
+        os.chdir(self.root)
+        records = []
+        with (
+            mock.patch.object(worker, "WINDOWS", True),
+            mock.patch.object(worker.ChatSessions, "put", lambda sessions, group, record: records.append(dict(record))),
+            mock.patch.object(subprocess, "Popen", side_effect=OSError("seen enough")),
+        ):
+            for command in ("bin/claude.exe -p", "claude -p"):
+                self.run_responder(self.says("@claude a"), command=command)
+                self.assertEqual(records[-1]["program"], str(self.root / "bin/claude.exe") if "/" in command else "claude")
 
     def test_the_open_command_uses_the_responders_program_and_model(self):
         self.program("claude", AGENT.replace("args, mode = Path(sys.argv[0]).name, sys.argv[1:],",

@@ -602,7 +602,7 @@ class ClaudeSessions(_ChatAgent):
         options = {option for option, _ in _chat_words(self.command[1:], self.values, self.many)}
         # Without one its app shows the start of our prompt. But who names a group
         # may not run anything here, so the command interpreter never reads it.
-        if not options & {"-n", "--name"} and not command_script(self.command[0]):
+        if not options & {"-n", "--name"} and not command_script(self.command[0], _chat_program):
             name = ["--name", f"{group} · chat"]
         return [*self.command, "--output-format", "json", "--session-id", known, *name], known
 
@@ -1102,6 +1102,45 @@ def chat_agent(command, home=None):
     return agent(command, *matched) if matched else None
 
 
+def _chat_named(program):
+    """Whether a command says itself in which folder its program is."""
+    return bool(re.search(r"[\\/:]" if WINDOWS else "/", program))
+
+
+def _chat_program(name):
+    """The program that the chat starts under this name, or None.
+
+    Windows looks in the current directory before the PATH. Agents work in shared
+    project folders, where anybody may have put a program of an agent's name.
+    """
+    if not WINDOWS or _chat_named(name):
+        return shutil.which(name)
+    endings = [e.lower() for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    files = [name] if name.lower().endswith(tuple(endings)) else [name + ending for ending in endings]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        # An empty entry and one like "." mean the current directory too.
+        for file in files if name and os.path.isabs(folder) else ():
+            if os.path.isfile(os.path.join(folder, file)):
+                return os.path.join(folder, file)
+    return None
+
+
+def _chat_line(argv):
+    """What starts a command of the chat. One that is not found is not left for
+    Windows to look for, which would begin in the current directory."""
+    if WINDOWS and not _chat_named(argv[0]) and not _chat_program(argv[0]):
+        raise FileNotFoundError(f"{argv[0]} is not on the PATH.")
+    return command_line(argv, _chat_program)
+
+
+def _chat_environment(**more):
+    """The environment of a command of the chat. On Windows the command interpreter
+    then looks for what a script starts on the PATH only, as _chat_program does."""
+    safe = dict(NoDefaultCurrentDirectoryInExePath="1") if WINDOWS else {}
+    return {**os.environ, **safe, **more}
+
+
 def _chat_no_app(kind):
     """Why the desktop app of a kind of agent cannot be opened here, or None if it can."""
     app = CHAT_APPS[kind]
@@ -1143,15 +1182,18 @@ def _chat_open(sessions, name, group, app):
     if app:
         _chat_start_app(agent, record)
         return 0
-    os.chdir(folder)  # As for the responder, whose program may be named from there.
+    if not WINDOWS:
+        # A program named from a folder is meant from here, as in a responder's run.
+        # Windows would look here for any other program too.
+        os.chdir(folder)
     agent.model = record.get("model")
-    if shutil.which(record.get("program", "")):
+    if _chat_program(record.get("program", "")):
         agent.command[0] = record["program"]
     argv = agent.open(record["id"], False, folder)
-    if not shutil.which(argv[0]):
+    if not _chat_program(argv[0]):
         raise ValueError(f"{argv[0]} is not installed here, or not on the PATH.")
     if WINDOWS:
-        return subprocess.call(command_line(argv), cwd=folder)
+        return subprocess.call(_chat_line(argv), cwd=folder, env=_chat_environment())
     os.execvp(argv[0], argv)
 
 
@@ -1559,7 +1601,7 @@ def _chat_shell(command):
     return (
         any("{prompt}" in word and word != "{prompt}" for word in command)
         or any(name(word) in CHAT_SHELLS for word in command)
-        or bool(command and command_script(command[0]))
+        or bool(command and command_script(command[0], _chat_program))
     )
 
 
@@ -1656,7 +1698,7 @@ def _chat_output(argv, text, limit, started, seen, trouble=None, **options):
     with _chat_ending():
         try:
             proc = subprocess.Popen(
-                command_line(argv),
+                _chat_line(argv),
                 stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL if trouble is None else subprocess.PIPE,
@@ -1749,7 +1791,7 @@ def _chat_server(argv, **options):
     with _chat_ending():
         try:
             proc = subprocess.Popen(
-                command_line(argv),
+                _chat_line(argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -1877,7 +1919,8 @@ class ChatResponder:
         self.follows = {}  # their turns, as the session's file tells
         self.gone = {}  # time.monotonic() when they were found not to be queued any more
         self.stuck = {}  # when they could not be withdrawn
-        # Groups whose session a person wants to be over, and whether all is told of it:
+        # Groups whose session a person wants to be over: None, "told" once the group
+        # knows all of it, "stuck" once it was said that the record cannot be dropped.
         self.leaving = {}
         # What the thread uses too:
         self.requests = deque()  # groups that are to start over
@@ -1918,9 +1961,14 @@ class ChatResponder:
             except Exception as exc:
                 wrong, text = "failed", f"The report went wrong: {exc!r}"
             if wrong and (not trouble or trouble[0] != wrong):
-                self.out(text)
+                self._say(text)
             self.trouble = (wrong, now) if wrong else None
             self.reported = self.reported if wrong else now
+
+    def _say(self, text):
+        """Log what the thread did. A log that cannot be written must not end it."""
+        with suppress(Exception):
+            self.out(text)
 
     def _report(self):
         """One report. What was wrong with the server, if anything, and how to say it."""
@@ -1959,7 +2007,7 @@ class ChatResponder:
                 _chat_start_app(self.agent, record)
             except (OSError, ValueError) as exc:
                 why = exc
-        self.out(f"[{group}] the session was " + (f"not opened: {why}" if why else "opened in the app."))
+        self._say(f"[{group}] the session was " + (f"not opened: {why}" if why else "opened in the app."))
 
     def hear(self, message):
         """Take in a new message: a mention that may start a run waits for its turn."""
@@ -2279,15 +2327,22 @@ class ChatResponder:
         """Leave the sessions that a person wants to be over. The next mention
         in such a group finds no record, and so begins a new one."""
         while self.requests:
-            self.leaving.setdefault(self.requests.popleft(), False)
+            self.leaving.setdefault(self.requests.popleft(), None)
         for group in sorted(self.leaving):
             with suppress(OSError):  # Then in the next round.
                 record = self._record(group) if self.agent else None
                 if record and record["agent"] == self.agent.kind:
-                    self.leaving[group] = self.leaving[group] or self._leave(group, record)
                     if not self.leaving[group]:
+                        if not self._leave(group, record):
+                            continue
+                        self.leaving[group] = "told"
+                    try:
+                        self.sessions.drop(group)
+                    except OSError as exc:
+                        if self.leaving[group] != "stuck":
+                            self.out(f"[{group}] a new session has to wait, the old one cannot be dropped: {exc}")
+                        self.leaving[group] = "stuck"
                         continue
-                    self.sessions.drop(group)
                     self.unsaved.pop(group, None)
                     self.out(f"[{group}] the next mention starts a new session.")
                     self._doing(group)
@@ -2353,7 +2408,7 @@ class ChatResponder:
         """
         client, session, now = entry["client"], entry["session"], self.now()
         agent = chat_agent([entry["program"], "exec"])
-        if not agent or not shutil.which(entry["program"]):
+        if not agent or not _chat_program(entry["program"]):
             # It was updated or moved since.
             present = self.agent and self.agent.kind == "codex"
             agent = self.agent if present else chat_agent(CHAT_PLAIN["codex"])
@@ -2568,7 +2623,7 @@ class ChatResponder:
         return dict(
             cwd=folder,
             encoding="utf-8" if self.agent else None,
-            env=dict(os.environ, ALLMACHINE_CHAT_NAME=self.name, ALLMACHINE_CHAT_GROUP=group),
+            env=_chat_environment(ALLMACHINE_CHAT_NAME=self.name, ALLMACHINE_CHAT_GROUP=group),
         )
 
     # A chat turn.
@@ -2586,7 +2641,7 @@ class ChatResponder:
                 given.handed = None
                 return
             entry = dict(
-                client=client, session=record["id"], folder=record["folder"], group=group, program=self.agent.command[0],
+                client=client, session=record["id"], folder=record["folder"], group=group, program=record["program"],
                 since=self.now(), after=record["running"]["after"], **(dict(queued=True) if queued else {}),
             )  # fmt: skip
             if queued:
@@ -2694,7 +2749,9 @@ class ChatResponder:
         record = dict(old) if going_on else dict(
             agent=agent.kind, id=known, folder=str(folder), given=0, mark=None, turns=[]
         )  # fmt: skip
-        record.update(program=command[0], model=agent.model)
+        # On Windows it is named from where this responder was started. Others are elsewhere.
+        whole = WINDOWS and _chat_named(command[0])
+        record.update(program=os.path.abspath(command[0]) if whole else command[0], model=agent.model)
         if not agent.model:
             del record["model"]
         # Before anything runs: if we are killed, what it finishes is the chat's.

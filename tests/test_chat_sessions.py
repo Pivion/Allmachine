@@ -103,11 +103,11 @@ class Adapters(unittest.TestCase):
         # A value that only looks like the option is none.
         self.assertIn("--name", self.agent("claude -p --append-system-prompt -n").turn(None, "website")[0])
         # Who names a group may not run anything here: the name never reaches cmd.exe.
-        for program, named in (("claude.cmd", False), ("claude.BAT", False), ("claude.exe", True)):
-            with (
-                mock.patch.object(worker, "WINDOWS", True),
-                mock.patch.object(shutil, "which", lambda name, program=program: f"C:\\John D\\{program}"),
-            ):
+        for program, named in (("claude.cmd", False), ("claude.bat", False), ("claude.exe", True)):
+            folder = self.home / program / "John D"
+            folder.mkdir(parents=True)
+            (folder / program).touch()
+            with mock.patch.object(worker, "WINDOWS", True), mock.patch.dict(os.environ, PATH=str(folder)):
                 self.assertEqual("--name" in self.agent("claude -p").turn(None, "a&whoami")[0], named, program)
 
     def test_a_note_can_change_nothing(self):
@@ -1043,6 +1043,7 @@ class Continuing(Responding):
         # So Ctrl+C and closing the window reach it too.
         for windows, group in ((True, {}), (False, dict(start_new_session=True))):
             self.prepare()
+            self.program("claude.exe", "")
             with (
                 mock.patch.object(worker, "WINDOWS", windows),
                 mock.patch.object(subprocess, "Popen", side_effect=OSError("seen enough")) as popen,
@@ -1052,6 +1053,24 @@ class Continuing(Responding):
             self.assertEqual(
                 {k: v for k, v in options.items() if k in ("creationflags", "start_new_session", "process_group")}, group
             )  # fmt: skip
+
+    @for_both
+    def test_on_windows_an_agent_in_the_project_is_not_the_agent(self):
+        (self.work / f"{self.name}.exe").touch()
+        with (
+            mock.patch.object(worker, "WINDOWS", True),
+            mock.patch.object(subprocess, "Popen", side_effect=OSError("seen enough")) as popen,
+        ):
+            self.run_responder(self.says(f"@{self.name} a"))
+            popen.assert_not_called()
+            self.assertEqual(self.answers(), [f"(The command could not be started: {self.name} is not on the PATH.)"])
+            with self.assertRaisesRegex(FileNotFoundError, "PATH"), worker._chat_server([self.name, "app-server"]):
+                pass
+            popen.assert_not_called()
+            self.program(f"{self.name}.exe", "")
+            self.run_responder(self.says(f"@{self.name} b"))
+        self.assertEqual(popen.call_args.args[0][0], str(self.root / f"bin/{self.name}.exe"))
+        self.assertEqual(popen.call_args.kwargs["env"]["NoDefaultCurrentDirectoryInExePath"], "1")
 
     def test_an_interrupt_ends_a_silent_run_soon(self):
         class Deaf:

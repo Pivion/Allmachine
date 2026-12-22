@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.18.0"
+SERVER_VERSION = "0.19.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.19.0",
+        (
+            "Proxmox: allmachine vm create --unattend attaches an ISO with an answer file as a further CD drive, and allmachine vm upload puts such an ISO on a storage, so a virtual machine can install itself.",
+            "deploy/windows makes a Windows 11 virtual machine the same way every time: an answer file, a first sign-in script and a tool that builds the ISO and creates the machine.",
+        ),
+    ),
     (
         "0.18.0",
         (

@@ -126,6 +126,10 @@ def parser():
         help="With --iso for Windows: the virtio-win driver ISO as a second CD drive. With it the disk and network are VirtIO; without it SATA and e1000, which Windows installs on unaided",
     )
     p.add_argument("--container", action="store_true", help="Create a container, not a virtual machine")
+    p.add_argument(
+        "--unattend",
+        help="With --iso: an ISO holding an answer file, as a further CD drive, for an install nobody has to click through",
+    )
     p.add_argument("--node", help="Node for a guest made from an image or ISO, if there are several")
     p.add_argument("--cores", type=int, required=True)
     p.add_argument("--memory", type=int, required=True, help="In megabytes")
@@ -179,6 +183,14 @@ def parser():
         help="Only print the one-use command to run inside the guest",
     )
     p = sub.add_parser(
+        "upload",
+        help="Put a small ISO, such as an answer file, on a storage, where this desktop has full control",
+    )
+    p.add_argument("file")
+    p.add_argument("--storage", required=True, help="Such as local")
+    p.add_argument("--name", help="File name on the storage (default: the file's own)")
+    p.add_argument("--node")
+    p = sub.add_parser(
         "api",
         help="Call any Proxmox API path, where this desktop has full control",
         description="One call to the Proxmox API as it is, for example: allmachine vm api GET /nodes/pve/qemu/100/config, or allmachine vm api PUT /nodes/pve/qemu/100/config cores=4 onboot=1. The reply is printed as JSON. Paths under /access are not reachable.",
@@ -216,6 +228,7 @@ def main():
             iso=args.iso,
             ostype=args.ostype,
             drivers=args.drivers,
+            unattend=args.unattend,
             kind="ct" if args.container else "vm",
             name=args.name,
             template=template,
@@ -241,6 +254,21 @@ def main():
             body["description"] = args.description
     elif action == "delete":
         body["confirm"] = args.confirm
+    elif action == "upload":
+        import base64
+        import os
+
+        try:
+            with open(args.file, "rb") as source:
+                data = source.read(3 * 1024 * 1024)
+        except OSError as exc:
+            raise SystemExit(f"Cannot read {args.file}: {exc.strerror}") from None
+        body.update(
+            storage=args.storage,
+            name=args.name or os.path.basename(args.file),
+            node=args.node,
+            data=base64.b64encode(data).decode(),
+        )
     elif action == "api":
         params = {}
         for item in args.params:
@@ -329,6 +357,8 @@ def main():
             [dict(b, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(b["time"])), size=f"{b['size']} GB") for b in data["backups"]],
             (("file", "FILE"), ("when", "TAKEN"), ("size", "SIZE")),
         )
+    elif action == "upload":
+        print("Uploaded as", data["image"])
     else:
         print("Done:", data.get("done", action), data.get("name") or "", f"(guest {data.get('id')})")
     return 0

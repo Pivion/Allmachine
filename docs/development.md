@@ -64,6 +64,7 @@ What the suite covers:
 | `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
+| `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
 
 Four tests need a real FUSE mount and are skipped unless `TEST_FUSE=1` is set in a normal Linux session with `/dev/fuse`.
@@ -124,6 +125,28 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 2. Add an entry at the top of `SERVER_CHANGES` in `release.py` for a server change; the dashboard's **What’s new** shows it. For a client change, add an entry at the top of `CHANGES` in `updates.py`; What’s new shows that too. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
 3. Run the checks above.
 4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures. Before a stable release, review every guide and picture against the product and record it with `--approve`; publishing to stable refuses without a current record. See [Publishing a server release](../deploy/release/README.md#documentation-review-before-a-stable-release).
+
+## A Windows virtual machine that installs itself
+
+Work on a Windows client needs a Windows machine that can be thrown away and made again the same way. `deploy/windows/` holds what makes one on a connected Proxmox host:
+
+| File | What it is |
+| --- | --- |
+| `autounattend.xml` | The answer file, as a template: disk layout, edition, VirtIO drivers during setup, one local administrator, one automatic sign-in |
+| `allmachine-setup.ps1` | Runs at that first sign-in: VirtIO guest tools with the QEMU guest agent, the OpenSSH server with your public keys and no password sign-in, Remote Desktop, no sleeping. It fetches nothing by itself |
+| `devvm.py` | `build` renders both into a small ISO; `create` uploads it, creates the virtual machine, starts it and waits until it answers |
+
+Run it in a cloud desktop that was given the Proxmox permissions create, power and full control, with a Windows 11 ISO and the `virtio-win` ISO on a storage of the host (`allmachine vm templates` lists them), and with `xorriso` installed (`allmachine software install xorriso`):
+
+```sh
+python3 deploy/windows/devvm.py build --account dev --computer windows-dev
+python3 deploy/windows/devvm.py create windows-dev \
+    --windows local:iso/Win11_26H2_English_x64.iso --drivers local:iso/virtio-win.iso
+```
+
+`build` takes `~/.ssh/id_ed25519.pub` unless `--key FILE` names other public keys. It makes a random password for the account once and keeps it, with the ISO, in `~/.local/share/allmachine/windows-vm/`, readable by you only: the rendered answer file contains that password, so neither file belongs in the repository. The password is for the console and Remote Desktop; SSH takes keys only. `create` presses a key through the Proxmox API for the "Press any key to boot from CD" prompt, then waits for the guest agent to report an address, which takes 15 to 30 minutes. `C:\allmachine-setup.log` in the guest says what the setup did.
+
+The edition is installed with Microsoft's published generic key, which does not activate Windows. Give `--product-key` for another edition or your own key.
 
 ## Versions and the protocol
 

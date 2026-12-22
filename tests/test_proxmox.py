@@ -250,6 +250,15 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(post[1], "/api2/json/x/agent/exec")
         self.assertEqual(parse_qs(post[3]), {"command": ["sh", "-c"], "input-data": ["a b&c"]})
 
+    def test_a_file_is_uploaded_as_a_form(self):
+        api = Connection(self.url, TOKEN, SECRET, self.print)
+        api.upload("/nodes/pve/storage/local/upload", dict(content="iso"), "a.iso", b"\x00CD001")
+        method, path, auth, body = self.seen[0]
+        self.assertEqual((method, path, auth), ("POST", "/api2/json/nodes/pve/storage/local/upload", f"PVEAPIToken={TOKEN}={SECRET}"))
+        self.assertIn('name="content"', body)
+        self.assertIn('name="filename"; filename="a.iso"', body)
+        self.assertIn("CD001", body)
+
     def test_refusals_are_told_apart_and_kept_plain(self):
         api = Connection(self.url, TOKEN, SECRET, self.print)
         with self.assertRaises(Refused) as denied:
@@ -521,6 +530,43 @@ class GuestTests(unittest.TestCase):
         self.assertNotIn("tpmstate0", config)
         with self.assertRaisesRegex(ValueError, "driver ISO"):
             self.do(["create"], **dict(base, name="win-3", drivers="local:vztmpl/x"))
+        # An ISO with an answer file becomes a further CD drive.
+        answers = "local:iso/allmachine-unattend-win-4.iso"
+        own = self.do(["create"], **dict(base, name="win-4", ostype="win11", drivers=drivers, unattend=answers, start=False))
+        config = self.stand.guests[own["id"]]["config"]
+        self.assertEqual(config["sata1"], answers + ",media=cdrom")
+        self.assertEqual((config["ide0"], config["ide2"]), (drivers + ",media=cdrom", iso + ",media=cdrom"))
+        with self.assertRaisesRegex(ValueError, "answer file"):
+            self.do(["create"], **dict(base, name="win-5", unattend="../x.iso"))
+
+    def test_a_small_iso_can_be_uploaded_with_full_control(self):
+        import base64
+
+        sent = []
+
+        def upload(path, fields, filename, data, timeout=120):
+            sent.append((path, fields, filename, len(data)))
+            return self.stand.task()
+
+        self.fake.upload = staticmethod(upload)
+        image = bytearray(40000)
+        image[32769:32774] = b"CD001"
+        ask = dict(op="upload", storage="local", name="answers.iso", data=base64.b64encode(image).decode())
+        with self.assertRaisesRegex(Refused, "“api”"):
+            self.do([p for p in PERMISSIONS if p != "api"], **ask)
+        self.assertEqual(self.do(["api"], **ask), dict(image="local:iso/answers.iso", size=40000))
+        self.assertEqual(sent, [("/nodes/pve1/storage/local/upload", dict(content="iso"), "answers.iso", 40000)])
+        for bad in (
+            dict(name="answers.exe"),
+            dict(name="../answers.iso"),
+            dict(storage="bad storage"),
+            dict(data="not base64!"),
+            dict(data=base64.b64encode(b"x" * 40000).decode()),
+            dict(data=base64.b64encode(bytes(image) * 60).decode()),
+        ):
+            with self.assertRaises(ValueError, msg=str(bad)[:40]):
+                self.do(["api"], **dict(ask, **bad))
+        self.assertEqual(len(sent), 1)
 
     def test_full_control_is_its_own_permission_and_never_reaches_access(self):
         everything_else = [p for p in PERMISSIONS if p != "api"]

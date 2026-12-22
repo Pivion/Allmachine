@@ -165,7 +165,7 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm templates` | Templates to clone, container images and ISOs |
 | `allmachine vm create NAME --template ID --cores N --memory MB` | A virtual machine cloned from a template. `--disk GB` grows its disk, `--ssh-key FILE` and `--user NAME` set up access, `--no-start` leaves it off, `--register` also makes it an Allmachine machine |
 | `allmachine vm create NAME --container --template ID` | A container from a container template, or with `--node NODE --template storage:vztmpl/FILE` from an image |
-| `allmachine vm create NAME --iso storage:iso/FILE --disk GB --cores N --memory MB` | A new, empty virtual machine that starts from an ISO. `--ostype win11` sets it up for Windows, `--drivers storage:iso/FILE` adds the VirtIO driver ISO. The system is then installed from the Proxmox console |
+| `allmachine vm create NAME --iso storage:iso/FILE --disk GB --cores N --memory MB` | A new, empty virtual machine that starts from an ISO. `--ostype win11` sets it up for Windows, `--drivers storage:iso/FILE` adds the VirtIO driver ISO and `--unattend storage:iso/FILE` an ISO with an answer file. Without an answer file the system is installed from the Proxmox console |
 | `allmachine vm info ID` | One guest, with its network addresses |
 | `allmachine vm start`, `shutdown`, `stop`, `reboot` `ID` | Power |
 | `allmachine vm resize ID` | `--cores`, `--memory`, `--disk`. Disks only grow |
@@ -173,6 +173,7 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm backup ID`, `backups ID` | Backups on the backup storage |
 | `allmachine vm delete ID --confirm NAME` | Deletes the guest and its disks for good |
 | `allmachine vm register ID` | Registers the guest with Allmachine as a machine. `--command` only prints the one-use command to run inside it |
+| `allmachine vm upload FILE --storage NAME` | Puts a small ISO, such as an answer file, on a storage, where the desktop was given full control |
 | `allmachine vm api METHOD PATH [NAME=VALUE …]` | Any Proxmox API call, where the desktop was given full control. `--wait` waits for the task it starts |
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.

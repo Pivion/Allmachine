@@ -309,6 +309,8 @@ class Control:
         op = str(body.get("op"))[:24] if isinstance(body, dict) else "?"
         target = body.get("id", body.get("name", "")) if isinstance(body, dict) else ""
         reading = op in ("status", "list", "templates", "info", "snapshots", "backups")
+        if op == "upload" and isinstance(body, dict):
+            target = f"{body.get('storage')} {body.get('name')}"
         if op == "api" and isinstance(body, dict):
             # A raw call is logged with what it was, unless it only read.
             target = f"{body.get('method')} {body.get('path')}"

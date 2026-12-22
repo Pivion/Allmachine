@@ -49,6 +49,8 @@ def volume(kind, value):
     )
 OSTYPES = ("l26", "l24", "win10", "win11", "w2k19", "w2k22", "w2k25", "solaris", "other")
 LIMITS = dict(guests=16, cores=8, memory=16384, disk=200)
+# The largest file a desktop can send through the dashboard to a storage.
+UPLOAD_LIMIT = 2 * 1024 * 1024
 LIMIT_RANGES = dict(guests=(0, 500), cores=(1, 256), memory=(256, 1048576), disk=(1, 16384))
 REPLY_LIMIT = 4 * 1024 * 1024
 NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -137,7 +139,24 @@ class Connection:
         except ssl.SSLError:
             return False
 
-    def request(self, method, path, params=None, timeout=30):
+    def upload(self, path, fields, filename, data, timeout=120):
+        """Send one file to an upload path, as a browser form would."""
+        mark = "allmachine" + hashlib.sha256(data).hexdigest()[:32]
+        parts = []
+        for name, value in fields.items():
+            parts.append(
+                f'--{mark}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+            )
+        parts.append(
+            f'--{mark}\r\nContent-Disposition: form-data; name="filename"; filename="{filename}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n".encode()
+        )
+        body = b"".join(parts) + data + f"\r\n--{mark}--\r\n".encode()
+        return self.request(
+            "POST", path, timeout=timeout, raw=(body, "multipart/form-data; boundary=" + mark)
+        )
+
+    def request(self, method, path, params=None, timeout=30, raw=None):
         """Call one API path. Returns the reply's data. Lists become repeated keys."""
         query = urlencode(
             {k: v for k, v in (params or {}).items() if v is not None}, doseq=True
@@ -145,7 +164,9 @@ class Connection:
         target = "/api2/json" + path
         body = None
         headers = {"Authorization": f"PVEAPIToken={self.token}={self.secret}"}
-        if method in ("GET", "DELETE"):
+        if raw:
+            body, headers["Content-Type"] = raw
+        elif method in ("GET", "DELETE"):
             target += "?" + query if query else ""
         else:
             body = query.encode()
@@ -582,6 +603,31 @@ class Host:
             raise ValueError("Name the node to create it on: " + ", ".join(nodes) + ".")
         return wanted
 
+    def upload(self, api, body):
+        """Put a small ISO on a storage: an answer file for an unattended install."""
+        import base64
+        import binascii
+
+        store, name = body.get("storage"), body.get("name")
+        if not isinstance(store, str) or not STORAGE.fullmatch(store):
+            raise ValueError("Name the storage to upload to.")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,120}\.iso", name):
+            raise ValueError("Give the file a name ending in .iso.")
+        try:
+            data = base64.b64decode(body.get("data") or "", validate=True)
+        except (binascii.Error, TypeError, ValueError):
+            raise ValueError("Send the file's contents as base64.") from None
+        if not 32768 < len(data) <= UPLOAD_LIMIT or data[32769:32774] != b"CD001":
+            raise ValueError(
+                f"Upload an ISO image of at most {UPLOAD_LIMIT // 1048576} MB. Larger ones belong on the storage directly."
+            )
+        node = self.node(api, body)
+        upid = api.upload(
+            f"/nodes/{node}/storage/{store}/upload", dict(content="iso"), name, data
+        )
+        self.wait(api, node, upid, 300)
+        return dict(image=f"{store}:iso/{name}", size=len(data))
+
     def raw(self, api, body):
         """One Proxmox API call as it is, for a desktop with full control."""
         method, path = body.get("method"), body.get("path")
@@ -657,6 +703,11 @@ class Host:
         if drivers is not None and (not iso or not volume("iso", drivers)):
             raise ValueError(
                 "Give the driver ISO, such as virtio-win, as storage:iso/file, together with an ISO to install from."
+            )
+        answers = body.get("unattend")
+        if answers is not None and (not iso or not volume("iso", answers)):
+            raise ValueError(
+                "Give the ISO with the answer file as storage:iso/file, together with an ISO to install from."
             )
         cfg = self.cfg
         with self.creating:
@@ -742,6 +793,9 @@ class Host:
                     )
                 if drivers:
                     make["ide0"] = f"{drivers},media=cdrom"
+                if answers:
+                    # A q35 machine has two IDE drives, both taken by now.
+                    make["sata1"] = f"{answers},media=cdrom"
                 make["boot"] = f"order={disk};ide2"
                 upid = api.request("POST", f"/nodes/{node}/qemu", make, 60)
                 self.wait(api, node, upid, 600)
@@ -843,6 +897,7 @@ class Host:
             delete="delete",
             register="register",
             api="api",
+            upload="api",
         ).get(op)
         if not needs:
             raise ValueError("Unknown Proxmox action.")
@@ -859,6 +914,8 @@ class Host:
             return self.templates(api)
         if op == "api":
             return self.raw(api, body)
+        if op == "upload":
+            return self.upload(api, body)
         if op == "create":
             if body.get("register") and "register" not in allowed:
                 raise Refused(

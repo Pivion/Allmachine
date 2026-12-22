@@ -30,6 +30,9 @@ New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value "C:\Wi
 if (-not (Get-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
 }
+# Windows adds that rule for private networks only, and a new machine's
+# network starts out as public: without this, SSH is installed and unreachable.
+Set-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -Profile Any -Enabled True
 
 # 3. The keys that may sign in, readable by administrators and the system only.
 $keys = Join-Path $media "authorized_keys"
@@ -46,12 +49,29 @@ if (Test-Path $config) {
     Restart-Service sshd
 }
 
-# 4. Remote Desktop on, and no sleeping: this machine is used from elsewhere.
+# 4. Remote Desktop on: this machine is used from elsewhere.
 Set-ItemProperty -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name fDenyTSConnections -Value 0
 Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-powercfg /change standby-timeout-ac 0
-powercfg /change hibernate-timeout-ac 0
-powercfg /change monitor-timeout-ac 0
+# Never sleep, hibernate or turn the screen off, on either power source, and
+# never lock or blank after a while: a remote viewer should find it as it was left.
+foreach ($source in "ac", "dc") {
+    powercfg /change "standby-timeout-$source" 0
+    powercfg /change "hibernate-timeout-$source" 0
+    powercfg /change "monitor-timeout-$source" 0
+    powercfg /change "disk-timeout-$source" 0
+}
+powercfg /hibernate off
+# The screen saver and its lock, for this account and for new ones.
+foreach ($hive in "HKCU:", "Registry::HKEY_USERS\.DEFAULT") {
+    $desktop = "$hive\Control Panel\Desktop"
+    Set-ItemProperty -Path $desktop -Name ScreenSaveActive -Value "0" -ErrorAction SilentlyContinue
+    Set-ItemProperty -Path $desktop -Name ScreenSaverIsSecure -Value "0" -ErrorAction SilentlyContinue
+}
+# No lock after the display would have gone idle (Settings calls it "require sign-in").
+New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization" -Force | Out-Null
+Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization" -Name NoLockScreen -Value 1
+Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name InactivityTimeoutSecs -Value 0
+Note "sleep, hibernation and screen-off disabled"
 
 # 5. The one automatic sign-in is used up; make sure no password stays in the registry.
 $winlogon = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"

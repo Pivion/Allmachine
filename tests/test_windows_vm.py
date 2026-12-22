@@ -47,7 +47,13 @@ class AnswerFile(unittest.TestCase):
         text = (ROOT / "allmachine-setup.ps1").read_text()
         self.assertIn("PasswordAuthentication no", text)
         self.assertIn("administrators_authorized_keys", text)
+        # Reachable on a network Windows still calls public.
+        self.assertIn('Set-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -Profile Any', text)
         self.assertIn("DefaultPassword", text)
+        # Never asleep and never dark, on either power source.
+        for setting in ("standby-timeout-$source", "monitor-timeout-$source", "/hibernate off", "ScreenSaveActive"):
+            self.assertIn(setting, text)
+        self.assertIn('"ac", "dc"', text)
         # It fetches nothing from the internet by itself.
         self.assertNotRegex(text, r"https?://|Invoke-WebRequest|winget|curl")
 

@@ -24,17 +24,22 @@ def library():
 
 
 def ask(body, path=SOCKET):
+    """One request. A server that is away is a ConnectionError: a responder waits for it."""
+    away = "The chat is not available: this desktop has a separate home."
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(15)
         try:
             conn.connect(path)
         except OSError:
-            raise SystemExit(
-                "The chat is not available: this desktop has a separate home."
-            ) from None
+            raise ConnectionError(away) from None
         request = dict(body, action="chat", desktop_id=os.environ.get("DESKTOP_ID", "main"))
         conn.sendall(json.dumps(request).encode() + b"\n")
-        data = json.loads(conn.makefile("rb").read())
+        reply = conn.makefile("rb").read()
+    try:
+        data = json.loads(reply)
+    except ValueError:
+        # Closed without an answer, or in the middle of one.
+        raise ConnectionError(away) from None
     if "error" in data:
         raise ValueError(data["error"])
     return data

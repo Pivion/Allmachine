@@ -1,10 +1,15 @@
 import functools
+import importlib.util
 import json
 import os
 import shlex
 import shutil
+import signal
+import socketserver
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -14,6 +19,11 @@ from unittest import mock
 from allmachine import worker
 from allmachine.accounts import transaction
 from allmachine.chat import Chat
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("chat_tool", ROOT / "deploy/container/chat.py")
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
 
 ID = "0b7e6f0a-5d4c-4b9e-9a0f-1c2d3e4f5a6b"
 
@@ -352,6 +362,8 @@ first = "-p --output-format json --session-id ID" if claude else "exec --json -"
 later = "-p --output-format json --resume ID" if claude else "exec resume --json ID -"
 if form not in (first, later) or not prompt.strip():
     fail(f"unexpected: {args}", 64)
+if mode == "stuck":
+    time.sleep(60)
 if mode == "early":
     fail("not signed in", 5)
 session = next((a for a in args if len(a) == 36), None) or str(uuid.uuid4())
@@ -359,7 +371,7 @@ where = ".claude/projects/" + re.sub("[^A-Za-z0-9]", "-", os.getcwd()) if claude
 path = home / where / (("" if claude else "rollout-2026-12-22T10-00-00-") + session + ".jsonl")
 if path.exists() != (form == later):
     fail("no such session, or one already", 65)
-write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd()))
+write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid()))
 old = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 turn = 1 + sum(r["type"] == "user" or r.get("payload", {}).get("type") == "task_started" for r in old)
 u, a, text = f"u{turn}-{session}", f"a{turn}-{session}", f"turn {turn}"
@@ -391,6 +403,46 @@ else:
 """
 OTHERS = "Other messages were written in this group. Read them with: allmachine chat read website --last 30"
 ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
+
+
+# As a program installed by a package manager: a small parent of the real one.
+WRAPPER = """
+import os, subprocess, sys
+real = os.path.join(os.path.dirname(sys.argv[0]), "real", os.path.basename(sys.argv[0]))
+sys.exit(subprocess.run([real, *sys.argv[1:]]).returncode)
+"""
+# A responder in a process of its own, with one mention to answer.
+RESPONDER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from allmachine import worker
+
+asked = []
+
+def ask(body):
+    asked.append(body)
+    if body["op"] == "groups":
+        return dict(groups=[dict(name="general", last=int(len(asked) > 1))])
+    return dict(last=1, messages=[dict(id=1, group="general", time=1, name="owner", kind="person",
+                                       origin="owner", text="@claude hi", mine=False)])
+
+worker.chat_cli(["respond", "--run", "claude -p", "--as", "claude"], ask, sys.argv[2])
+"""
+
+
+def alive(pid):
+    """Whether a process still runs; one that only waits to be collected does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def eventually(check, seconds=5):
+    until = time.monotonic() + seconds
+    while not check() and time.monotonic() < until:
+        time.sleep(0.02)
+    return check()
 
 
 def for_both(test):
@@ -442,14 +494,54 @@ class Continuing(unittest.TestCase):
         self.chat = Chat(self.root / "db.sqlite", lambda: ["website"], sites)
         self.asked, self.seen = [], []
 
-    def program(self, name, text):
-        path = self.root / "bin" / name
+    def program(self, name, text, folder="bin"):
+        path = self.root / folder / name
+        path.parent.mkdir(exist_ok=True)
         path.write_text(f"#!{sys.executable} -IS\n{text}")
         path.chmod(0o755)
 
     def ask(self, body):
         self.asked.append(body)
         return self.chat.handle(body, "desktop", "main")
+
+    def wrap(self):
+        for name in ("claude", "codex"):
+            self.program(name, WRAPPER)
+            self.program(name, AGENT, "bin/real")
+
+    def desktop_ask(self, which, faults):
+        """The cloud desktop's own way to the server, which is away for the
+        requests that which picks, in each way that faults names, one by one."""
+        chat = self.chat
+
+        class Door(socketserver.StreamRequestHandler):
+            def handle(self):
+                body = json.loads(self.rfile.readline())
+                fault = faults.pop(0) if faults and which(body) else None
+                if fault == "empty":
+                    return
+                reply = json.dumps(chat.handle(body, "desktop", "main")).encode()
+                if fault != "lost":
+                    self.wfile.write(reply[:9] if fault == "cut" else reply)
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        path = self.root / "agent.sock"
+        path.unlink(missing_ok=True)
+        server = Server(str(path), Door)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def ask(body):
+            self.asked.append(body)
+            if faults and faults[0] == "gone" and which(body):
+                faults.pop(0)
+                return tool.ask(body, str(self.root / "gone.sock"))
+            return tool.ask(body, str(path))
+
+        return ask
 
     def says(self, text, group="website"):
         return lambda: self.chat.handle(dict(op="post", group=group, text=text), "person", "owner", "owner")
@@ -633,17 +725,96 @@ class Continuing(unittest.TestCase):
 
     @for_both
     def test_a_failed_or_timed_out_first_turn_is_continued(self):
-        for mode, more, said in (
-            ("fail", (), "(The command ended with status 3.)"),
-            ("hang", ("--run-timeout", "1"), "(No answer within 1 seconds; the run was stopped.)"),
+        for mode, wrapped, more, said in (
+            ("fail", False, (), "(The command ended with status 3.)"),
+            ("hang", True, ("--run-timeout", "1"), "(No answer within 1 seconds; the run was stopped.)"),
         ):
             self.prepare()
+            if wrapped:
+                self.wrap()
             os.environ["FAKE"] = mode
             self.run_responder(self.says(f"@{self.name} a"), more=more)
             self.assertEqual((self.record()["given"], self.record()["turns"]), (1, []))
+            # Nothing is left that could go on writing to the session.
+            self.assertTrue(eventually(lambda: not alive(self.calls()[0]["pid"]), 1), mode)
             del os.environ["FAKE"]
             self.run_responder(self.says(f"@{self.name} b"))
             self.assertEqual(self.answers(), [said, "turn 2"])
+
+    def test_a_responder_that_is_ended_takes_its_agent_along(self):
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            self.prepare()
+            self.wrap()
+            os.environ["FAKE"] = "hang"
+            responder = subprocess.Popen(
+                [sys.executable, "-c", RESPONDER, str(ROOT), str(self.state)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )  # fmt: skip
+            self.addCleanup(responder.wait)
+            self.addCleanup(responder.kill)
+            self.assertTrue(eventually(lambda: self.calls()))
+            pid = self.calls()[0]["pid"]
+            self.addCleanup(lambda pid=pid: alive(pid) and os.kill(pid, signal.SIGKILL))
+            self.assertTrue(alive(pid))
+            responder.send_signal(number)
+            # Sooner than the desktop's service, which waits five seconds.
+            self.assertNotEqual(responder.wait(4), 0)
+            self.assertTrue(eventually(lambda pid=pid: not alive(pid), 1), number)
+
+    def test_signals_are_only_caught_during_a_run(self):
+        def mine(*_):
+            pass
+
+        numbers = (signal.SIGTERM, signal.SIGHUP)
+        for number, handler in zip(numbers, (mine, signal.SIG_IGN), strict=True):
+            self.addCleanup(signal.signal, number, signal.signal(number, handler))
+        with worker._chat_ending():
+            self.assertIsNot(signal.getsignal(signal.SIGTERM), mine)
+            # Ignored, as under nohup: it stays so.
+            self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        self.assertIs(signal.getsignal(signal.SIGTERM), mine)
+        seen = []
+
+        def elsewhere():
+            with worker._chat_ending():
+                seen.append(signal.getsignal(signal.SIGTERM))
+
+        thread = threading.Thread(target=elsewhere)
+        thread.start()
+        thread.join()
+        self.assertEqual(seen, [mine])
+
+    @for_both
+    def test_what_a_failed_run_never_read_is_given_again(self):
+        for mode in ("early", "stuck") if self.name == "claude" else ("early",):
+            self.prepare()
+            self.run_responder(self.says(f"@{self.name} a"))
+            mark = self.record()["mark"]
+            self.app_turn(self.record()["id"], "meanwhile in the app")
+            os.environ["FAKE"] = mode
+            self.run_responder(self.says("context"), self.says(f"@{self.name} do this"), more=("--run-timeout", "1"))
+            # Nor does work in the app pass for a turn of the chat.
+            self.assertEqual((self.record()["given"], self.record()["mark"]), (1, mark))
+            del os.environ["FAKE"]
+            self.run_responder(self.says(f"@{self.name} try again"))
+            self.assertEqual(self.answers()[-1], "turn 3")
+            prompt = self.calls()[-1]["prompt"]
+            self.assertRegex(prompt, rf"\n\| .*: context\n\| .*: @{self.name} do this\n-----\n@{self.name} try again\n")
+
+    @for_both
+    def test_what_a_failed_run_did_read_is_not_given_again(self):
+        self.run_responder(self.says(f"@{self.name} a"))
+        os.environ["FAKE"] = "fail"
+        self.run_responder(self.says("context"), self.says(f"@{self.name} do this"))
+        self.assertEqual(self.record()["given"], 4)
+
+    @for_both
+    def test_records_that_cannot_be_read_now_are_not_written_over(self):
+        self.run_responder(self.says(f"@{self.name} a"))
+        with mock.patch.object(worker.ChatSessions, "_all", side_effect=PermissionError("not now")):
+            self.run_responder(self.says(f"@{self.name} b"))
+        self.run_responder(self.says(f"@{self.name} c"))
+        self.assertEqual(self.answers(), ["turn 1", "(Not run: the sessions could not be read: not now)", "turn 2"])
 
     @for_both
     def test_a_first_run_that_made_no_session_leaves_none(self):
@@ -703,15 +874,48 @@ class Continuing(unittest.TestCase):
 
     @for_both
     def test_the_chat_away_for_a_moment_is_waited_for(self):
-        fails = [OSError("away"), OSError("away")]
+        for which in (lambda body: "last" in body, lambda body: body["op"] == "post"):
+            self.prepare()
+            faults = ["gone", "empty", "cut" if which(dict(op="read", last=1)) else "gone"]
+            ask = self.desktop_ask(which, faults)
+            self.run_responder(self.says(f"@{self.name} a"), *[lambda: None] * 5, ask=ask)
+            self.assertEqual((self.answers(), faults), (["turn 1"], []), self.seen)
+            self.assertEqual(len(self.calls()), 1)
 
-        def ask(body):
-            if "last" in body and fails:
-                raise fails.pop()
-            return self.ask(body)
+    def test_an_answer_is_posted_once_whatever_is_lost(self):
+        # Two mentions with the same answer: the second is not taken for the first.
+        def both():
+            self.says("@claude a")()
+            self.says("@claude b")()
 
-        self.run_responder(self.says(f"@{self.name} a"), lambda: None, lambda: None, ask=ask)
-        self.assertEqual((self.answers(), fails), (["turn 1"], []))
+        for fault in ("empty", "lost", "cut"):
+            self.prepare()
+            self.program("other", "print('ok')")
+            faults = []
+            ask = self.desktop_ask(lambda body: body["op"] == "post" and len(self.answers()) == 1, faults)
+            faults.append(fault)
+            self.run_responder(both, *[lambda: None] * 3, command="other", ask=ask)
+            self.assertEqual((self.answers(), faults), (["ok", "ok"], []), fault)
+
+    def test_a_mention_is_not_lost_where_the_next_group_cannot_be_read(self):
+        def both():
+            self.says("@claude a", "general")()
+            self.says("@claude b")()
+
+        faults = []
+        ask = self.desktop_ask(lambda body: body["op"] == "read" and body["group"] == "website", faults)
+        faults.append("gone")
+        self.run_responder(both, lambda: None, lambda: None, ask=ask)
+        self.assertEqual((self.answers("general"), self.answers()), (["turn 1"], ["turn 1"]))
+
+    def test_the_desktop_says_that_the_server_is_away(self):
+        with self.assertRaisesRegex(ConnectionError, "^The chat is not available: this desktop has a separate home.$"):
+            tool.ask(dict(op="groups"), str(self.root / "gone.sock"))
+        for fault in ("empty", "cut"):
+            ask = self.desktop_ask(lambda body: True, [fault])
+            with self.assertRaises(ConnectionError):
+                ask(dict(op="groups"))
+            self.assertIn("groups", ask(dict(op="groups")))
 
     @for_both
     def test_without_the_chat_the_agent_is_not_started(self):
@@ -742,7 +946,8 @@ class Continuing(unittest.TestCase):
         self.program("other.cmd", "")
         self.program("cmd.exe", "import sys\nprint(*sys.argv[1:4], file=open(sys.argv[0] + '.log', 'a'))\nprint(sys.argv[-1])")
         os.environ["COMSPEC"] = str(self.root / "bin/cmd.exe")
-        with mock.patch.object(worker, "WINDOWS", True):
+        # What only exists on Windows is left out: the process group's flags.
+        with mock.patch.multiple(worker, WINDOWS=True, own_group=dict):
             for command in ("other.cmd -p", "other.cmd {prompt}"):
                 self.run_responder(self.agent_says("a & whoami", "x"), self.says("@claude a"), command=command)
         self.assertEqual((self.root / "bin/cmd.exe.log").read_text().count(f"/d /c {shutil.which('other.cmd')}"), 2)
@@ -825,6 +1030,15 @@ class Records(unittest.TestCase):
         self.assertIsNone(again.get("website"))
         self.assertIsNotNone(again.get("general"))
         self.assertEqual([p.name for p in self.state.iterdir()], ["sessions-claude.json"])
+
+    def test_an_unreadable_moment_costs_no_records(self):
+        self.sessions.put("website", self.good)
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("not now")):
+            for call in (lambda: self.sessions.get("website"), lambda: self.sessions.put("general", self.good),
+                         lambda: self.sessions.drop("website")):  # fmt: skip
+                self.assertRaises(PermissionError, call)
+        self.assertEqual(self.sessions.get("website"), self.good)
+        self.assertIsNone(self.sessions.get("general"))
 
     def test_names_do_not_share_a_file_nor_leave_the_folder(self):
         worker.ChatSessions(self.state, "a.b").put("website", self.good)

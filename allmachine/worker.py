@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 from urllib.error import HTTPError
@@ -72,14 +72,17 @@ def command_line(args, which=shutil.which):
     return [found, *args[1:]]
 
 
+def own_group():
+    """Options that start a command so that stop_tree reaches all it starts."""
+    if WINDOWS:
+        # Its own process group and no console window.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        return dict(creationflags=flags)
+    return dict(start_new_session=True)
+
+
 def start(args, cwd):
     """Start a command so that everything it starts can be stopped with it."""
-    options = (
-        # Its own process group and no console window.
-        dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
-        if WINDOWS
-        else dict(start_new_session=True)
-    )
     return subprocess.Popen(
         command_line(args),
         cwd=cwd,
@@ -87,7 +90,7 @@ def start(args, cwd):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         env=command_environment(),
-        **options,
+        **own_group(),
     )
 
 
@@ -725,12 +728,16 @@ class ChatSessions:
         self.path = Path(state) / f"sessions-{name}.json"
 
     def _all(self):
-        """Every record as saved, or None where the file cannot be read."""
+        """Every record as saved, or None where the content makes no sense.
+
+        A file that cannot be read now is an error: it may be whole, and what
+        is in it must not be written over.
+        """
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, RecursionError):
+        except (ValueError, RecursionError):
             return None
         return saved if isinstance(saved, dict) else None
 
@@ -834,7 +841,14 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep):
             names = [g["name"] for g in ask(dict(op="groups"))["groups"] if g["last"] > saved.get(g["name"], 0)]
         found, more = [], False
         for group_name in names:
-            reply = ask(dict(op="read", group=group_name, after=saved.get(group_name, 0)))
+            try:
+                reply = ask(dict(op="read", group=group_name, after=saved.get(group_name, 0)))
+            except OSError:
+                if not found:
+                    raise
+                # What was found counts as read by now, so it has to be given out.
+                more = True
+                break
             remember(group_name, reply["last"])
             more = more or bool(reply.get("more"))
             found += [
@@ -970,13 +984,53 @@ def _chat_since(ask, group, after):
     return found
 
 
-def _chat_output(proc, text, limit, seen):
-    """What a started command prints, and its exit status, None if time ran out.
+@contextmanager
+def _chat_ending():
+    """While a command runs, a signal to end raises, so that the command is ended too.
 
-    text goes to its standard input, unless None. seen is called with each line
-    as soon as it is there.
+    It is in a process group of its own, which such a signal does not reach.
+    Ctrl+C raises by itself.
+    """
+
+    def end(number, frame):
+        raise SystemExit(128 + number)
+
+    before = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            # One that is ignored, as under nohup, stays so.
+            if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+                before[number] = signal.signal(number, end)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+def _chat_stop(proc):
+    """End a command with all it started, sooner than a service manager ends us."""
+    failed = (OSError, subprocess.SubprocessError)
+    try:
+        with suppress(*failed):
+            stop_tree(proc, force=False)
+            proc.wait(2)
+    finally:
+        with suppress(*failed):
+            stop_tree(proc, force=True)
+            proc.wait(2)
+
+
+def _chat_output(argv, text, limit, started, seen, **options):
+    """Run a command: what it prints, and its exit status, None if time ran out.
+
+    text goes to its standard input, unless None. started is called once it
+    runs, seen with each line as soon as it is there. Unless it ended by
+    itself, nothing of it is left running afterwards, whatever happens here.
     """
     lines, found, until = queue.SimpleQueue(), [], time.monotonic() + limit
+    proc = status = None
 
     def write():
         # One that reads none of it, or not all, is no error.
@@ -989,26 +1043,63 @@ def _chat_output(proc, text, limit, seen):
                 lines.put(line)
         lines.put(None)
 
-    try:
-        for work in (read, write) if text is not None else (read,):
-            threading.Thread(target=work, daemon=True).start()
-        line = ""
-        while line is not None:
-            left = until - time.monotonic()
-            if left <= 0:
-                raise queue.Empty
-            line = lines.get(timeout=left)
-            if line is not None:
-                found.append(line)
-                seen(line)
-        status = proc.wait(max(0, until - time.monotonic()))
-    except (queue.Empty, subprocess.TimeoutExpired):
-        status = None
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+    with _chat_ending():
+        try:
+            proc = subprocess.Popen(
+                command_line(argv),
+                stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                errors="replace",
+                **own_group(),
+                **options,
+            )
+            started()
+            for work in (read,) if text is None else (read, write):
+                threading.Thread(target=work, daemon=True).start()
+            line = ""
+            while line is not None:
+                left = until - time.monotonic()
+                if left <= 0:
+                    raise queue.Empty
+                line = lines.get(timeout=left)
+                if line is not None:
+                    found.append(line)
+                    seen(line)
+            status = proc.wait(max(0, until - time.monotonic()))
+        except (queue.Empty, subprocess.TimeoutExpired):
+            pass
+        finally:
+            if proc is not None and status is None:
+                _chat_stop(proc)
     return "".join(found), status
+
+
+def _chat_post(ask, group, name, text, after, out, sleep):
+    """Post an answer, however long the server is away, and return its ID.
+
+    after is a message that is surely older than this answer.
+    """
+    again = False
+    while True:
+        try:
+            # The last try may have arrived and only the reply been lost.
+            for m in _chat_since(ask, group, after) if again else ():
+                if m.get("mine") and m["name"] == name and m["text"] == text.strip():
+                    return m["id"]
+            reply = ask(dict(op="post", group=group, text=text, **{"as": name}))
+            return reply.get("id", after)
+        except OSError as exc:
+            out(f"[{group}] the answer could not be posted yet: {exc}")
+            again = True
+            sleep(3)
+
+
+def _chat_size(path):
+    with suppress(OSError):
+        return path.stat().st_size if path else 0
+    return 0
 
 
 def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep):
@@ -1022,12 +1113,15 @@ def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep)
     if not (label(group) and folder.is_dir()):
         folder = home
     agent = chat_agent(command)
-    old = sessions.get(group) if agent else None
-    going_on = bool(
-        old
-        and (old["agent"], old["folder"]) == (agent.kind, str(folder))
-        and agent.file(old["id"])
-    )
+    try:
+        old = sessions.get(group) if agent else None
+    except OSError as exc:
+        return f"(Not run: the sessions could not be read: {exc})"
+    file = None
+    if old and (old["agent"], old["folder"]) == (agent.kind, str(folder)):
+        file = agent.file(old["id"])
+    going_on = file is not None
+    size = _chat_size(file)
     # Said where work was lost: not of a session in which no turn was finished.
     anew = "" if going_on or old is None or (old and not old["turns"]) else CHAT_ANEW
 
@@ -1081,6 +1175,10 @@ def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep)
         except OSError as exc:
             out(f"[{group}] the session could not be saved: {exc}")
 
+    def started():
+        if record:
+            keep(given=message["id"])
+
     def seen(line):
         # Codex says its session's ID first. A run that never ends has one too.
         if record and not record["id"]:
@@ -1091,30 +1189,29 @@ def _chat_answer(message, name, command, home, limit, ask, sessions, out, sleep)
     if record and not going_on:
         keep()
     try:
-        proc = subprocess.Popen(
-            command_line(argv),
+        output, status = _chat_output(
+            argv,
+            prompt if agent else None,
+            max(1, limit),
+            started,
+            seen,
             cwd=folder,
-            stdin=subprocess.PIPE if agent else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
             encoding="utf-8" if agent else None,
-            errors="replace",
             env=dict(os.environ, ALLMACHINE_CHAT_NAME=name, ALLMACHINE_CHAT_GROUP=group),
         )
     except OSError as exc:
         if record and not going_on:
             forget()
         return f"(The command could not be started: {exc})"
-    if record:
-        keep(given=message["id"])
-    output, status = _chat_output(proc, prompt if agent else None, max(1, limit), seen)
 
     path = None
     if record:
         _, output = agent.read(output)
         path = agent.file(record["id"]) if record["id"] else None
-        if path:
+        if path and going_on and status != 0 and _chat_size(path) <= size:
+            # It ended before it read anything: the next one is given it all.
+            keep(given=before)
+        elif path:
             mark = agent.state(path, time.time()).mark
             if mark and mark != record["mark"]:
                 keep(mark=mark, turns=[*record["turns"], [mark, before]])
@@ -1167,6 +1264,7 @@ def chat_respond(args, name, ask, fresh, skip, sessions, out, sleep):
         skip(only)
     out(f"Answering mentions of @{name} with: {args.run}")
     started = deque()
+    posted = 0  # the last answer's ID
     home = Path.cwd()
     while True:
         waiting = []
@@ -1194,9 +1292,10 @@ def chat_respond(args, name, ask, fresh, skip, sessions, out, sleep):
                 message, name, command, home, args.run_timeout, ask, sessions, out, sleep
             )
             try:
-                ask(dict(op="post", group=message["group"], text=answer, **{"as": name}))
+                after = max(message["id"], posted)
+                posted = _chat_post(ask, message["group"], name, answer, after, out, sleep)
                 out(f"[{message['group']}] answered.")
-            except (OSError, ValueError) as exc:
+            except ValueError as exc:
                 out(f"[{message['group']}] the answer could not be posted: {exc}")
             if args.once:
                 return 0

@@ -2862,6 +2862,7 @@ class WindowsScreen:
             # 0x00CC0020 copies; 0x40000000 includes layered windows.
             if not self.gdi.BitBlt(memory, 0, 0, width, height, screen, 0, 0, 0x40CC0020):
                 return b""
+            self.draw_pointer(memory)
             header = c.create_string_buffer(40)
             # Size, width, minus height for top-down rows, one plane, 32 bits.
             import struct
@@ -2875,6 +2876,37 @@ class WindowsScreen:
             self.gdi.DeleteObject(bitmap)
             self.gdi.DeleteDC(memory)
             self.user.ReleaseDC(None, screen)
+
+    def draw_pointer(self, target):
+        """Paint the mouse pointer where it is: a screen copy does not include it."""
+        c, w = self.c, self.w
+
+        class Info(c.Structure):
+            _fields_ = [("size", w.DWORD), ("flags", w.DWORD), ("cursor", w.HANDLE), ("at", w.POINT)]  # fmt: skip
+
+        class Icon(c.Structure):
+            _fields_ = [("icon", w.BOOL), ("x", w.DWORD), ("y", w.DWORD), ("mask", w.HBITMAP), ("color", w.HBITMAP)]  # fmt: skip
+
+        info = Info()
+        info.size = c.sizeof(Info)
+        # Flag 1: the pointer is showing. Programs hide it while typing or in video.
+        if not self.user.GetCursorInfo(c.byref(info)) or not info.flags & 1 or not info.cursor:
+            return
+        shape = Icon()
+        spot = (0, 0)
+        self.user.GetIconInfo.argtypes = [w.HANDLE, c.c_void_p]
+        if self.user.GetIconInfo(info.cursor, c.byref(shape)):
+            # Where in its picture the pointer points, and two bitmaps to give back.
+            spot = (shape.x, shape.y)
+            for bitmap in (shape.mask, shape.color):
+                if bitmap:
+                    self.gdi.DeleteObject(bitmap)
+        self.user.DrawIconEx.argtypes = [
+            w.HDC, c.c_int, c.c_int, w.HANDLE, c.c_int, c.c_int, w.UINT, w.HANDLE, w.UINT,
+        ]  # fmt: skip
+        self.user.DrawIconEx(
+            target, info.at.x - spot[0], info.at.y - spot[1], info.cursor, 0, 0, 0, None, 0x0003
+        )
 
     def inputs(self, *events):
         """Hand keyboard events to Windows as if they were typed."""

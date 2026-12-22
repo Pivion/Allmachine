@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.11.1",
+        (
+            "Remote desktop on Windows shows the mouse pointer.",
+        ),
+    ),
     (
         "0.11.0",
         (

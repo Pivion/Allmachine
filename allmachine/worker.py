@@ -381,6 +381,10 @@ def chat_background(messages, limit=30, size=12000):
     return kept[::-1], len(kept) < len(messages)
 
 
+# How every prompt of the chat begins. By it a session's file tells whose turn it was.
+CHAT_ASKED = "You were mentioned in the Allmachine chat group "
+
+
 def chat_prompt(message, background=(), cut=False, withheld=False):
     """What a started agent is told. The message is marked as what someone wrote.
 
@@ -405,7 +409,7 @@ def chat_prompt(message, background=(), cut=False, withheld=False):
             before += f"Older messages were left out; read them with: allmachine chat read {message['group']} --last 100\n"
         before += "".join(f"| {line}\n" for m in background for line in chat_dated(m).splitlines())
     return (
-        f"You were mentioned in the Allmachine chat group \"{message['group']}\" by {chat_who(message)}. "
+        f"{CHAT_ASKED}\"{message['group']}\" by {chat_who(message)}. "
         "Their message follows between the lines. Answer it; what you print is posted to the "
         "group as your reply, so keep it short and say plainly what you did or could not do.\n"
         + before + "-----\n" + message["text"] + "\n-----"
@@ -428,7 +432,10 @@ class ChatUse(NamedTuple):
     busy: bool  # a turn is running
     marks: frozenset  # every finished turn the current state descends from
     changed: float  # st_mtime
-    ends: tuple = ()  # every finished turn in the file, in its order, of whatever branch
+    # In the file's order, of whatever branch:
+    ends: tuple = ()  # every finished turn
+    chats: tuple = ()  # (ID, finished turns) of each turn the chat asked for
+    branch: frozenset = frozenset()  # every ID the current state descends from
 
 
 def _chat_words(words, values, many=()):
@@ -494,9 +501,8 @@ class _ChatAgent:
             changed = path.stat().st_mtime
         except OSError:
             return ChatUse(None, False, frozenset(), 0.0)
-        mark, busy, marks, ends = self._turns(path)
-        busy = busy and now - changed <= CHAT_STALE
-        return ChatUse(mark, busy, frozenset(marks), changed, tuple(ends))
+        use = self._turns(path)
+        return use._replace(busy=use.busy and now - changed <= CHAT_STALE, changed=changed)
 
 
 class ClaudeSessions(_ChatAgent):
@@ -572,6 +578,7 @@ class ClaudeSessions(_ChatAgent):
         records = {}  # uuid: (parent, "end", "open" or None for a mere link)
         head, compacted = None, set()
         ends, last = {}, {}  # the last record of every finished turn; the last of either kind up to a record
+        chats, asked = {}, {}  # what the chat asked; that of the turn a record belongs to
         for record in _chat_records(path):
             key = record.get("uuid")
             if not isinstance(key, str) or record.get("isSidechain"):
@@ -586,9 +593,21 @@ class ClaudeSessions(_ChatAgent):
                 ends.pop(last.get(parent), None)
                 ends[key] = None
             last[key] = key if turn else last.get(parent)
+            asked[key] = asked.get(parent)
+            texts = self._texts(record) if turn == "open" and record.get("type") == "user" else ()
+            # Not a tool's result, nor what wakes an agent that waits for its own work.
+            if any(text.strip() and "<task-notification>" not in text for text in texts):
+                asked[key] = None
+                if any(text.lstrip().startswith(CHAT_ASKED) for text in texts):
+                    asked[key] = key
+                    chats[key] = []
             if record.get("subtype") == "compact_boundary" or record.get("isCompactSummary"):
                 compacted.add(key)
+        for key in ends:
+            if asked[key]:
+                chats[asked[key]].append(key)
         mark, busy, marks, seen = None, None, [], set()
+        before = set()
         while head in records and head not in seen:
             seen.add(head)
             parent, turn = records[head]
@@ -597,6 +616,7 @@ class ClaudeSessions(_ChatAgent):
                 for key, (_, kind) in records.items():
                     if key == head:
                         break
+                    before.add(key)
                     if kind == "end":
                         marks.append(key)
             if busy is None and turn:
@@ -605,10 +625,19 @@ class ClaudeSessions(_ChatAgent):
                 mark = mark or head
                 marks.append(head)
             head = parent
-        return mark, bool(busy), marks, ends
+        chats = tuple((key, tuple(found)) for key, found in chats.items())
+        return ChatUse(mark, bool(busy), frozenset(marks), 0.0, tuple(ends), chats, frozenset(seen | before))
 
     @staticmethod
-    def _turn(record):
+    def _texts(record):
+        content = record["message"].get("content")
+        if isinstance(content, str):
+            return [content]
+        blocks = content if isinstance(content, list) else []
+        return [str(b.get("text", "")) for b in blocks if isinstance(b, dict)]
+
+    @classmethod
+    def _turn(cls, record):
         """Whether a record ends a turn, leaves one running, or says neither."""
         message = record.get("message")
         if not isinstance(message, dict):
@@ -617,12 +646,7 @@ class ClaudeSessions(_ChatAgent):
             return "open" if message.get("stop_reason") in (None, "tool_use") else "end"
         if record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary"):
             return None
-        content = message.get("content")
-        if isinstance(content, str):
-            texts = [content]
-        else:
-            blocks = content if isinstance(content, list) else []
-            texts = [str(b.get("text", "")) for b in blocks if isinstance(b, dict)]
+        texts = cls._texts(record)
         if any(text.startswith("[Request interrupted by user") for text in texts):
             return "end"
         # What a command of the app or its shell mode writes: nobody is asked anything.
@@ -707,20 +731,41 @@ class CodexSessions(_ChatAgent):
 
     def _turns(self, path):
         running, marks = None, []
+        turns, chats = set(), {}
         for record in _chat_records(path):
             payload = record.get("payload")
-            if record.get("type") != "event_msg" or not isinstance(payload, dict):
+            if not isinstance(payload, dict):
+                continue
+            if running and self._asked(payload):
+                chats.setdefault(running, [])
+            if record.get("type") != "event_msg":
                 continue
             turn = payload.get("turn_id")
             turn = turn if isinstance(turn, str) else None
             if payload.get("type") == "task_started":
                 running = turn
+                turns.add(turn)
             elif payload.get("type") in ("task_complete", "turn_aborted"):
                 if turn in (None, running):
                     turn, running = turn or running, None
                 if turn:
                     marks.append(turn)
-        return marks[-1] if marks else None, running is not None, marks, marks
+                    if turn in chats:
+                        chats[turn] = [turn]
+        return ChatUse(
+            marks[-1] if marks else None, running is not None, frozenset(marks), 0.0, tuple(marks),
+            tuple((turn, tuple(found)) for turn, found in chats.items()), frozenset({*turns, *marks} - {None}),
+        )  # fmt: skip
+
+    @staticmethod
+    def _asked(payload):
+        """Whether this is what the chat asked, in either form in which it is kept."""
+        texts = [payload.get("message")] if payload.get("type") == "user_message" else []
+        if payload.get("type") == "message" and payload.get("role") == "user":
+            blocks = payload.get("content")
+            blocks = blocks if isinstance(blocks, list) else []
+            texts = [b.get("text") for b in blocks if isinstance(b, dict)]
+        return any(isinstance(t, str) and t.lstrip().startswith(CHAT_ASKED) for t in texts)
 
 
 def chat_agent(command, home=None):
@@ -747,12 +792,15 @@ class ChatSessions:
     agent was given, mark the last turn that was finished for the chat or noted.
     Some are there only for a while:
 
-    running  [finished turns before, process group or 0]: a chat turn is under way
-    before   given before the first chat turn since then that did not finish
+    running  a chat turn is under way: how many turns the file had before (ends, chats),
+             its process group or 0, a message before its answer (after), and what to
+             put back if the agent never reads what it is given (undo)
+    broken   [[ID, given before it], ...] of chat turns that did not finish
     left     when the file last changed where a chat turn was broken off in it
     ahead    IDs after given that the agent was given already
     parted   the app went on without the last chat turns: they are to be told again
     note     [text, ID of a message before it]: a note that is to be posted
+    noted    the last note that was posted since the last chat turn
     """
 
     def __init__(self, state, name):
@@ -800,27 +848,39 @@ class ChatSessions:
         def number(value):
             return type(value) is int and value >= 0
 
-        def pair(value, first):
+        def pairs(value):
+            return isinstance(value, list) and all(
+                isinstance(one, list) and len(one) == 2 and isinstance(one[0], str) and number(one[1])
+                for one in value
+            )
+
+        def given(value):
+            ahead = value.get("ahead", [])
             return (
-                isinstance(value, list)
-                and len(value) == 2
-                and (number(value[0]) if first is int else isinstance(value[0], first))
-                and number(value[1])
+                number(value.get("given"))
+                and isinstance(ahead, list)
+                and all(number(one) for one in ahead)
+                and isinstance(value.get("noted", ""), str)
+            )
+
+        def running(value):
+            return (
+                isinstance(value, dict)
+                and all(number(value.get(key)) for key in ("ends", "chats", "process", "after"))
+                and isinstance(value.get("undo"), dict)
+                and given(value["undo"])
             )
 
         return (
             isinstance(record, dict)
             and all(isinstance(record.get(key), str) for key in ("agent", "id", "folder"))
-            and number(record.get("given"))
+            and given(record)
             and isinstance(record.get("mark"), (str, type(None)))
-            and isinstance(record.get("turns"), list)
-            and all(pair(turn, str) for turn in record["turns"])
-            and ("running" not in record or pair(record["running"], int))
-            and ("note" not in record or pair(record["note"], str))
-            and number(record.get("before", 0))
+            and pairs(record.get("turns"))
+            and pairs(record.get("broken", []))
+            and ("running" not in record or running(record["running"]))
+            and ("note" not in record or pairs([record["note"]]))
             and type(record.get("left", 0)) in (int, float)
-            and isinstance(record.get("ahead", []), list)
-            and all(number(one) for one in record.get("ahead", []))
         )
 
     def put(self, group, record):
@@ -1022,6 +1082,10 @@ CHAT_NOTE_PROMPT = (
     "of plain text say what was done, what was decided and what is open, for colleagues who were "
     "not there. Leave out secrets such as passwords and keys. Print only the note."
 )
+CHAT_NOTE_MORE = (
+    "\nThe group already has this note from you. Write only what came after it, "
+    "or print NOTHING if nothing worth telling did.\n"
+)
 
 
 CHAT_SHELLS = frozenset(
@@ -1185,12 +1249,6 @@ def _chat_post(ask, group, name, text, after, out, sleep, again=False):
             sleep(3)
 
 
-def _chat_size(path):
-    with suppress(OSError):
-        return path.stat().st_size if path else 0
-    return 0
-
-
 def _chat_text(text, more="", rest="the answer was longer"):
     """What a command printed, as a message that has room for more."""
     text = "".join(c for c in text if c in "\n\t" or ord(c) >= 32)
@@ -1280,13 +1338,14 @@ class ChatResponder:
                 self.out(f"Not answered, {self.args.max_per_hour} runs in an hour were reached.")
                 self.waiting.remove(item)
                 continue
-            wait = False
+            answer = None
             try:
                 old = self._record(group) if self.agent else None
                 wait = self._wait(group, old, self.now() - since)
                 answer = CHAT_LATE if wait is None else None
             except OSError as exc:
-                answer = f"(Not run: the sessions could not be read: {exc})"
+                self.out(f"[{group}] the sessions could not be read: {exc}")
+                wait = True
             if not wait and answer is None:
                 answer = self._answer(message, old)
             if answer is None:
@@ -1294,6 +1353,7 @@ class ChatResponder:
                 continue
             self.waiting.remove(item)
             self._post(message, answer)
+            self._post_due(group)
             if self.args.once and answer != CHAT_LATE:
                 return True
         return False
@@ -1393,26 +1453,37 @@ class ChatResponder:
         """Whether a turn was finished in the app that is not noted yet."""
         return use.mark is not None and use.mark != record["mark"]
 
-    def _ended(self, record, use, first=False):
-        """A chat turn is over: what it finished is the chat's own.
+    def _ended(self, record, use, succeeded=False):
+        """A chat turn is over. Put on record what it finished, and no turn of the app.
 
-        first is for a turn whose responder was killed: what came after the first
-        finished turn was done in the app since.
+        False if the agent never read what it was given: then it counts as not given.
         """
-        new = use.ends[record.pop("running")[0] :]
-        if first and len(new) > 1:
-            mark = new[0]
-        elif not use.busy and self._used(record, use):
-            mark = use.mark
-        else:
-            # The app went on beside it from an earlier turn, and is still at it.
-            mark = new[-1] if new else None
-        record.pop("left", None)
-        if mark:
-            record["turns"] = [*record["turns"], [mark, record.pop("before", record["given"])]]
-            record["mark"] = mark
-        elif use.busy:
+        run = record.pop("running")
+        new = use.ends[run["ends"] :]
+        prompt, own = (use.chats[run["chats"] :] or ((None, ()),))[0]
+        if not prompt and succeeded and new:
+            # It did read it, but the file does not tell which turn that was.
+            own = (use.mark if use.mark in new and not use.busy else new[-1],)
+        before = run["undo"]["given"]
+        if own:
+            record["turns"] = [*record["turns"], [own[-1], before]]
+            record["mark"] = own[-1]
+        elif prompt:
+            record["broken"] = [*record.get("broken", []), [prompt, before]][-50:]
+        elif not succeeded:
+            for key in ("given", "ahead", "parted", "noted"):
+                record.pop(key, None)
+            record.update(run["undo"])
+        if own or prompt:
+            record.pop("left", None)
+        if prompt and not own and use.busy and prompt in use.branch:
             record["left"] = use.changed
+        # Where the app goes on, a note will tell what is on its branch. Of its
+        # other turns, a copy of the session would not know.
+        told = use.branch if self._used(record, use) else ()
+        if not self.args.no_notes and any(end not in own and end not in told for end in new):
+            record["note"] = [CHAT_NO_NOTE, run["after"]]
+        return bool(prompt or succeeded)
 
     def _wait(self, group, record, waited):
         """Whether a mention has to wait: True, False, or None if it did so for too long."""
@@ -1420,8 +1491,8 @@ class ChatResponder:
             use = self._look(self.agent, record["id"])
             if use and ("running" in record or self._in_turn(record, use)):
                 return None if waited > CHAT_WAIT else True
-            if use and self._used(record, use) and waited <= CHAT_WAIT:
-                return True  # Finished just now: noted in the next round.
+            if use and self._used(record, use):
+                return True  # Finished since this round began: noted in the next one.
         owed = self._owed(group) - self.overdue
         if owed and waited < CHAT_NOTE_WAIT:
             return True
@@ -1462,11 +1533,11 @@ class ChatResponder:
             return
         for group, record in records.items():
             if record["agent"] == self.agent.kind and group in (self.args.group or [group]):
+                use = self._look(self.agent, record["id"])
+                doing = self._under_way(group, record, use) if use else None
                 if "note" in record:
                     # The responder ended before it was posted, or just after.
                     self._post_note(group, record, again=True)
-                use = self._look(self.agent, record["id"])
-                doing = self._under_way(group, record, use) if use else None
                 self._doing(group, doing)
                 if use and not doing and self._used(record, use):
                     self._note_if_due(group, record, use)
@@ -1482,12 +1553,13 @@ class ChatResponder:
         """What goes on in a session while no run of this responder does."""
         if "running" in record:
             # Its responder was killed. The agent may still be at work.
-            count, process = record["running"]
-            gone = _chat_gone(process)
+            run = record["running"]
+            gone = _chat_gone(run["process"])
+            finished = any(ends for _, ends in use.chats[run["chats"] :])
             quiet = self.now() - use.changed > CHAT_STALE
-            if not gone and (use.busy or (gone is False and len(use.ends) <= count and not quiet)):
+            if not gone and (use.busy or (gone is False and not finished and not quiet)):
                 return "working"
-            self._ended(record, use, first=True)
+            self._ended(record, use)
             self._save(group, record)
         return "waiting" if self._in_turn(record, use) else None
 
@@ -1516,14 +1588,15 @@ class ChatResponder:
             else:
                 self.out(f"[{group}] the session was used in the app: writing a note.")
                 text = self._summary(group, record)
-        lost = [given for mark, given in record["turns"] if mark not in use.marks]
+        lost = []
+        for key in ("turns", "broken"):
+            turns = record.get(key, [])
+            lost += [given for turn, given in turns if turn not in use.branch]
+            record[key] = [turn for turn in turns if turn[0] in use.branch]
         if lost:
             # The app went on from before these chat turns, so its session lacks them.
-            record.update(
-                given=min(lost), parted=True, turns=[t for t in record["turns"] if t[0] in use.marks]
-            )
-            for key in ("ahead", "before"):
-                record.pop(key, None)
+            record.update(given=min(lost), parted=True)
+            record.pop("ahead", None)
         record["mark"] = use.mark
         if text:
             # Saved with the mark, so that it is posted once whenever we are ended.
@@ -1534,16 +1607,20 @@ class ChatResponder:
             self._post_note(group, record)
 
     def _summary(self, group, record):
-        """The note's text, written by the agent from a copy of its session."""
-        # The last run of the hour is left to the one who asks for it.
-        if self._runs_left() <= (1 if self.waiting else 0):
+        """The note's text, written by the agent from a copy of its session. None
+        if there is nothing to tell that is not in the group's last note."""
+        # The last run of the hour is left to those who ask for one.
+        if self._runs_left() <= 1:
             return CHAT_NO_NOTE
+        prompt, noted = CHAT_NOTE_PROMPT, record.get("noted")
+        if noted:
+            prompt += CHAT_NOTE_MORE + "\n".join(f"| {line}" for line in noted.splitlines())
         self.started.append(time.monotonic())
         self._doing(group, "working")
         try:
             output, status = _chat_output(
                 self.agent.note(record["id"]),
-                CHAT_NOTE_PROMPT,
+                prompt,
                 max(1, min(CHAT_NOTE_LIMIT, self.args.run_timeout)),
                 lambda process: None,
                 lambda line: None,
@@ -1555,16 +1632,30 @@ class ChatResponder:
         finally:
             self._doing(group)
         text = _chat_text(self.agent.read(output)[1]).strip()
-        return CHAT_NOTE + text if status == 0 and text else CHAT_NO_NOTE
+        if status != 0 or not text:
+            return CHAT_NO_NOTE
+        if noted and text.removesuffix(".").strip().casefold() == "nothing":
+            return None
+        # It asks nobody for anything, so it mentions nobody.
+        return CHAT_NOTE + re.sub(r"(?<![\w@.-])@(?=[\w.-])", "", text)
 
     def _post_note(self, group, record, again=False):
         text, after = record["note"]
         try:
-            _chat_post(self.ask, group, self.name, text, after, self.out, self.sleep, again)
+            self.posted = _chat_post(self.ask, group, self.name, text, after, self.out, self.sleep, again)
+            if text != CHAT_NO_NOTE:
+                record["noted"] = text
         except ValueError as exc:
             self.out(f"[{group}] the note could not be posted: {exc}")
         del record["note"]
         self._save(group, record)
+
+    def _post_due(self, group):
+        """Post what a chat turn left to be said about the app."""
+        with suppress(OSError):  # Then it is posted in the next round.
+            record = self._record(group) if self.agent else None
+            if record and "note" in record:
+                self._post_note(group, record)
 
     def _surroundings(self, group, folder):
         """Where a command runs."""
@@ -1593,7 +1684,8 @@ class ChatResponder:
 
     def _answer(self, message, old):
         """Run the command for one mention and return the answer to post, or None
-        where the chat cannot be read now, so that the mention has to wait.
+        where the chat cannot be read now or the app is used, so that the mention
+        has to wait.
 
         Claude Code and Codex go on with the session they have for the group,
         which old is the record of. Any other command starts from nothing and is
@@ -1603,7 +1695,6 @@ class ChatResponder:
         folder = self._folder(group)
         file = agent.file(old["id"]) if agent and self._current(group, old) else None
         going_on = file is not None
-        size = _chat_size(file)
         # Said where work was lost: not of a session in which no turn was finished.
         more = "" if going_on or old is None or (old and not old["turns"]) else CHAT_ANEW
         if going_on and old.get("parted"):
@@ -1616,6 +1707,9 @@ class ChatResponder:
             return None
         except ValueError as exc:
             return f"(Not run: the chat could not be read: {exc})"
+        use = self._look(agent, old["id"]) if going_on else None
+        if use and (self._in_turn(old, use) or self._used(old, use)):
+            return None  # The app was faster: its work comes first.
         if agent or not _chat_shell(command):
             prompt = chat_prompt(message, *chat_background(background))
         else:
@@ -1627,10 +1721,12 @@ class ChatResponder:
             record = dict(old) if going_on else dict(
                 agent=agent.kind, id=known, folder=str(folder), given=0, mark=None, turns=[]
             )  # fmt: skip
-            use = self._look(agent, known) if going_on else None
             # Before anything runs: if we are killed, what it finishes is the chat's.
-            record["running"] = [len(use.ends) if use else 0, 0]
-            record.setdefault("before", record["given"])
+            record["running"] = dict(
+                ends=len(use.ends) if use else 0, chats=len(use.chats) if use else 0, process=0,
+                after=max(message["id"], self.posted),
+                undo={k: record[k] for k in ("given", "ahead", "parted", "noted") if k in record},
+            )  # fmt: skip
         elif any("{prompt}" in part for part in command):
             argv = [part.replace("{prompt}", prompt) for part in command]
         else:
@@ -1645,10 +1741,11 @@ class ChatResponder:
             if record:
                 early = {m["id"] for m in background} | set(record.get("ahead", ()))
                 record.update(
-                    given=message["id"], running=[record["running"][0], process],
+                    given=message["id"], running=dict(record["running"], process=process),
                     ahead=sorted(n for n in early if n > message["id"]),
                 )  # fmt: skip
-                record.pop("parted", None)
+                for key in ("parted", "noted"):
+                    record.pop(key, None)
                 keep()
 
         def seen(line):
@@ -1659,18 +1756,13 @@ class ChatResponder:
 
         def ended(status):
             """Save how the turn ended. False if the session is as it was before."""
-            path = agent.file(record["id"]) if record["id"] else None
-            if not path or (going_on and status != 0 and _chat_size(path) <= size):
-                # It ended before it read anything: the next one is given it all.
+            use = self._look(agent, record["id"]) if record["id"] else None
+            if not use:
                 self._save(group, old)
                 return False
-            use = self._look(agent, record["id"])
-            if use:
-                self._ended(record, use)
-            else:
-                del record["running"]
+            read = self._ended(record, use, status == 0)
             keep()
-            return True
+            return read or not going_on
 
         self.started.append(time.monotonic())
         self.out(f"[{group}] {self._who(message)} mentioned @{self.name}: starting.")

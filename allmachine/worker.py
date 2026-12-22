@@ -20,7 +20,7 @@ from urllib.request import (
     build_opener,
 )
 
-from .common import label, projects, web_url
+from .common import PROTOCOL, PROTOCOL_HEADER, label, projects, web_url
 
 
 def system_details():
@@ -107,6 +107,7 @@ def tick(url, token, body, certificate=None):
         {
             "Content-Type": "application/json",
             "User-Agent": "Allmachine-Worker (Linux)",
+            PROTOCOL_HEADER: str(PROTOCOL),
             "Authorization": "Bearer " + token,
         },
     )

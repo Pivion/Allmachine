@@ -36,7 +36,14 @@ from urllib.request import (
 from zipfile import BadZipFile, ZipFile
 
 from . import updates
-from .common import label, private_ipv4, projects, web_url
+from .common import (
+    PROTOCOL,
+    PROTOCOL_HEADER,
+    label,
+    private_ipv4,
+    projects,
+    web_url,
+)
 from .updates import VERSION, DirectOnly
 
 
@@ -362,6 +369,7 @@ class Portal:
             body,
             headers={
                 "User-Agent": "Allmachine-Launcher/" + VERSION + " (Linux)",
+                PROTOCOL_HEADER: str(PROTOCOL),
                 "Accept": "application/json",
                 "Content-Type": "application/json",
                 "Origin": self.url,
@@ -481,7 +489,10 @@ def reachable(profile):
         with opener.open(
             Request(
                 url + "/api/bootstrap",
-                headers={"User-Agent": "Allmachine-Launcher/" + VERSION},
+                headers={
+                    "User-Agent": "Allmachine-Launcher/" + VERSION,
+                    PROTOCOL_HEADER: str(PROTOCOL),
+                },
             ),
             timeout=2,
         ) as res:
@@ -1023,6 +1034,7 @@ def folder_connection(origin, pem, endpoint):
         "wss://" + target.netloc + endpoint,
         create_connection=FolderConnection,
         origin=origin,
+        additional_headers={PROTOCOL_HEADER: str(PROTOCOL)},
         proxy=None,
         ssl=trusted_context(pem) if pem else ssl.create_default_context(),
         compression=None,
@@ -2329,6 +2341,7 @@ class ScreenShare:
                         with connect(
                             "wss://" + target.netloc + "/api/screen",
                             origin=url,
+                            additional_headers={PROTOCOL_HEADER: str(PROTOCOL)},
                             ssl=context,
                             proxy=None,
                             compression=None,

@@ -6,7 +6,11 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.12.2"
+SERVER_VERSION = "0.13.0"
+# The oldest protocol this server still serves (see PROTOCOL in common.py).
+# Raise it to stop serving programs older than a breaking change; they are
+# told to update, and can still reach the update endpoints to do so.
+PROTOCOL_MINIMUM = 1
 # Where the source of this build can be obtained. The licence requires that
 # people who use a modified Allmachine over a network are offered its source:
 # if you run a changed version for others, point this at your own repository.
@@ -40,6 +44,12 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.13.0",
+        (
+            "Clients and other programs now tell the server which protocol they speak, and the server says which it accepts. A program too old or too new for the server is told to update instead of failing in odd ways.",
+        ),
+    ),
     (
         "0.12.2",
         (

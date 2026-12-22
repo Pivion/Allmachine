@@ -6,6 +6,14 @@ from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from urllib.parse import urlsplit
 
+# The interface between the server and whatever talks to it as a program:
+# the clients for each platform, the command line, plugins. It is one whole
+# number, raised only when a change would break an older program. Versions
+# of the server and of each client say what is new; this says what still
+# fits together. Every request from a program carries it in this header.
+PROTOCOL = 1
+PROTOCOL_HEADER = "Allmachine-Protocol"
+
 
 def load(path):
     with open(path, "rb") as f:

@@ -25,7 +25,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import agent, registry
 from .accounts import LAUNCHER_PREFIX, RESTORED_PREFIX, Accounts, digest, transaction
-from .common import label, web_url
+from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard
 from .desktops import Desktops as ManagedDesktops
 from .devices import Devices
@@ -36,7 +36,12 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
-from .release import SERVER_CHANGES, SOURCE_URL, running_version
+from .release import (
+    PROTOCOL_MINIMUM,
+    SERVER_CHANGES,
+    SOURCE_URL,
+    running_version,
+)
 from .remote import Desktops
 from .selfupdate import Updates
 from .shares import Shares
@@ -294,6 +299,21 @@ class Queue:
                     (now, item["id"]),
                 )
             return {}
+
+
+# Reachable whatever protocol a program speaks, so that it can update.
+UPDATE_PATHS = frozenset(
+    "/api/" + name
+    for name in (
+        "launcher-version",
+        "launcher-update",
+        "launcher-changes",
+        "wayland-helper",
+        "cli-update",
+        "cli-version",
+        "bootstrap",
+    )
+)
 
 
 def create_app(config, db_path, *, demo=False, setup_token=None):
@@ -650,6 +670,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                         desktops=managed.shortcuts(user)
                         if managed and sites.permits("desktop_access", user)
                         else [],
+                        protocol=dict(current=PROTOCOL, minimum=PROTOCOL_MINIMUM),
                         lan=sites.direct.origin if direct else None,
                         certificate=cert["pem"] if direct else None,
                         primary=sites.network["primary"],
@@ -1247,11 +1268,32 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=headers)
 
-    class DesktopAddress:
-        """The cloud desktop address serves desktops and nothing else.
+    def protocol_problem(stated, path):
+        """Why a program's request cannot be served, or nothing.
 
-        No dashboard page, API call or other socket is answered there, so
-        nothing a desktop serves can be same-origin with any of them.
+        Browsers send no protocol and are never refused. A program that
+        sends none is one from before the number existed, and counts as 1.
+        The update endpoints stay open so that an old program can update.
+        """
+        if stated is None or path in UPDATE_PATHS:
+            return None
+        try:
+            spoken = int(stated)
+        except ValueError:
+            return "This program sent an invalid protocol number."
+        if spoken < PROTOCOL_MINIMUM:
+            return "This client is too old for this server. Update the client."
+        if spoken > PROTOCOL:
+            return "This client is newer than this server. Update the server."
+        return None
+
+    class DesktopAddress:
+        """Refuses what cannot be served, before any route sees it.
+
+        A program speaking a protocol this server does not serve is told to
+        update. And the cloud desktop address serves desktops and nothing
+        else: no dashboard page, API call or other socket is answered there,
+        so nothing a desktop serves can be same-origin with any of them.
         """
 
         def __init__(self, inner):
@@ -1259,8 +1301,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
 
         async def __call__(self, scope, receive, send):
             if scope["type"] in ("http", "websocket"):
-                site = sites.resolve(HTTPConnection(scope))
+                conn = HTTPConnection(scope)
+                site = sites.resolve(conn)
                 path = scope["path"]
+                problem = protocol_problem(conn.headers.get(PROTOCOL_HEADER), path)
+                if problem:
+                    if scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 1008})
+                    else:
+                        await JSONResponse(dict(error=problem), status_code=426)(
+                            scope, receive, send
+                        )
+                    return
                 if (
                     site
                     and site.desktop

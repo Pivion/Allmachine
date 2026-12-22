@@ -13,11 +13,17 @@ from queue import SimpleQueue
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from .common import web_url
+from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.8.0",
+        (
+            "The client tells the server which protocol it speaks, so a server that has moved on can ask for an update instead of failing in odd ways.",
+        ),
+    ),
     (
         "0.7.1",
         (
@@ -130,6 +136,7 @@ def read(origin, endpoint, limit):
             address + "/api/" + endpoint,
             headers={
                 "User-Agent": f"Allmachine-Launcher/{VERSION} (Linux)",
+                PROTOCOL_HEADER: str(PROTOCOL),
                 "Accept": "application/json, application/zip",
             },
         ),

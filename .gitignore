@@ -27,3 +27,4 @@ migration-plan.md
 .rehearsal.sh
 .deploy-direct.sh
 .ci-local.sh
+.cleanup-host.sh

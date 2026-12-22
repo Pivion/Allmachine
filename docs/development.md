@@ -108,6 +108,30 @@ Its limits matter when testing: it has no desktops, no jobs, no HTTPS and no Set
 3. Run the checks above.
 4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures. Before a stable release, review every guide and picture against the product and record it with `--approve`; publishing to stable refuses without a current record. See [Publishing a server release](../deploy/release/README.md#documentation-review-before-a-stable-release).
 
+## Versions and the protocol
+
+Allmachine is released as the server. "Allmachine 0.13" is a server version: the Git tag, the GitHub release and the image tag all carry it. Everything else has a version of its own and travels inside or beside a server release.
+
+| What | Where its version is | Released |
+| --- | --- | --- |
+| Server: dashboard, manager and desktop image | `SERVER_VERSION` in `allmachine/release.py` | As the release itself |
+| Linux client and command line | `VERSION` in `allmachine/updates.py` | Inside the server image; each client updates from its own server |
+| A client for another platform | Its own version, same bump rules | Inside the server image, or through that platform's own channel |
+| A plugin for another system | Its own version, in its own repository | On its own schedule, never in the server image |
+
+A fix to one client raises only that client's version, so the others are not offered an update. Release notes name the versions a server release carries.
+
+What keeps these working together is not matching version numbers but the protocol number, `PROTOCOL` in `allmachine/common.py`. It is one whole number for the interface that programs use: the API calls and sockets of clients, the command line and plugins.
+
+- Every request from a program carries it in the `Allmachine-Protocol` header. Browsers send none. A program from before the number existed sends none either and counts as 1.
+- The server serves protocols from `PROTOCOL_MINIMUM` (in `allmachine/release.py`) up to its own `PROTOCOL`. Outside that range it answers 426 with a sentence saying which side to update, and closes sockets. The update endpoints stay open, so an old client can still fetch its update.
+- `client-info` reports the range as `protocol: {current, minimum}`.
+- Raise `PROTOCOL` only for a change that would break an older program: a removed or renamed call, a field whose meaning changed, a new required step. Adding a call or an optional field does not need it. Prefer adding over changing.
+- Raise `PROTOCOL_MINIMUM` later, and separately, when the old way is finally removed. Between the two, the server serves both.
+- A plugin states the lowest protocol it needs and checks `client-info` before relying on anything newer.
+
+Before 1.0 the protocol, the container's settings and the data folder layout may still change between releases, each time with a note. 1.0 is the promise that they no longer do without a 2.0; it is meant to follow a second client, once the protocol has carried one.
+
 ## Deploying
 
 The running application is separate from the checkout; committing or pushing publishes nothing. In outline:

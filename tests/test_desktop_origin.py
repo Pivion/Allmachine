@@ -181,6 +181,41 @@ class DesktopAddress(unittest.TestCase):
             ["/desktop/"] if self.d.items["main"]["access"] == "shared" else [],
         )
 
+    def test_programs_state_their_protocol_and_are_told_when_it_does_not_fit(self):
+        from allmachine import release
+        from allmachine.common import PROTOCOL, PROTOCOL_HEADER
+
+        def info(value, path="/api/client-info"):
+            headers = {} if value is None else {PROTOCOL_HEADER: str(value)}
+            return self.c.get(path, headers=headers)
+
+        # A browser, and a client from before the number existed, send none.
+        self.assertEqual(info(None).status_code, 200)
+        answer = info(PROTOCOL)
+        self.assertEqual(
+            answer.json()["protocol"],
+            dict(current=PROTOCOL, minimum=release.PROTOCOL_MINIMUM),
+        )
+        newer = info(PROTOCOL + 1)
+        self.assertEqual(newer.status_code, 426)
+        self.assertIn("Update the server", newer.json()["error"])
+        self.assertEqual(info("one").status_code, 426)
+        with patch.object(release, "PROTOCOL_MINIMUM", PROTOCOL + 1), patch(
+            "allmachine.server.PROTOCOL_MINIMUM", PROTOCOL + 1
+        ):
+            old = info(PROTOCOL)
+            self.assertEqual(old.status_code, 426)
+            self.assertIn("Update the client", old.json()["error"])
+            # It can still ask for the update that would fix that.
+            self.assertNotEqual(info(PROTOCOL, "/api/launcher-version").status_code, 426)
+            with (
+                self.assertRaises(WebSocketDisconnect),
+                self.c.websocket_connect(
+                    "/api/screen", headers={PROTOCOL_HEADER: str(PROTOCOL), "origin": URL}
+                ),
+            ):
+                pass
+
     def test_enter_only_leads_to_a_desktop(self):
         desk = self.client(DESK)
         for to in ("/", "//evil.example/", "https://evil.example/", "/desktop-../", "/api/state"):

@@ -85,7 +85,15 @@ class Stand:
             return dict(status="stopped", exitstatus="OK")
         if path == "/nodes/pve1/storage":
             return [dict(storage="local", content="vztmpl,iso")]
+        if path == "/nodes/pve1/qemu" and method == "POST":
+            self.guests[int(params["vmid"])] = dict(
+                type="qemu", name=params["name"], node="pve1", status="stopped",
+                tags=params.get("tags", ""), pool=params.get("pool", ""), config=dict(params),
+            )  # fmt: skip
+            return self.task()
         if path.startswith("/nodes/pve1/storage/"):
+            if params.get("content") == "iso":
+                return [dict(volid="local:iso/debian-12.9.0-amd64-netinst.iso", size=3 << 29)]
             if params.get("content") == "vztmpl":
                 return [dict(volid="local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst")]
             return [b for b in self.backups if b["vmid"] == params.get("vmid")]
@@ -284,7 +292,7 @@ class GuestTests(unittest.TestCase):
         self.fake = Fake
         self.pve = Proxmox(self.folder, connect=Fake)
         self.settings = dict(
-            url="https://pve.lan:8006", token=TOKEN, secret=SECRET,
+            name="lab", url="https://pve.lan:8006", token=TOKEN, secret=SECRET,
             fingerprint="AB:" * 31 + "AB", storage="local-lvm", backup="backups", pool="agents",
         )  # fmt: skip
         self.pve.configure(self.settings)
@@ -304,11 +312,12 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(self.pve.probe(dict(url="https://pve.lan"))["fingerprint"], "AB:" * 31 + "AB")
         # The stored secret is kept when the form leaves it empty, for the same host only.
         self.pve.configure(dict(self.settings, secret="", limits=dict(guests=2, cores=4, memory=2048, disk=20)))
-        self.assertEqual(Proxmox(self.folder, connect=self.fake).config["secret"], SECRET)
+        self.assertEqual(Proxmox(self.folder, connect=self.fake).hosts["lab"]["secret"], SECRET)
         with self.assertRaisesRegex(ValueError, "secret"):
             self.pve.configure(dict(self.settings, secret="", url="https://other.lan:8006"))
         for bad in (
             dict(token="root"),
+            dict(name="Bad Name"),
             dict(url="http://pve.lan:8006"),
             dict(fingerprint="nonsense"),
             dict(storage="bad name"),
@@ -317,25 +326,64 @@ class GuestTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError, msg=bad):
                 self.pve.configure(dict(self.settings, **bad))
-        self.pve.grant(dict(desktop="d1", permissions=["view"]), {"d1": {}})
-        self.assertEqual(self.pve.configure(dict(op="disconnect"))["connected"], False)
-        self.assertEqual(self.pve.grants("d1"), [])
+        self.pve.grant(dict(host="lab", desktop="d1", permissions=["view"]), {"d1": {}})
+        with self.assertRaises(ValueError):
+            self.pve.configure(dict(op="disconnect", name="other"))
+        self.assertEqual(self.pve.configure(dict(op="disconnect", name="lab"))["hosts"], [])
+        self.assertEqual(self.pve.grants("d1"), {})
         with self.assertRaises(Refused):
             self.do(list(PERMISSIONS), op="list")
 
+    def test_several_hosts_each_with_their_own_grants(self):
+        self.pve.configure(dict(self.settings, name="office", url="https://office.lan:8006"))
+        self.assertEqual([h["name"] for h in self.pve.public()["hosts"]], ["lab", "office"])
+        desktops = {"d1": {}}
+        self.pve.grant(dict(host="lab", desktop="d1", permissions=["view"]), desktops)
+        self.pve.grant(dict(host="office", desktop="d1", permissions=["view", "power"]), desktops)
+        held = self.pve.grants("d1")
+        self.assertEqual(held, dict(lab=["view"], office=["view", "power"]))
+        seen = self.pve.perform(dict(op="hosts"), held)["hosts"]
+        self.assertEqual([(h["name"], h["permissions"]) for h in seen], [("lab", ["view"]), ("office", ["view", "power"])])
+        # With several to choose from the host has to be named.
+        with self.assertRaisesRegex(ValueError, "--host: lab, office"):
+            self.pve.perform(dict(op="list"), held)
+        self.assertEqual(len(self.pve.perform(dict(op="list", host="lab"), held)["guests"]), 3)
+        # What was ticked for one host does not carry to another.
+        self.pve.perform(dict(op="stop", id=100, host="office"), dict(held, office=["power", "existing"]))
+        with self.assertRaisesRegex(Refused, "“power”"):
+            self.pve.perform(dict(op="stop", id=100, host="lab"), held)
+        with self.assertRaisesRegex(ValueError, "--host"):
+            self.pve.perform(dict(op="list", host="elsewhere"), held)
+        # A desktop with one host needs no name, and sees no other.
+        self.assertEqual(len(self.pve.perform(dict(op="list"), dict(lab=["view"]))["guests"]), 3)
+        with self.assertRaisesRegex(ValueError, "--host"):
+            self.pve.perform(dict(op="list", host="office"), dict(lab=["view"]))
+        # A file from before several hosts existed becomes one host.
+        old = dict(self.pve.hosts["lab"])
+        (self.folder / "proxmox.json").write_text(__import__("json").dumps(old))
+        again = Proxmox(self.folder, connect=self.fake)
+        self.assertEqual(again.grants("d1"), dict(proxmox=["view"]))
+
     def test_a_desktop_holds_exactly_what_it_was_given(self):
         desktops = {"d1": {}, "d2": {}}
-        self.assertTrue(self.pve.raises(dict(desktop="d1", permissions=["view"])))
-        self.pve.grant(dict(desktop="d1", permissions=["power", "view"]), desktops)
-        self.assertEqual(self.pve.grants("d1"), ["view", "power"])
-        self.assertEqual(self.pve.grants("d2"), [])
-        self.assertFalse(self.pve.raises(dict(desktop="d1", permissions=["view"])))
-        self.assertTrue(self.pve.raises(dict(desktop="d1", permissions=["view", "delete"])))
-        for bad in (dict(desktop="gone", permissions=["view"]), dict(desktop="d1", permissions=["root"]), dict(desktop="d1", permissions="view")):
+        on = dict(host="lab", desktop="d1")
+        self.assertTrue(self.pve.raises(dict(on, permissions=["view"])))
+        self.pve.grant(dict(on, permissions=["power", "view"]), desktops)
+        self.assertEqual(self.pve.grants("d1"), dict(lab=["view", "power"]))
+        self.assertEqual(self.pve.grants("d2"), {})
+        self.assertFalse(self.pve.raises(dict(on, permissions=["view"])))
+        self.assertTrue(self.pve.raises(dict(on, permissions=["view", "delete"])))
+        for bad in (
+            dict(on, desktop="gone", permissions=["view"]),
+            dict(on, permissions=["root"]),
+            dict(on, permissions="view"),
+            dict(on, host="elsewhere", permissions=["view"]),
+            dict(desktop="d1", permissions=["view"]),
+        ):
             with self.assertRaises(ValueError):
                 self.pve.grant(bad, desktops)
-        self.pve.grant(dict(desktop="d1", permissions=[]), desktops)
-        self.assertEqual(self.pve.grants("d1"), [])
+        self.pve.grant(dict(on, permissions=[]), desktops)
+        self.assertEqual(self.pve.grants("d1"), {})
         # Each action names the one permission it needs.
         with self.assertRaisesRegex(Refused, "“power”"):
             self.do(["view"], op="start", id=100)
@@ -418,15 +466,89 @@ class GuestTests(unittest.TestCase):
         self.assertEqual((made["kind"], made["managed"]), ("ct", True))
         self.assertIn("size=8G", self.stand.guests[made["id"]]["config"]["rootfs"])
         image = "local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst"
-        with self.assertRaisesRegex(ValueError, "node"):
-            self.do(["create"], op="create", kind="ct", name="ct-2", template=image, cores=1, memory=512)
-        made = self.do(["create"], op="create", kind="ct", name="ct-2", template=image, node="pve1", cores=2, memory=1024, disk=12, ssh_key=KEY)
+        with self.assertRaisesRegex(ValueError, "Name the node"):
+            self.do(["create"], op="create", kind="ct", name="ct-2", template=image, node="elsewhere", cores=1, memory=512)
+        # With one node there is nothing to choose.
+        made = self.do(["create"], op="create", kind="ct", name="ct-2", template=image, cores=2, memory=1024, disk=12, ssh_key=KEY)
         config = self.stand.guests[made["id"]]["config"]
         self.assertEqual((config["rootfs"], config["unprivileged"], config["tags"]), ("local-lvm:12", 1, "allmachine"))
         self.assertEqual(config["net0"], "name=eth0,bridge=vmbr0,ip=dhcp")
         self.assertEqual(config["ssh-public-keys"], KEY)
         info = self.do(["view"], op="info", id=made["id"])
         self.assertEqual(info["addresses"], ["10.0.0.7"])
+
+    def test_a_new_virtual_machine_from_an_iso(self):
+        found = self.do(["view"], op="templates")
+        iso = found["isos"][0]["image"]
+        self.assertEqual((iso.split(":")[1][:4], found["isos"][0]["size"]), ("iso/", 1.5))
+        base = dict(op="create", kind="vm", name="fresh-1", iso=iso, cores=2, memory=2048, disk=32)
+        for change, text in (
+            (dict(disk=None), "size of the new disk"),
+            (dict(template=9000), "without a template"),
+            (dict(kind="ct"), "without a template"),
+            (dict(iso="local:iso/../../etc/passwd"), "storage:iso/file"),
+            (dict(iso="local:vztmpl/x.tar.zst"), "storage:iso/file"),
+            (dict(disk=500), "disk"),
+        ):
+            with self.assertRaisesRegex(ValueError, text, msg=change):
+                self.do(["create"], **dict(base, **change))
+        made = self.do(["create"], **dict(base, start=False))
+        config = self.stand.guests[made["id"]]["config"]
+        self.assertEqual((made["managed"], made["status"]), (True, "stopped"))
+        self.assertEqual(config["scsi0"], "local-lvm:32")
+        self.assertEqual(config["ide2"], iso + ",media=cdrom")
+        self.assertEqual((config["net0"], config["boot"]), ("virtio,bridge=vmbr0", "order=scsi0;ide2"))
+        self.assertEqual((config["ostype"], config["tags"], config["pool"]), ("l26", "allmachine", "agents"))
+        self.assertNotIn("bios", config)
+        # An unknown system type falls back to Linux, never onto the host as given.
+        other = self.do(["create"], **dict(base, name="fresh-2", ostype="; rm -rf /"))
+        self.assertEqual(self.stand.guests[other["id"]]["config"]["ostype"], "l26")
+        # Windows 11: UEFI, a TPM, and hardware its installer knows without drivers.
+        win = self.do(["create"], **dict(base, name="win-1", ostype="win11", disk=64, start=False))
+        config = self.stand.guests[win["id"]]["config"]
+        self.assertEqual((config["bios"], config["machine"]), ("ovmf", "q35"))
+        self.assertEqual(config["efidisk0"], "local-lvm:1,efitype=4m,pre-enrolled-keys=1")
+        self.assertEqual(config["tpmstate0"], "local-lvm:1,version=v2.0")
+        self.assertEqual((config["sata0"], config["net0"]), ("local-lvm:64", "e1000,bridge=vmbr0"))
+        self.assertEqual(config["boot"], "order=sata0;ide2")
+        self.assertNotIn("scsi0", config)
+        # With the driver ISO as a second CD drive, disk and network are VirtIO.
+        drivers = "local:iso/virtio-win-0.1.266.iso"
+        fast = self.do(["create"], **dict(base, name="win-2", ostype="win10", drivers=drivers, start=False))
+        config = self.stand.guests[fast["id"]]["config"]
+        self.assertEqual((config["ide0"], config["scsi0"]), (drivers + ",media=cdrom", "local-lvm:32"))
+        self.assertEqual((config["net0"], config["boot"]), ("virtio,bridge=vmbr0", "order=scsi0;ide2"))
+        self.assertNotIn("tpmstate0", config)
+        with self.assertRaisesRegex(ValueError, "driver ISO"):
+            self.do(["create"], **dict(base, name="win-3", drivers="local:vztmpl/x"))
+
+    def test_full_control_is_its_own_permission_and_never_reaches_access(self):
+        everything_else = [p for p in PERMISSIONS if p != "api"]
+        ask = dict(op="api", method="GET", path="/nodes/pve1/qemu/100/config")
+        with self.assertRaisesRegex(Refused, "“api”"):
+            self.do(everything_else, **ask)
+        self.stand.guests[100]["config"] = dict(cores=2)
+        self.assertEqual(self.do(["api"], **ask), dict(data=dict(cores=2)))
+        # It is not held to guests created here: that is what full control means.
+        self.do(["api"], op="api", method="PUT", path="/nodes/pve1/qemu/100/config", params=dict(cores=4, tags="x"))
+        self.assertEqual(self.stand.guests[100]["config"]["cores"], 4)
+        done = self.do(["api"], op="api", method="POST", path="/nodes/pve1/qemu/100/status/stop", wait=True)
+        self.assertTrue(done["data"].startswith("UPID:"))
+        self.assertTrue(any("/tasks/" in c[1] for c in self.stand.calls))
+        for bad in (
+            dict(path="/access/users"),
+            dict(path="/access/token/root@pam/new"),
+            dict(path="/nodes/../access/acl"),
+            dict(path="nodes/pve1"),
+            dict(path="/nodes/pve1?x=/access"),
+            dict(path="/nodes/pve1/qemu/100/config#"),
+            dict(method="PATCH"),
+            dict(params="cores=4"),
+            dict(params={"bad key": 1}),
+            dict(params={"x": {"nested": 1}}),
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                self.do(["api"], **dict(ask, **bad))
 
     def test_existing_guests_are_out_of_reach_without_their_own_permission(self):
         allowed = [p for p in PERMISSIONS if p != "existing"]

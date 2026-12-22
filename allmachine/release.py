@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.17.2"
+SERVER_VERSION = "0.18.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.18.0",
+        (
+            "Proxmox: allmachine vm create --iso makes a new, empty virtual machine from an ISO on a storage, and allmachine vm templates lists the ISOs. With a Windows type it gets UEFI, a TPM for Windows 11 and, optionally, the VirtIO driver ISO as a second drive.",
+            "Proxmox: a new permission, full control, lets a cloud desktop call any Proxmox API path the token allows with allmachine vm api. User, token and permission management in Proxmox stays out of reach.",
+            "Several Proxmox hosts can be connected, each with its own token, limits and per-desktop permissions. The settings moved to Settings → Integrations, and allmachine vm takes --host where a desktop may use more than one.",
+            "A guest made from an image or ISO goes on the only node without having to name it.",
+        ),
+    ),
     (
         "0.17.2",
         (

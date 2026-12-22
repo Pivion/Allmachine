@@ -15,7 +15,7 @@ import time
 SOCKET = "/run/allmachine-admin/admin.sock"
 NONE = (
     "This desktop has no Proxmox permissions. An administrator grants them in "
-    "the dashboard: Settings, Proxmox."
+    "the dashboard: Settings, Integrations."
 )
 
 
@@ -96,7 +96,12 @@ def parser():
         epilog="What works depends on the Proxmox permissions an administrator gave this desktop. Without the permission to act on existing guests, only those created here can be changed.",
     )
     top.add_argument("--json", action="store_true", help="Print the reply as JSON")
+    top.add_argument(
+        "--host",
+        help="Which Proxmox host, where this desktop may use several. See allmachine vm hosts",
+    )
     sub = top.add_subparsers(dest="action", required=True)
+    sub.add_parser("hosts", help="The Proxmox hosts this desktop may use, and what it may do on each")
     sub.add_parser("status", help="Hosts, storage, limits and Proxmox version")
     p = sub.add_parser("list", help="Virtual machines and containers")
     p.add_argument("--all", action="store_true", help="Include templates")
@@ -106,14 +111,25 @@ def parser():
     p.add_argument("name", help="Host name: lowercase letters, digits and hyphens")
     p.add_argument(
         "--template",
-        required=True,
         help="A template's ID, or for a container an image such as local:vztmpl/debian-12.tar.zst",
     )
+    p.add_argument(
+        "--iso",
+        help="Instead of a template: an ISO such as local:iso/debian-12.iso. Makes a new, empty virtual machine that starts from it; needs --disk",
+    )
+    p.add_argument(
+        "--ostype",
+        help="With --iso: l26 for Linux (default), win11, win10, w2k22, w2k25, other. A Windows type gets UEFI, and Windows 11 a TPM",
+    )
+    p.add_argument(
+        "--drivers",
+        help="With --iso for Windows: the virtio-win driver ISO as a second CD drive. With it the disk and network are VirtIO; without it SATA and e1000, which Windows installs on unaided",
+    )
     p.add_argument("--container", action="store_true", help="Create a container, not a virtual machine")
-    p.add_argument("--node", help="Node for a container made from an image")
+    p.add_argument("--node", help="Node for a guest made from an image or ISO, if there are several")
     p.add_argument("--cores", type=int, required=True)
     p.add_argument("--memory", type=int, required=True, help="In megabytes")
-    p.add_argument("--disk", type=int, help="Grow the first disk to this many gigabytes")
+    p.add_argument("--disk", type=int, help="Disk size in gigabytes: the new disk with --iso, otherwise grow the first disk to it")
     p.add_argument("--ssh-key", help="File with one public key to allow in the guest")
     p.add_argument("--user", help="Cloud-init user of a virtual machine")
     p.add_argument("--no-start", action="store_true")
@@ -162,6 +178,15 @@ def parser():
         action="store_true",
         help="Only print the one-use command to run inside the guest",
     )
+    p = sub.add_parser(
+        "api",
+        help="Call any Proxmox API path, where this desktop has full control",
+        description="One call to the Proxmox API as it is, for example: allmachine vm api GET /nodes/pve/qemu/100/config, or allmachine vm api PUT /nodes/pve/qemu/100/config cores=4 onboot=1. The reply is printed as JSON. Paths under /access are not reachable.",
+    )
+    p.add_argument("method", choices=("GET", "POST", "PUT", "DELETE"))
+    p.add_argument("path", help="Such as /nodes/pve/qemu/100/config")
+    p.add_argument("params", nargs="*", metavar="NAME=VALUE", help="Repeat a name to send a list")
+    p.add_argument("--wait", action="store_true", help="Wait for the task the call starts")
     return top
 
 
@@ -178,12 +203,19 @@ def registration(result):
 def main():
     args = parser().parse_args()
     action = args.action
-    body = dict(op=action)
+    body = dict(op=action, host=args.host)
     if hasattr(args, "id"):
         body["id"] = args.id
     if action == "create":
-        template = int(args.template) if args.template.isdigit() else args.template
+        if bool(args.template) == bool(args.iso):
+            raise SystemExit("Give either --template or --iso.")
+        template = args.template
+        if template and template.isdigit():
+            template = int(template)
         body.update(
+            iso=args.iso,
+            ostype=args.ostype,
+            drivers=args.drivers,
             kind="ct" if args.container else "vm",
             name=args.name,
             template=template,
@@ -209,6 +241,19 @@ def main():
             body["description"] = args.description
     elif action == "delete":
         body["confirm"] = args.confirm
+    elif action == "api":
+        params = {}
+        for item in args.params:
+            name, found, value = item.partition("=")
+            if not found:
+                raise SystemExit(f"Write parameters as NAME=VALUE, not {item}.")
+            if name in params:
+                params[name] = [*([params[name]] if not isinstance(params[name], list) else params[name]), value]
+            else:
+                params[name] = value
+        body.update(method=args.method, path=args.path, params=params, wait=args.wait)
+        print(json.dumps(ask(body).get("data"), indent=2, sort_keys=True))
+        return 0
     elif action == "register":
         body["user"] = args.user
         if args.command:
@@ -218,7 +263,12 @@ def main():
     if args.json:
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
-    if action == "status":
+    if action == "hosts":
+        table(
+            [dict(h, may=", ".join(h["permissions"])) for h in data["hosts"]],
+            (("name", "HOST"), ("url", "ADDRESS"), ("may", "THIS DESKTOP MAY")),
+        )
+    elif action == "status":
         print("Proxmox", data.get("version") or "")
         table(
             [
@@ -256,8 +306,14 @@ def main():
         print("Templates to clone (use the ID with --template):")
         table([guest_line(g) for g in data["templates"]], GUEST[:4] + GUEST[5:8])
         if data["container_images"]:
-            print("\nContainer images (use with --container --node NODE --template IMAGE):")
+            print("\nContainer images (use with --container --template IMAGE):")
             table(data["container_images"], (("node", "NODE"), ("image", "IMAGE")))
+        if data.get("isos"):
+            print("\nISOs (use with --iso ISO --disk GB for a new, empty virtual machine):")
+            table(
+                [dict(i, size=f"{i['size']} GB") for i in data["isos"]],
+                (("node", "NODE"), ("image", "ISO"), ("size", "SIZE")),
+            )
     elif action in ("info", "create", "resize", "register"):
         table([guest_line(data)], GUEST)
         if data.get("addresses"):

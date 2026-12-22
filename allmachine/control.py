@@ -297,17 +297,22 @@ class Control:
         allowed = (
             self.proxmox.grants(key)
             if self.proxmox and item and not item.get("deleted")
-            else []
+            else {}
         )
         if not allowed:
             return dict(
                 status=403,
                 data=dict(
-                    error="This desktop has no Proxmox permissions. An administrator grants them in Settings → Proxmox."
+                    error="This desktop has no Proxmox permissions. An administrator grants them in Settings → Integrations."
                 ),
             )
         op = str(body.get("op"))[:24] if isinstance(body, dict) else "?"
         target = body.get("id", body.get("name", "")) if isinstance(body, dict) else ""
+        reading = op in ("status", "list", "templates", "info", "snapshots", "backups")
+        if op == "api" and isinstance(body, dict):
+            # A raw call is logged with what it was, unless it only read.
+            target = f"{body.get('method')} {body.get('path')}"
+            reading = body.get("method") == "GET"
         try:
             sid = self.session(key)
             data = self.proxmox.perform(body, allowed, self.registration(digest(sid)))
@@ -316,7 +321,7 @@ class Control:
             status, data = 403, dict(error=str(exc))
         except ValueError as exc:
             status, data = 400, dict(error=str(exc))
-        if op not in ("status", "list", "templates", "info", "snapshots", "backups"):
+        if not reading:
             self.record(key, f"proxmox {op} {target}".strip(), status)
         return dict(status=status, data=data)
 
@@ -414,7 +419,7 @@ class Control:
             if level != "off" or grants:
                 # A desktop is connected to for either reason, and a change
                 # in either ends its sessions.
-                wanted[key] = (level, tuple(grants))
+                wanted[key] = (level, json.dumps(grants, sort_keys=True))
         keys = [
             key
             for key in {*self.levels, *wanted}

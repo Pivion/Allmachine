@@ -25,7 +25,7 @@ Reports are most useful where the software breaks a promise it makes. The ones i
 - **Only the manager can reach Docker.** The dashboard and the cloud desktops cannot. The manager accepts a short list of named operations and never a command, a host path or an image name from the dashboard.
 - **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. At no level can it raise a control level, create or promote an administrator, attach an NFS share or delete a home for good: the first three take an administrator's own password on the dashboard. It cannot act on a desktop with a higher level than its own.
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
-- **A cloud desktop reaches Proxmox only through its permissions.** The API token never leaves the dashboard, a desktop cannot change what it was given, and without the permission for existing guests it cannot act on a virtual machine or container Allmachine did not create.
+- **A cloud desktop reaches Proxmox only through its permissions.** The API token never leaves the dashboard, a desktop cannot change what it was given, and without the permission for existing guests or for full control it cannot act on a virtual machine or container Allmachine did not create.
 - **A temporary machine gets nothing but its own channels.** Its key cannot open the dashboard, a cloud desktop, a project or another machine, it stops working at the end time on every channel, and nothing of it stays on the computer.
 - **A registered computer does nothing until its owner turns it on there:** agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates are separate switches on that computer.
 - **Roles hold.** A viewer cannot do what an operator can, and an operator cannot do what an administrator can.
@@ -40,7 +40,7 @@ These are deliberate, documented, and not vulnerabilities by themselves:
 - Allowing agent commands on a computer lets agents run anything as that user on it.
 - An administrator of the dashboard is trusted. With the Full administration or Development control level, so is the cloud desktop that was given it.
 - Inside a cloud desktop there is no boundary between the desktop user and root. The desktop image leaves most system files owned by the desktop user, so a program in a desktop can run code as root in that desktop's container. What confines a desktop is its container: no Docker socket, no other desktop's home, no added privileges, a system call filter, and only the folders it was given.
-- A cloud desktop with Proxmox permissions can do what was ticked for it, to the extent the API token allows in Proxmox. With **create** and **register** it can add machines that take agent commands.
+- A cloud desktop with Proxmox permissions can do what was ticked for it, to the extent the API token allows in Proxmox. With **create** and **register** it can add machines that take agent commands, and with **api** it can do anything the token can except manage Proxmox users, tokens and permissions.
 - The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it. The [deployment guide](deploy/README.md) says what.
 - Whoever can run Docker on the host can do anything to Allmachine.
 

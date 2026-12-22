@@ -172,17 +172,22 @@ test("the temporary option asks for a name, services and a time, nothing else", 
   assert.equal(web.run("installKind"), "client");
 });
 
-test("the Proxmox pane lists each desktop's permissions and never a secret", () => {
+test("Integrations lists the Proxmox hosts and each desktop's permissions on the chosen one", () => {
   const web = page("app.js", "admin.js");
-  const pve = {
-    connected: true, url: "https://pve.lan:8006", token: "allmachine@pve!agents", fingerprint: "AB:".repeat(31) + "AB",
+  const host = {
+    name: "lab", url: "https://pve.lan:8006", token: "allmachine@pve!agents", fingerprint: "AB:".repeat(31) + "AB",
     pool: "", storage: "local-lvm", backup: "", bridge: "vmbr0",
     limits: {guests: 16, cores: 8, memory: 16384, disk: 200},
     grants: {d1: ["view", "power"]},
-    permissions: {view: "See", power: "Power", delete: "Delete"},
   };
+  const permissions = {view: "See", power: "Power", delete: "Delete"};
+  const desktops = [{id: "d1", name: "Agent desktop"}, {id: "d2", name: "Design"}, {id: "d3", name: "Gone", deleted: true}];
   web.run("adminData={}");
-  web.run("renderProxmox")(pve, [{id: "d1", name: "Agent desktop"}, {id: "d2", name: "Design"}, {id: "d3", name: "Gone", deleted: true}]);
+  // One host is opened straight away.
+  web.run("renderProxmox")({hosts: [host], permissions}, desktops);
+  assert.equal(web.$("#proxmoxForm").hidden, false);
+  assert.equal(web.$("#proxmoxHosts").children.length, 2);
+  assert.equal(web.$("#proxmoxHosts").children[1].textContent, "Add another host");
   const rows = web.$("#proxmoxGrants").children;
   assert.equal(rows.length, 2);
   const ticks = rows[0].querySelectorAll("input").map(input => [input.name, input.checked]);
@@ -190,8 +195,15 @@ test("the Proxmox pane lists each desktop's permissions and never a secret", () 
   assert.equal(rows[1].querySelectorAll("input").some(input => input.checked), false);
   assert.match(web.$("#proxmoxState").textContent, /Connected to https:\/\/pve\.lan:8006/);
   assert.equal(web.$("#proxmoxDisconnect").hidden, false);
-  // Not connected: nothing to grant yet, and the secret becomes required.
-  web.run("renderProxmox")({...pve, connected: false, url: "", grants: {}}, []);
-  assert.equal(web.$("#proxmoxGrants").children.length, 1);
-  assert.equal(web.$("#proxmoxDisconnect").hidden, true);
+  assert.match(web.$("#proxmoxAccessTitle").textContent, /on lab$/);
+  // With several hosts nothing is opened until one is picked.
+  web.run("proxmoxChosen=null");
+  web.run("renderProxmox")({hosts: [host, {...host, name: "office", grants: {}}], permissions}, desktops);
+  assert.equal(web.$("#proxmoxHosts").children.length, 3);
+  assert.equal(web.$("#proxmoxForm").hidden, true);
+  assert.equal(web.$("#proxmoxAccess").hidden, true);
+  // None connected: only the button to add one.
+  web.run("renderProxmox")({hosts: [], permissions}, []);
+  assert.equal(web.$("#proxmoxHosts").children[0].textContent, "Add a Proxmox host");
+  assert.equal(web.$("#proxmoxForm").hidden, true);
 });

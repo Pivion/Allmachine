@@ -222,7 +222,7 @@ Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `de
 
 ### Proxmox: virtual machines and containers for agents
 
-**Settings → Proxmox** connects one Proxmox VE host or cluster, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
+**Settings → Integrations** connects Proxmox VE hosts or clusters, as many as you have, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
 
 Prepare Proxmox first:
 
@@ -230,9 +230,9 @@ Prepare Proxmox first:
 2. Give the token a role only where it should reach: a resource pool for the guests, the storage for their disks, the templates to clone and, for backups, the backup storage. `PVEVMAdmin` on the pool, `PVEDatastoreUser` on the storage and `PVETemplateUser` on the templates cover creating and running guests; registering a virtual machine through its guest agent also needs `VM.GuestAgent.Unrestricted` (`VM.Monitor` before Proxmox 9), and host status needs `Sys.Audit` on `/`.
 3. Make at least one template to clone. For virtual machines a cloud image with cloud-init and the QEMU guest agent works best.
 
-Then, in **Settings → Proxmox**, enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
+Then, in **Settings → Integrations**, choose **Add a Proxmox host**, give it a short name and enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
 
-What each cloud desktop may do is ticked per desktop, and nothing is allowed until you tick it:
+Each host has its own token, settings, limits and permissions. What each cloud desktop may do is ticked per desktop and per host, and nothing is allowed until you tick it. A desktop that may use several hosts names one with `allmachine vm --host NAME`; `allmachine vm hosts` lists them.
 
 | Permission | Allows |
 | --- | --- |
@@ -244,6 +244,7 @@ What each cloud desktop may do is ticked per desktop, and nothing is allowed unt
 | delete | Deleting a guest and its disks for good |
 | register | Registering a guest with Allmachine as a machine |
 | existing | Acting on guests Allmachine did not create |
+| api | Full control: any Proxmox API call the token allows, with `allmachine vm api`. The limits and the rule about existing guests do not apply to it |
 
 How it is kept in bounds:
 
@@ -252,6 +253,9 @@ How it is kept in bounds:
 - Guests created here are tagged `allmachine`. Without **existing**, a desktop can act only on those, so the virtual machines you already run are visible but out of reach. Deleting asks for the guest's name as well as its number.
 - Every change a desktop makes is recorded with the desktop it came from, in the same log as Allmachine control.
 - What the token cannot do in Proxmox, nothing here can do. Scope the token, not only the tick boxes.
+- **api** is deliberately everything else: attaching disks and ISOs, changing any setting, downloading an ISO to a storage, acting on any guest. Only user, token and permission management in Proxmox (`/access`) stays out of reach, and every call that is not a plain read is logged with its path. Tick it only for a desktop you would hand the token itself.
+
+A new virtual machine can also be made empty, from an ISO on a storage: `allmachine vm create NAME --iso local:iso/FILE --disk GB --cores N --memory MB`. It gets a new disk on the storage for new guests, the ISO in its CD drive and a network card on the bridge. With `--ostype win11` (or `win10`, `w2k22`, `w2k25`) it is set up the way Windows expects: UEFI, a q35 machine and, for Windows 11 and Server 2025, a TPM. Windows has no VirtIO drivers of its own, so without `--drivers` the disk is SATA and the network card an e1000, which its installer handles unaided; with `--drivers local:iso/virtio-win.iso` the driver ISO becomes a second CD drive and disk and network are VirtIO. The operating system still has to be installed: an API token cannot open a guest's console, so someone clicks through the installer in the Proxmox console, unless the ISO installs unattended.
 
 Registering is a choice made each time: `allmachine vm create … --register`, or `allmachine vm register ID` later. For a virtual machine with the guest agent running, the dashboard runs the Allmachine installer inside it as the Linux user you name (`ubuntu` by default), with agent commands and the remote terminal on and started at boot. For a container, or a virtual machine without the agent, it prints a command that works once, within 15 minutes, for the agent to run inside the guest, for example over SSH. Either way the guest then appears under **Machines**, and `allmachine run` works on it like on any machine. Treat **register** together with **create** as the ability to add machines that take commands.
 

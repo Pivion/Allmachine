@@ -35,7 +35,19 @@ PERMISSIONS = dict(
     delete="Delete for good",
     register="Register a new guest with Allmachine as a machine",
     existing="Act on guests Allmachine did not create",
+    api="Full control: call any Proxmox API path the token allows. The limits and the rule about existing guests do not apply to it",
 )
+# Where a raw API call may go. User, token and permission management in
+# Proxmox itself (/access) is never reachable from here.
+API_PATH = re.compile(r"/(nodes|cluster|storage|pools|version)(/[A-Za-z0-9._:@%+=,!~-]{1,400}){0,12}")
+
+
+def volume(kind, value):
+    """Whether this names a file of one kind on a storage, as storage:kind/file."""
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:" + kind + r"/[A-Za-z0-9_.+-]{1,200}", value)
+    )
+OSTYPES = ("l26", "l24", "win10", "win11", "w2k19", "w2k22", "w2k25", "solaris", "other")
 LIMITS = dict(guests=16, cores=8, memory=16384, disk=200)
 LIMIT_RANGES = dict(guests=(0, 500), cores=(1, 256), memory=(256, 1048576), disk=(1, 16384))
 REPLY_LIMIT = 4 * 1024 * 1024
@@ -181,17 +193,31 @@ def number(value, low, high, what):
     return value
 
 
+HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?")
+HOSTS = 16
+
+
 class Proxmox:
+    """The Proxmox hosts an administrator connected, and who may use each."""
+
     def __init__(self, folder, connect=Connection):
         self.path = Path(folder) / "proxmox.json"
         self.connect = connect
         self.lock = threading.Lock()
         self.creating = threading.Lock()
         try:
-            self.config = json.loads(self.path.read_text())
+            saved = json.loads(self.path.read_text())
         except (OSError, ValueError):
-            self.config = {}
-        self.config.setdefault("grants", {})
+            saved = {}
+        if isinstance(saved.get("hosts"), dict):
+            self.hosts = saved["hosts"]
+        elif saved.get("url"):
+            # From before several hosts could be connected.
+            self.hosts = {"proxmox": saved}
+        else:
+            self.hosts = {}
+        for cfg in self.hosts.values():
+            cfg.setdefault("grants", {})
 
     # Settings, for administrators on the dashboard.
 
@@ -199,23 +225,27 @@ class Proxmox:
         tmp = self.path.with_name(self.path.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as out:
-            json.dump(self.config, out)
+            json.dump(dict(hosts=self.hosts), out)
         tmp.replace(self.path)
 
     def public(self):
-        """Everything about the connection except the token's secret."""
-        cfg = self.config
+        """Everything about the connections except the tokens' secrets."""
         return dict(
-            connected=bool(cfg.get("url")),
-            url=cfg.get("url", ""),
-            token=cfg.get("token", ""),
-            fingerprint=cfg.get("fingerprint", ""),
-            pool=cfg.get("pool", ""),
-            storage=cfg.get("storage", ""),
-            backup=cfg.get("backup", ""),
-            bridge=cfg.get("bridge", "vmbr0"),
-            limits={k: cfg.get("limits", {}).get(k, v) for k, v in LIMITS.items()},
-            grants={k: list(v) for k, v in cfg["grants"].items()},
+            hosts=[
+                dict(
+                    name=name,
+                    url=cfg["url"],
+                    token=cfg["token"],
+                    fingerprint=cfg.get("fingerprint", ""),
+                    pool=cfg.get("pool", ""),
+                    storage=cfg.get("storage", ""),
+                    backup=cfg.get("backup", ""),
+                    bridge=cfg.get("bridge", "vmbr0"),
+                    limits={k: cfg.get("limits", {}).get(k, v) for k, v in LIMITS.items()},
+                    grants={k: list(v) for k, v in cfg["grants"].items()},
+                )
+                for name, cfg in sorted(self.hosts.items())
+            ],
             permissions=PERMISSIONS,
         )
 
@@ -235,12 +265,21 @@ class Proxmox:
             raise ValueError("The Proxmox host could not be reached.") from exc
 
     def configure(self, body):
-        """Connect, change or forget the Proxmox host. Returns the public settings."""
+        """Connect, change or forget one Proxmox host. Returns the public settings."""
+        name = body.get("name")
+        if not isinstance(name, str) or not HOST_NAME.fullmatch(name):
+            raise ValueError(
+                "Give the host a short name of lowercase letters, digits and hyphens."
+            )
         if body.get("op") == "disconnect":
             with self.lock:
-                self.config = dict(grants={})
+                if self.hosts.pop(name, None) is None:
+                    raise ValueError("There is no Proxmox host with this name.")
                 self.save()
             return self.public()
+        old = self.hosts.get(name, {})
+        if not old and len(self.hosts) >= HOSTS:
+            raise ValueError(f"At most {HOSTS} Proxmox hosts can be connected.")
         url = body.get("url")
         host, port = address(url)
         url = f"https://{host}:{port}"
@@ -248,9 +287,7 @@ class Proxmox:
         if not isinstance(token, str) or not TOKEN.fullmatch(token):
             raise ValueError("Enter the API token ID as user@realm!name.")
         secret = body.get("secret") or (
-            self.config.get("secret")
-            if (self.config.get("url"), self.config.get("token")) == (url, token)
-            else ""
+            old.get("secret") if (old.get("url"), old.get("token")) == (url, token) else ""
         )
         if not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,128}", secret):
             raise ValueError("Enter the API token's secret.")
@@ -274,19 +311,26 @@ class Proxmox:
             "GET", "/version", timeout=15
         )
         with self.lock:
-            self.config.update(
+            self.hosts[name] = dict(
                 url=url,
                 token=token,
                 secret=secret,
                 fingerprint=fingerprint,
                 limits=limits,
+                grants=old.get("grants", {}),
                 **names,
             )
             self.save()
         return dict(self.public(), version=str((version or {}).get("version", ""))[:32])
 
+    def named(self, name):
+        if not isinstance(name, str) or name not in self.hosts:
+            raise ValueError("Choose a connected Proxmox host.")
+        return self.hosts[name]
+
     def grant(self, body, desktops):
-        """Set what one cloud desktop may do. An empty list takes it all away."""
+        """Set what one cloud desktop may do on one host. An empty list takes it all away."""
+        cfg = self.named(body.get("host"))
         key, wanted = body.get("desktop"), body.get("permissions")
         if key not in desktops:
             raise ValueError("Choose an existing cloud desktop.")
@@ -298,36 +342,83 @@ class Proxmox:
             raise ValueError("Choose from the listed permissions.")
         with self.lock:
             if wanted:
-                self.config["grants"][key] = [p for p in PERMISSIONS if p in wanted]
+                cfg["grants"][key] = [p for p in PERMISSIONS if p in wanted]
             else:
-                self.config["grants"].pop(key, None)
+                cfg["grants"].pop(key, None)
             self.save()
         return self.public()
 
     def raises(self, body):
         """Whether a grant gives a desktop something it does not have yet."""
-        held = set(self.config["grants"].get(body.get("desktop"), []))
+        cfg = self.hosts.get(body.get("host")) if isinstance(body.get("host"), str) else None
+        held = set((cfg or {}).get("grants", {}).get(body.get("desktop"), []))
         wanted = body.get("permissions")
         return isinstance(wanted, list) and bool({p for p in wanted if isinstance(p, str)} - held)
 
     def grants(self, key):
-        return list(self.config["grants"].get(key, []))
-
-    def forget(self, key):
-        with self.lock:
-            if self.config["grants"].pop(key, None) is not None:
-                self.save()
+        """What one cloud desktop may do, by host. Hosts with nothing are left out."""
+        return {
+            name: list(cfg["grants"][key])
+            for name, cfg in sorted(self.hosts.items())
+            if cfg["grants"].get(key)
+        }
 
     # The API, for a desktop or an administrator.
 
+    def perform(self, body, allowed, register=None):
+        """Carry out one request on the host it names.
+
+        allowed is what the caller may do: a list that holds for every host,
+        for an administrator, or a desktop's permissions by host.
+        """
+        if not isinstance(body, dict):
+            raise ValueError("Send a JSON object.")
+        reach = (
+            sorted(self.hosts)
+            if isinstance(allowed, list)
+            else [name for name in sorted(self.hosts) if allowed.get(name)]
+        )
+        if body.get("op") == "hosts":
+            return dict(
+                hosts=[
+                    dict(
+                        name=name,
+                        url=self.hosts[name]["url"],
+                        permissions=list(allowed if isinstance(allowed, list) else allowed[name]),
+                    )
+                    for name in reach
+                ]
+            )
+        if not self.hosts:
+            raise Refused(
+                "No Proxmox host is connected. An administrator connects one in Settings → Integrations."
+            )
+        name = body.get("host")
+        if name is None and len(reach) == 1:
+            name = reach[0]
+        if name not in reach:
+            raise ValueError(
+                "Name the Proxmox host with --host: " + ", ".join(reach) + "."
+                if reach
+                else "No Proxmox host is available."
+            )
+        held = allowed if isinstance(allowed, list) else allowed[name]
+        host = Host(self.hosts[name], self.connect, self.creating)
+        return host.act(body, held, register)
+
+
+class Host:
+    """One connected Proxmox host or cluster, and what can be done on it."""
+
+    def __init__(self, cfg, connect, creating):
+        self.cfg, self.connect, self.creating = cfg, connect, creating
+
     def api(self):
-        cfg = self.config
-        if not cfg.get("url"):
-            raise Refused("No Proxmox host is connected. An administrator connects one in Settings.")
+        cfg = self.cfg
         return self.connect(cfg["url"], cfg["token"], cfg["secret"], cfg.get("fingerprint", ""))
 
     def limit(self, name):
-        return self.config.get("limits", {}).get(name, LIMITS[name])
+        return self.cfg.get("limits", {}).get(name, LIMITS[name])
 
     @staticmethod
     def wait(api, node, upid, timeout=600):
@@ -448,25 +539,80 @@ class Proxmox:
 
     def templates(self, api):
         result = [g for g in self.guests(api) if g["template"]]
-        images = []
+        found = dict(vztmpl=[], iso=[])
         for node in api.request("GET", "/nodes") or []:
             name = node.get("node") if isinstance(node, dict) else None
             if not label(str(name or "")) or node.get("status") != "online":
                 continue
-            for store in api.request("GET", f"/nodes/{name}/storage", dict(content="vztmpl")) or []:
-                if not isinstance(store, dict) or not STORAGE.fullmatch(str(store.get("storage"))):
-                    continue
-                for item in (
-                    api.request(
-                        "GET",
-                        f"/nodes/{name}/storage/{store['storage']}/content",
-                        dict(content="vztmpl"),
-                    )
-                    or []
-                ):
-                    if isinstance(item, dict) and isinstance(item.get("volid"), str):
-                        images.append(dict(node=name, image=item["volid"]))
-        return dict(templates=result, container_images=images)
+            for kind, images in found.items():
+                for store in api.request("GET", f"/nodes/{name}/storage", dict(content=kind)) or []:
+                    if not isinstance(store, dict) or not STORAGE.fullmatch(
+                        str(store.get("storage"))
+                    ):
+                        continue
+                    for item in (
+                        api.request(
+                            "GET",
+                            f"/nodes/{name}/storage/{store['storage']}/content",
+                            dict(content=kind),
+                        )
+                        or []
+                    ):
+                        if isinstance(item, dict) and isinstance(item.get("volid"), str):
+                            images.append(
+                                dict(
+                                    node=name,
+                                    image=item["volid"],
+                                    size=round((item.get("size") or 0) / 1073741824, 2),
+                                )
+                            )
+        return dict(templates=result, container_images=found["vztmpl"], isos=found["iso"])
+
+    def node(self, api, body):
+        """The node a new guest goes on: the one named, or the only one."""
+        nodes = [
+            n.get("node")
+            for n in api.request("GET", "/nodes") or []
+            if isinstance(n, dict) and label(str(n.get("node") or ""))
+        ]
+        wanted = body.get("node")
+        if wanted is None and len(nodes) == 1:
+            return nodes[0]
+        if wanted not in nodes:
+            raise ValueError("Name the node to create it on: " + ", ".join(nodes) + ".")
+        return wanted
+
+    def raw(self, api, body):
+        """One Proxmox API call as it is, for a desktop with full control."""
+        method, path = body.get("method"), body.get("path")
+        if method not in ("GET", "POST", "PUT", "DELETE"):
+            raise ValueError("Use GET, POST, PUT or DELETE.")
+        if not isinstance(path, str) or not API_PATH.fullmatch(path) or ".." in path:
+            raise ValueError(
+                "Give an API path under /nodes, /cluster, /storage or /pools, such as /nodes/pve/qemu/100/config. Users, tokens and permissions (/access) are not reachable from here."
+            )
+        params = body.get("params") or {}
+        if (
+            not isinstance(params, dict)
+            or len(params) > 64
+            or any(
+                not isinstance(k, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", k)
+                or not (
+                    isinstance(v, (str, int, float))
+                    or (isinstance(v, list) and all(isinstance(i, (str, int)) for i in v))
+                )
+                or len(str(v)) > 65536
+                for k, v in params.items()
+            )
+        ):
+            raise ValueError("Give parameters as names with text, numbers or lists of them.")
+        data = api.request(method, path, params, 120)
+        if body.get("wait") and isinstance(data, str) and data.startswith("UPID:"):
+            parts = data.split(":")
+            if len(parts) > 2 and label(parts[1]):
+                self.wait(api, parts[1], data, 3600)
+        return dict(data=data)
 
     def sizes(self, body, *, required):
         """Cores, memory and disk a request asks for, within the limits."""
@@ -496,7 +642,23 @@ class Proxmox:
         if user is not None and (not isinstance(user, str) or not USER.fullmatch(user)):
             raise ValueError("Invalid user name.")
         source = body.get("template")
-        cfg = self.config
+        iso = body.get("iso")
+        if iso is not None and (
+            kind != "vm"
+            or source is not None
+            or not volume("iso", iso)
+        ):
+            raise ValueError(
+                "Give the ISO for a new virtual machine as storage:iso/file, without a template. See the templates list."
+            )
+        if iso and "disk" not in size:
+            raise ValueError("Give the size of the new disk in gigabytes.")
+        drivers = body.get("drivers")
+        if drivers is not None and (not iso or not volume("iso", drivers)):
+            raise ValueError(
+                "Give the driver ISO, such as virtio-win, as storage:iso/file, together with an ISO to install from."
+            )
+        cfg = self.cfg
         with self.creating:
             # One at a time, so the count and the next free number hold.
             guests = self.guests(api)
@@ -533,14 +695,58 @@ class Proxmox:
                 api.request("PUT", path + "/config", change)
                 if "disk" in size:
                     self.grow(api, path, kind, size["disk"])
-            elif kind == "ct" and isinstance(source, str) and re.fullmatch(
-                r"[A-Za-z][A-Za-z0-9_.-]{0,99}:vztmpl/[A-Za-z0-9_.+-]{1,200}", source
-            ):
-                node = body.get("node")
-                if not label(node) or not any(
-                    n.get("node") == node for n in api.request("GET", "/nodes") or []
-                ):
-                    raise ValueError("Name the node to create the container on.")
+            elif iso:
+                # A new, empty virtual machine that starts from the ISO. The
+                # operating system still has to be installed from it.
+                node = self.node(api, body)
+                if not cfg.get("storage"):
+                    raise Refused(
+                        "An administrator has to set the storage for new guests in Settings first."
+                    )
+                path = f"/nodes/{node}/qemu/{vmid}"
+                store, bridge = cfg["storage"], cfg.get("bridge") or "vmbr0"
+                system = body.get("ostype") if body.get("ostype") in OSTYPES else "l26"
+                make = dict(
+                    vmid=vmid,
+                    name=name,
+                    cores=size["cores"],
+                    memory=size["memory"],
+                    ostype=system,
+                    ide2=f"{iso},media=cdrom",
+                    agent=1,
+                    tags=TAG,
+                    **common,
+                )
+                if system.startswith("w"):
+                    # What a current Windows expects: UEFI with secure boot
+                    # keys, a modern machine type and, for Windows 11, a TPM.
+                    make.update(
+                        bios="ovmf",
+                        machine="q35",
+                        cpu="host",
+                        efidisk0=f"{store}:1,efitype=4m,pre-enrolled-keys=1",
+                    )
+                    if system in ("win11", "w2k25"):
+                        make["tpmstate0"] = f"{store}:1,version=v2.0"
+                if system.startswith("w") and not drivers:
+                    # Windows has no VirtIO drivers of its own. Without the
+                    # driver ISO, use hardware its installer already knows.
+                    disk = "sata0"
+                    make.update(sata0=f"{store}:{size['disk']}", net0=f"e1000,bridge={bridge}")
+                else:
+                    disk = "scsi0"
+                    make.update(
+                        scsihw="virtio-scsi-single",
+                        scsi0=f"{store}:{size['disk']}",
+                        net0=f"virtio,bridge={bridge}",
+                    )
+                if drivers:
+                    make["ide0"] = f"{drivers},media=cdrom"
+                make["boot"] = f"order={disk};ide2"
+                upid = api.request("POST", f"/nodes/{node}/qemu", make, 60)
+                self.wait(api, node, upid, 600)
+            elif kind == "ct" and volume("vztmpl", source):
+                node = self.node(api, body)
                 if not cfg.get("storage"):
                     raise Refused(
                         "An administrator has to set the storage for new guests in Settings first."
@@ -564,7 +770,7 @@ class Proxmox:
                 self.wait(api, node, upid, 1800)
             else:
                 raise ValueError(
-                    "Name a template by its number, or a container image as storage:vztmpl/file. See the templates list."
+                    "Name a template by its number, a container image as storage:vztmpl/file, or for a new virtual machine an ISO. See the templates list."
                 )
         if body.get("start") is not False:
             self.wait(api, node, api.request("POST", path + "/status/start"), 300)
@@ -612,7 +818,7 @@ class Proxmox:
             return []
         return [a for a in found if re.fullmatch(r"[0-9A-Fa-f:.]{3,45}", a) and not a.lower().startswith("fe80")][:8]
 
-    def perform(self, body, allowed, register=None):
+    def act(self, body, allowed, register=None):
         """Carry out one request for someone holding these permissions."""
         if not isinstance(body, dict):
             raise ValueError("Send a JSON object.")
@@ -636,12 +842,13 @@ class Proxmox:
             backup="backup",
             delete="delete",
             register="register",
+            api="api",
         ).get(op)
         if not needs:
             raise ValueError("Unknown Proxmox action.")
         if needs not in allowed:
             raise Refused(
-                f"This needs the Proxmox permission “{needs}” ({PERMISSIONS[needs]}). An administrator grants it in Settings → Proxmox."
+                f"This needs the Proxmox permission “{needs}” ({PERMISSIONS[needs]}). An administrator grants it in Settings → Integrations."
             )
         api = self.api()
         if op == "status":
@@ -650,6 +857,8 @@ class Proxmox:
             return dict(guests=self.guests(api))
         if op == "templates":
             return self.templates(api)
+        if op == "api":
+            return self.raw(api, body)
         if op == "create":
             if body.get("register") and "register" not in allowed:
                 raise Refused(
@@ -711,7 +920,7 @@ class Proxmox:
             self.wait(api, node, upid, 900)
             return dict(id=item["id"], done=op, name=name)
         if op in ("backup", "backups"):
-            store = self.config.get("backup")
+            store = self.cfg.get("backup")
             if not store:
                 raise Refused(
                     "An administrator has to set the backup storage in Settings first."

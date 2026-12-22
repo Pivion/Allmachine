@@ -691,7 +691,7 @@ class DesktopIntegration(unittest.TestCase):
         pve.connect = Fake
         secret = self.creds["password"]
         host = dict(
-            op="configure", url="https://pve.lan:8006", token=TOKEN, secret=SECRET,
+            op="configure", name="lab", url="https://pve.lan:8006", token=TOKEN, secret=SECRET,
             fingerprint=mark, storage="local-lvm",
         )  # fmt: skip
         self.post("proxmox", host, 403, self.op)
@@ -703,9 +703,9 @@ class DesktopIntegration(unittest.TestCase):
         self.post("proxmox", host, 428)
         self.post("proxmox", dict(host, authorize="not-the-password"), 403)
         saved = self.post("proxmox", dict(host, authorize=secret))
-        self.assertTrue(saved.json()["connected"])
+        self.assertEqual([h["name"] for h in saved.json()["hosts"]], ["lab"])
         shown = self.c.get("/api/settings")
-        self.assertEqual(shown.json()["proxmox"]["token"], TOKEN)
+        self.assertEqual(shown.json()["proxmox"]["hosts"][0]["token"], TOKEN)
         for reply in (saved, shown):
             self.assertNotIn(SECRET, reply.text)
         create = dict(op="create", name="QA", access="admin", options=OPTIONS)
@@ -715,7 +715,7 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(len(self.post("proxmox", dict(op="list")).json()["guests"]), 3)
         asked = dict(op="proxmox", body=dict(op="list"))
         self.assertEqual(self.control(key, **asked)["status"], 403)
-        grant = dict(op="grant", desktop=key, permissions=["view", "power"])
+        grant = dict(op="grant", host="lab", desktop=key, permissions=["view", "power"])
         self.post("proxmox", grant, 428)
         self.post("proxmox", dict(grant, authorize=secret))
         # Taking away asks for nothing; adding again does.
@@ -731,12 +731,12 @@ class DesktopIntegration(unittest.TestCase):
         for body, status in (
             (dict(op="start", id=100), 403),
             (dict(op="create", kind="vm", name="x-1", template=9000, cores=1, memory=512), 403),
-            (dict(op="grant", desktop=key, permissions=list(pve.public()["permissions"])), 400),
+            (dict(op="grant", host="lab", desktop=key, permissions=list(pve.public()["permissions"])), 400),
             (dict(op="configure", url="https://evil.example:8006"), 400),
             ("list", 400),
         ):
             self.assertEqual(self.control(key, op="proxmox", body=body)["status"], status, body)
-        self.assertEqual(pve.grants(key), ["view", "power"])
+        self.assertEqual(pve.grants(key), dict(lab=["view", "power"]))
         self.assertEqual(self.control(key, method="GET", action="state")["status"], 403)
         log = [(e["action"], e["status"]) for e in self.app.state.control.recent()]
         self.assertIn(("proxmox start 100", 403), log)
@@ -770,8 +770,8 @@ class DesktopIntegration(unittest.TestCase):
         self.assertIn("u=ubuntu", ran["input-data"])
         self.assertIn("Allmachine-Install ", ran["input-data"])
         # A disconnect takes every desktop's permissions with it.
-        self.post("proxmox", dict(op="disconnect"), 428)
-        self.post("proxmox", dict(op="disconnect", authorize=secret))
+        self.post("proxmox", dict(op="disconnect", name="lab"), 428)
+        self.post("proxmox", dict(op="disconnect", name="lab", authorize=secret))
         self.assertEqual(self.control(key, **asked)["status"], 403)
 
     def test_control_levels_limit_what_a_desktop_can_do(self):

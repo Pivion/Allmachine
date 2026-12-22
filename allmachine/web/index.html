@@ -53,7 +53,7 @@
     <button data-panel="devicePane">This browser</button>
     <button data-panel="graphicsPane">Graphics</button>
     <button data-panel="hostPane">Docker</button>
-    <button data-panel="proxmoxPane">Proxmox</button>
+    <button data-panel="proxmoxPane">Integrations</button>
     <button data-panel="myAccount">My account</button>
   </nav>
   <section class="pane" id="webPane" hidden>
@@ -155,27 +155,34 @@
     </form>
   </section>
   <section class="pane" id="proxmoxPane" hidden>
-    <h2>Proxmox</h2>
-    <p>Connect one Proxmox VE host or cluster so that agents in chosen cloud desktops can create and look after virtual machines and containers with <code>allmachine vm</code>. The API token stays on this server and is never sent to a desktop or a browser.</p>
-    <form id="proxmoxForm" class="fields">
-      <label class="wide">Proxmox address<input name="url" required placeholder="https://pve.example.lan:8006" autocapitalize="off" spellcheck="false"></label>
+    <h2>Integrations</h2>
+    <p>Other systems Allmachine can act on for the cloud desktops you choose. Their credentials stay on this server and are never sent to a desktop or a browser.</p>
+    <h3>Proxmox hosts</h3>
+    <p>Connect a Proxmox VE host or cluster so that agents in chosen cloud desktops can create and look after virtual machines and containers with <code>allmachine vm</code>. Add as many hosts as you have; each has its own token, limits and permissions.</p>
+    <div id="proxmoxHosts" class="controls"></div>
+    <form id="proxmoxForm" class="fields" hidden>
+      <h3 class="wide" id="proxmoxTitle"></h3>
+      <label>Name<input name="name" required pattern="[a-z0-9]([a-z0-9\-]{0,30}[a-z0-9])?" maxlength="32" placeholder="homelab" autocapitalize="off" spellcheck="false"></label>
+      <label>Proxmox address<input name="url" required placeholder="https://pve.example.lan:8006" autocapitalize="off" spellcheck="false"></label>
       <label>API token ID<input name="token" required placeholder="allmachine@pve!agents" autocapitalize="off" spellcheck="false"></label>
       <label>Token secret<input name="secret" type="password" autocomplete="off" placeholder="Leave empty to keep the stored one"></label>
       <label>Storage for new guests<input name="storage" placeholder="local-lvm" autocapitalize="off" spellcheck="false"></label>
       <label>Backup storage<input name="backup" placeholder="Optional" autocapitalize="off" spellcheck="false"></label>
       <label>Resource pool<input name="pool" placeholder="Optional" autocapitalize="off" spellcheck="false"></label>
-      <label>Network bridge for containers<input name="bridge" placeholder="vmbr0" autocapitalize="off" spellcheck="false"></label>
+      <label>Network bridge for new guests<input name="bridge" placeholder="vmbr0" autocapitalize="off" spellcheck="false"></label>
       <label>Most guests created here<input type="number" name="guests" required min="0" max="500"></label>
       <label>Most cores per guest<input type="number" name="cores" required min="1" max="256"></label>
       <label>Most memory per guest (MB)<input type="number" name="memory" required min="256" max="1048576"></label>
       <label>Largest disk per guest (GB)<input type="number" name="disk" required min="1" max="16384"></label>
       <small class="wide" id="proxmoxState"></small>
       <small class="wide">Create a token for a dedicated Proxmox user with privilege separation, and give it a role only on the pool or path it should reach. What the token cannot do in Proxmox, nothing here can do either. Guests created here get the tag <code>allmachine</code>.</small>
-      <div class="controls wide"><button class="primary">Save and connect</button><button type="button" id="proxmoxDisconnect">Disconnect</button></div>
+      <div class="controls wide"><button class="primary">Save and connect</button><button type="button" id="proxmoxDisconnect">Disconnect this host</button></div>
     </form>
-    <h3>What each cloud desktop may do</h3>
-    <p>Nothing is allowed until you tick it. Giving a desktop more asks for your password. Anyone who can open that desktop, and every program in it, can then do the same.</p>
-    <div id="proxmoxGrants"></div>
+    <div id="proxmoxAccess" hidden>
+      <h3 id="proxmoxAccessTitle">What each cloud desktop may do</h3>
+      <p>Nothing is allowed until you tick it. Giving a desktop more asks for your password. Anyone who can open that desktop, and every program in it, can then do the same.</p>
+      <div id="proxmoxGrants"></div>
+    </div>
   </section>
   <section class="pane" id="myAccount" hidden>
     <h2>My account</h2>

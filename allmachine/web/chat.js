@@ -3,6 +3,7 @@
 const $=selector=>document.querySelector(selector);
 let groups=[], chosen=new URLSearchParams(location.search).get("group")||localStorage.getItem("allmachine-chat-group")||"general";
 let last=0, loaded=null, busy=false;
+let drawn="", asking=false, actions=[];
 function seen(){
   try{return JSON.parse(localStorage.getItem("allmachine-chat-seen"))||{};}catch{return {};}
 }
@@ -35,6 +36,111 @@ function origin(message){
   if(message.kind==="person")return message.name===message.origin?"person":"person "+message.origin;
   return (message.kind==="desktop"?"cloud desktop ":"computer ")+message.origin;
 }
+// The agents that answer in the open group. What is said about a request has
+// its own place, so that the next refresh does not take it away.
+const STATES={idle:"idle",working:"working",waiting:"in use in the app",offline:"offline"};
+function showAgents(){
+  $("#chatAgents").hidden=!$("#agentRows").children.length&&!$("#agentNote").children.length;
+}
+function note(error,...parts){
+  $("#agentNote").replaceChildren(...parts);
+  $("#agentNote").className=error?"error":"";
+  showAgents();
+}
+function enable(){
+  for(const action of actions)action.button.disabled=asking||action.off;
+}
+function agentButton(agent,label,off,run){
+  const button=el("button",label);
+  button.type="button";
+  button.setAttribute("aria-label",`${label}: ${agent.name}, ${origin(agent)}`);
+  button.onclick=run;
+  actions.push({button,off,key:JSON.stringify([agent.kind,agent.origin,agent.name,label])});
+  return button;
+}
+function mention(name){
+  const field=$("#chatText");
+  const at="@"+name;
+  if(!field.value.startsWith(at)||!/^(\s|$)/.test(field.value.slice(at.length)))field.value=at+" "+field.value;
+  field.focus();
+}
+function agentRow(agent){
+  const row=el("div",undefined,agent.state==="offline"?"agent offline":"agent");
+  const name=el("button",agent.name,"agent-name");
+  name.type="button";
+  name.title="Mention @"+agent.name;
+  name.onclick=()=>mention(agent.name);
+  row.append(name,el("span",origin(agent),"chat-origin"),el("span",STATES[agent.state]||agent.state,"agent-state"));
+  if(agent.missed)row.append(el("span","The computer did not answer.","agent-missed"));
+  if(agent.session){
+    const buttons=el("span",undefined,"agent-actions");
+    const away=agent.state==="offline";
+    buttons.append(
+      agentButton(agent,"Open session",away||agent.state==="working",()=>ask("open",agent)),
+      agentButton(agent,"New session",away,()=>ask("new",agent)));
+    row.append(buttons);
+  }
+  return row;
+}
+function doubles(list){
+  const names=new Map();
+  for(const agent of list.filter(agent=>agent.double)){
+    const key=agent.name.toLowerCase();
+    names.set(key,[...names.get(key)||[],agent]);
+  }
+  return [...names.values()].filter(same=>same.length>1).map(same=>{
+    const places=same.map(origin), end=places.pop();
+    const two=same.length===2;
+    return el("p",`${two?"Two":same.length} agents answer to @${same[0].name} here: ${places.join(", ")} and ${end}. ${two?"Both":"All of them"} run for each mention.`,"agent-double");
+  });
+}
+function drawAgents(list){
+  // Redrawn only for news, so that a button does not vanish under the pointer.
+  const now=JSON.stringify(list);
+  if(now===drawn)return;
+  drawn=now;
+  const held=actions.find(action=>action.button===document.activeElement)?.key;
+  actions=[];
+  const away=agent=>Number(agent.state==="offline");
+  $("#agentRows").replaceChildren(...[...list].sort((a,b)=>away(a)-away(b)).map(agentRow),...doubles(list));
+  enable();
+  actions.find(action=>action.key===held)?.button.focus();
+  showAgents();
+}
+function openedNote(agent,reply){
+  if(reply.command){
+    note(false,el("span",`Run this on ${origin(agent)}:`),el("code",reply.command));
+    return;
+  }
+  // Only an address on this site is followed.
+  if(!/^\/(?![\/\\])/.test(reply.url||""))throw new Error("The dashboard sent no usable address.");
+  window.open(reply.url,"_blank","noopener");
+  // A browser may hold back a window opened after a wait, and does not say so.
+  const link=el("a","Open it from here");
+  link.href=reply.url;
+  link.target="_blank";
+  link.rel="noopener";
+  note(false,el("span",`Opening ${agent.name}'s session on ${origin(agent)}. It appears there in a few seconds.`),link);
+}
+async function ask(op,agent){
+  const group=chosen;
+  note(false);
+  if(op==="new"&&!confirm(`Start a new session for ${agent.name} in ${group}? The old one stays in the agent's own history.`))return;
+  asking=true;
+  enable();
+  try{
+    const reply=await call("",{op,group,name:agent.name,kind:agent.kind,origin:agent.origin});
+    // What is said belongs to the group it was asked in.
+    if(group!==chosen)return;
+    if(op==="open")openedNote(agent,reply);
+    else note(false,el("span",`${agent.name} starts a new session at the next mention.`));
+  }catch(error){
+    if(group===chosen)note(true,el("span",error.message));
+  }finally{
+    asking=false;
+    enable();
+  }
+}
 function messageNode(message){
   const node=el("article",undefined,"chat-message"+(message.mine?" mine":"")+" from-"+message.kind);
   const head=el("div",undefined,"chat-head");
@@ -61,6 +167,10 @@ function drawGroups(){
   $("#chatTitle").textContent=chosen;
 }
 function choose(name){
+  if(name!==chosen){
+    note(false);
+    drawAgents([]);
+  }
   chosen=name;
   localStorage.setItem("allmachine-chat-group",name);
   loaded=null;
@@ -69,9 +179,13 @@ function choose(name){
 async function refresh(){
   if(busy)return;
   busy=true;
+  const group=chosen;
+  let gone=false;
   try{
-    const fresh=loaded!==chosen;
-    const reply=await call("?group="+encodeURIComponent(chosen)+(fresh?"&last=100":"&after="+last));
+    const fresh=loaded!==group;
+    const reply=await call("?group="+encodeURIComponent(group)+(fresh?"&last=100":"&after="+last));
+    // Another group was chosen meanwhile: this answer is not for it.
+    if(group!==chosen)return;
     groups=reply.groups;
     const box=$("#chatMessages");
     const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<60;
@@ -88,12 +202,18 @@ async function refresh(){
     read[chosen]=last;
     localStorage.setItem("allmachine-chat-seen",JSON.stringify(read));
     drawGroups();
+    drawAgents(reply.responders||[]);
     if(fresh||(atEnd&&reply.messages.length))box.scrollTop=box.scrollHeight;
     status("");
   }catch(error){
-    if(/No such group/.test(error.message)&&chosen!=="general"){busy=false;return choose("general");}
-    status(error.message,true);
-  }finally{busy=false;}
+    if(group!==chosen)return;
+    gone=/No such group/.test(error.message)&&chosen!=="general";
+    if(!gone)status(error.message,true);
+  }finally{
+    busy=false;
+    if(gone)choose("general");
+    else if(group!==chosen)refresh();
+  }
 }
 $("#chatForm").onsubmit=async event=>{
   event.preventDefault();

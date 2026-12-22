@@ -426,6 +426,23 @@ header a.button[hidden]{display:none}
 [data-theme=dark] .chat-new{color:#0f2a25}
 .chat-shell main{min-height:0;display:flex;flex-direction:column;padding:16px 24px;gap:10px}
 .chat-shell main h1{margin:0;font-size:19px;overflow-wrap:anywhere}
+/* The agents of a group, above its messages: a long list scrolls, what was asked stays in view. */
+#chatAgents{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;font-size:13px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#agentRows{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;max-height:22dvh;overflow:auto;padding:4px}
+.agent{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;overflow-wrap:anywhere}
+#agentRows button{padding:5px 10px;font-size:13px;max-width:100%}
+#agentRows .agent-name{border:0;background:transparent;padding:5px 4px;font-weight:650;text-decoration:underline dotted;text-underline-offset:3px}
+#agentRows .agent-name:hover{text-decoration-style:solid}
+#agentRows .offline .agent-name,.agent.offline{color:var(--quiet)}
+.agent-state{color:var(--quiet);font-size:12px}
+.agent-actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.agent-missed,#agentNote.error{color:#b3261e}
+[data-theme=dark] :is(.agent-missed,#agentNote.error){color:#ffc8b8}
+.agent-double{margin:0;overflow-wrap:anywhere}
+#agentNote{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;overflow-wrap:anywhere;padding:0 4px}
+#agentNote:empty{display:none}
+#agentNote code{user-select:all;max-width:100%;white-space:pre-wrap;padding:4px 8px;border:1px solid var(--line);border-radius:7px}
+#agentNote a{padding:4px 10px;font-size:13px}
 #chatMessages{flex:1;min-height:0;overflow:auto;display:grid;gap:8px;align-content:start}
 .chat-message{padding:9px 13px;border:1px solid var(--line);border-radius:11px;background:white;max-width:860px}
 [data-theme=dark] .chat-message{background:var(--panel)}

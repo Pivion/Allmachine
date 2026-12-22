@@ -29,7 +29,7 @@ def inherited(argument):
 def system_program(*path):
     """A program of Windows itself, by its full path, as the rest of the client finds it."""
     # This file is started by itself, and does not know the folder of the package.
-    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    sys.path.append(str(Path(__file__).absolute().parents[1]))
     from allmachine.worker import system_program
 
     return system_program(*path)

@@ -99,7 +99,7 @@
       <button class="primary">Save general settings</button>
     </form>
     <h3>Port tunnels by computer</h3>
-    <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here only where remote configuration was allowed on that computer.</p>
+    <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
     <p id="tunnelMachinesNone">No connected computer has port tunnels on or allows remote configuration.</p>
     <div id="tunnelMachines"></div>
     <h3>Open port tunnels</h3>
@@ -345,6 +345,7 @@
         <label class="check" id="startupRow"><input name="autostart" type="checkbox"><span id="startupLabel">Start at login</span></label>
       </div>
       <label class="limit-line">Command time limit<input name="timeout" value="1800" type="number" min="0" max="86400" required><small>seconds · 0 = no limit</small></label>
+      <div id="deviceTunnels" hidden></div>
       <div id="permissionsInstall">
         <h3>Dashboard permissions</h3>
         <div class="install-grid">

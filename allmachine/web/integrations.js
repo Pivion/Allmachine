@@ -63,11 +63,26 @@ function integrationControls(){
     (cli?(setup?"Starts a systemd user service where available. ":"")+"Use allmachine config-menu over SSH to manage this server.":
     "Run the command in a terminal on the Linux desktop. Find Allmachine in the application menu.");
 }
+let deviceTunnels=null;
 function integrationEditor(machine,device){
   editingDevice=machine||null;
   integrationForm.reset();
   installKind=device?.kind||"client";
   if(device)loadValues("#integrationForm",device.desired);
+  // Port tunnels sit with the machine's other services. They are the
+  // computer's own settings, changed by asking it while it is connected.
+  deviceTunnels=null;
+  const tunnelBox=$("#deviceTunnels");
+  tunnelBox.hidden=!device;
+  if(device){
+    const known=adminData.tunnels?.machines.find(item=>item.name===machine.id);
+    if(known?.known&&known.remote){
+      deviceTunnels=tunnelMachine(known,adminData.tunnels.catalog||[],true);
+      tunnelBox.replaceChildren(el("h3","Port tunnels"),deviceTunnels);
+    }else{
+      tunnelBox.replaceChildren(el("h3","Port tunnels"),el("small",!adminData.configuration.general.tunnel_access||adminData.configuration.general.tunnel_access==="off"?"Port tunnels are switched off for this server under Settings → General.":"Not available right now: the computer has to be online with client 0.16.0 or newer."));
+    }
+  }
   integrationControls();
   integrationDialog.showModal();
 }
@@ -90,6 +105,7 @@ integrationForm.onsubmit=async event=>{
   try{
     if(editingDevice){
       await request("device-config",{machine:editingDevice.id,op:"configure",settings:services});
+      if(deviceTunnels?.dataset.dirty)adminData.tunnels=await request("tunnel-config",{machine:editingDevice.id,settings:deviceTunnels.collect()});
       integrationDialog.close();
       await settings("Saved. Waiting for the client to apply changes.");
       return;

@@ -407,10 +407,12 @@ function tunnelInput(type,value,label,width){
   if(width)input.style.width=width;
   return input;
 }
-function tunnelMachine(machine,catalog){
-  const box=el("div",undefined,"tunnel-machine");
+// A computer's port tunnel settings. embedded: inside that machine's own
+// settings dialog, which has the heading and the Save button.
+function tunnelMachine(machine,catalog,embedded){
+  const box=el("div",undefined,embedded?"tunnel-rows":"tunnel-machine");
   box.dataset.machine=machine.name;
-  box.append(el("h4",machine.name));
+  if(!embedded)box.append(el("h4",machine.name));
   if(!machine.known){
     box.append(el("p","Publishes "+machine.offered+". Its client is older: update it to see and change more."));
     return box;
@@ -423,7 +425,7 @@ function tunnelMachine(machine,catalog){
   }
   const dirty=()=>{box.dataset.dirty="1";};
   const enabled=el("input");enabled.type="checkbox";enabled.checked=machine.enabled;enabled.onchange=dirty;
-  const toggle=el("label",undefined,"check");toggle.append(enabled,"Allow port tunnels on this computer");
+  const toggle=el("label",undefined,"check");toggle.append(enabled,embedded?"Port tunnels":"Allow port tunnels on this computer");
   box.append(toggle,el("small","Published ports: a port of this computer, and the public port others see it under."));
   const rows=el("div",undefined,"tunnel-rows");
   // The fields are kept here, so saving reads them without searching the page.
@@ -463,10 +465,14 @@ function tunnelMachine(machine,catalog){
   }
   if(!offers.length)takes.append(el("small","No other computer publishes a port."));
   box.append(takes);
+  box.collect=()=>({
+    enabled:enabled.checked,
+    publish:published.map(f=>({port:Number(f.port.value),public:Number(f.public.value||f.port.value),proto:f.proto.value,name:String(f.name.value).trim()})),
+    use:offers.filter(o=>o.tick.checked).map(o=>({machine:o.item.machine,public:o.item.public,proto:o.item.proto,local:Number(o.local.value)})),
+  });
+  if(embedded)return box;
   box.append(actionButton("Save "+machine.name,async()=>{
-    const publish=published.map(f=>({port:Number(f.port.value),public:Number(f.public.value||f.port.value),proto:f.proto.value,name:String(f.name.value).trim()}));
-    const use=offers.filter(o=>o.tick.checked).map(o=>({machine:o.item.machine,public:o.item.public,proto:o.item.proto,local:Number(o.local.value)}));
-    adminData.tunnels=await request("tunnel-config",{machine:machine.name,settings:{enabled:enabled.checked,publish,use}});
+    adminData.tunnels=await request("tunnel-config",{machine:machine.name,settings:box.collect()});
     delete box.dataset.dirty;
     renderTunnels(adminData.tunnels,true);
     status("Port tunnels of "+machine.name+" saved.");

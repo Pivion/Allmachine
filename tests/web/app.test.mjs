@@ -266,6 +266,40 @@ test("port tunnels are shown per computer and changed only where the computer al
   assert.notEqual(web.$("#tunnelMachines").children[1], beta);
 });
 
+test("a machine's Configure dialog holds its port tunnels beside the other services", async () => {
+  const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
+  web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
+  web.run("failure=e=>{throw e}; settings=async()=>{}");
+  const desired = {worker: true, metrics: true, commands: true, terminal: false, desktop: false, autostart: true, timeout: 1800};
+  const tunnels = {
+    catalog: [{machine: "alpha", public: 18080, proto: "tcp", name: "web"}],
+    machines: [{name: "beta", known: true, enabled: false, remote: true, offered: "none", publish: [], use: []}],
+    tunnels: [],
+  };
+  web.run("adminData={}");
+  Object.assign(web.run("adminData"), {tunnels, configuration: {general: {tunnel_access: "admin"}}});
+  web.run("integrationEditor")({id: "beta", name: "Beta"}, {kind: "client", desired});
+  const box = web.$("#deviceTunnels");
+  assert.equal(box.hidden, false);
+  assert.equal(box.children[0].textContent, "Port tunnels");
+  const block = box.children[1];
+  const toggle = block.children[0];
+  assert.match(toggle.textContent, /^Port tunnels$/);
+  // Nothing about tunnels is sent while they were not touched.
+  toggle.children[0].checked = true;
+  toggle.children[0].onchange();
+  const takes = block.children.filter(node => node.className === "tunnel-rows")[1];
+  takes.children[0].children[0].children[0].checked = true;
+  assert.equal(JSON.stringify(block.collect()), JSON.stringify({enabled: true, publish: [], use: [{machine: "alpha", public: 18080, proto: "tcp", local: 18080}]}));
+  assert.equal(block.dataset.dirty, "1");
+  // A computer that is away, or with an older client, cannot be asked.
+  web.run("integrationEditor")({id: "gone", name: "Gone"}, {kind: "client", desired});
+  assert.match(web.$("#deviceTunnels").children[1].textContent, /has to be online with client 0\.16\.0 or newer/);
+  // A new installation has no tunnels to set.
+  web.run("integrationEditor")();
+  assert.equal(web.$("#deviceTunnels").hidden, true);
+});
+
 test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');

@@ -1089,6 +1089,21 @@ def child_directory(parent, relative):
     root = Path(parent["path"])
     if local_folder(root) != parent["directory"]:
         raise ValueError("Approved parent has changed.")
+    if WINDOWS:
+        # By name here: every folder on the way has to be a plain folder, and
+        # the place Windows finally reaches has to be below the parent.
+        path = root
+        for part in relative.split("/"):
+            if any(c in part for c in ':*?"<>|') or part != part.rstrip(" ."):
+                raise ValueError("Choose an existing subfolder.")
+            path = path / part
+            info = os.lstat(path)
+            if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
+                raise ValueError("Links and junctions cannot be shared.")
+        resolved = os.path.normcase(os.path.realpath(path))
+        if not resolved.startswith(os.path.normcase(os.path.realpath(root)) + os.sep):
+            raise ValueError("Folder replaced.")
+        return path, local_folder(path)
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
     def mount(fd):

@@ -66,6 +66,7 @@ What the suite covers:
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
+| `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
 
@@ -149,6 +150,22 @@ python3 deploy/windows/devvm.py create windows-dev \
 `build` takes `~/.ssh/id_ed25519.pub` unless `--key FILE` names other public keys. It makes a random password for the account once and keeps it, with the ISO, in `~/.local/share/allmachine/windows-vm/`, readable by you only: the rendered answer file contains that password, so neither file belongs in the repository. The password is for the console and Remote Desktop; SSH takes keys only. `create` presses a key through the Proxmox API for the "Press any key to boot from CD" prompt, then waits for the guest agent to report an address, which takes 15 to 30 minutes. `C:\allmachine-setup.log` in the guest says what the setup did.
 
 The edition is installed with Microsoft's published generic key, which does not activate Windows. Give `--product-key` for another edition or your own key.
+
+
+## The Windows runtime
+
+The Windows installer normally sets up Python for the user and installs the client's packages from PyPI. Where a runtime is recorded in `WINDOWS_RUNTIME` in `allmachine/download.py`, it downloads one zip instead and needs neither: `deploy/windows/runtime/` builds, with PyInstaller, a `python.exe` and a `pythonw.exe` that carry Python, Qt and the other packages and behave like the interpreter's own for what the client uses (a script, `-c`, `-m`). They are unpacked to where the private environment would be, so the client, its helpers and its updates work unchanged.
+
+The client's own files are deliberately not in the runtime. They stay ordinary files from the server that issued the install command, and client updates keep replacing them; the runtime changes only when a dependency does.
+
+To publish one, start the `windows-runtime` workflow by hand with the next number. It builds on a Windows runner, checks that the result imports the packages and the client, and publishes a release `windows-runtime-<number>` with the zip. Its summary shows the two lines to record in `WINDOWS_RUNTIME`: the address and the SHA-256. The installer accepts no file with another SHA-256, so a published runtime is never replaced; a change gets the next number. If the file cannot be fetched, the installer falls back to Python. An installation made from Python earlier stays that way; one made from a runtime moves to a newer recorded runtime when the install command is run again.
+
+To build one locally on Windows, from the repository:
+
+```powershell
+pip install -r deploy/windows/runtime/requirements.txt
+python -m PyInstaller --noconfirm --distpath build/runtime --workpath build/work deploy/windows/runtime/allmachine.spec
+```
 
 ## Versions and the protocol
 

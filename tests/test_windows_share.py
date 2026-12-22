@@ -197,5 +197,33 @@ class WindowsServer(unittest.TestCase):
         self.assertEqual((self.base / "outside.txt").read_text(), "private")
 
 
+@unittest.skipUnless(WINDOWS, "Approved parents on Windows are checked on Windows")
+class ApprovedParents(unittest.TestCase):
+    def test_only_plain_subfolders_of_the_approved_parent_are_accepted(self):
+        from unittest.mock import patch
+
+        from allmachine import client
+
+        # Under the profile's Documents: temporary folders live in AppData,
+        # which is never shared.
+        base = Path.home() / "Documents" / ("allmachine-test-" + os.urandom(4).hex())
+        self.addCleanup(lambda: __import__("shutil").rmtree(base, ignore_errors=True))
+        root = base / "Work"
+        (root / "team" / "project").mkdir(parents=True)
+        outside = base / "Private"
+        outside.mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "door"), str(outside)], capture_output=True, check=True)
+        parent = dict(path=str(root), directory=client.local_folder(root))
+        path, directory = client.child_directory(parent, "team/project")
+        self.assertEqual(path, root / "team" / "project")
+        self.assertEqual(directory, client.local_folder(root / "team" / "project"))
+        for bad in ("door", "missing", "team/../team", "team/project:stream", "team/project."):
+            with self.assertRaises((ValueError, OSError), msg=bad):
+                client.child_directory(parent, bad)
+        # A parent swapped for another folder is no longer the approved one.
+        with patch.dict(parent, directory=[1, 2]), self.assertRaises(ValueError):
+            client.child_directory(parent, "team")
+
+
 if __name__ == "__main__":
     unittest.main()

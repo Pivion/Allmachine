@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import platform
+import re
 import textwrap
 from functools import lru_cache
 from pathlib import Path
@@ -333,7 +334,7 @@ def install_script(kind, payload, config=None, approved=False):
     instead of being typed there.
     """
     if kind == "windows":
-        return windows_install_script(payload, config)
+        return windows_install_script(payload, config, WINDOWS_RUNTIME)
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     stage = (
@@ -399,13 +400,28 @@ install_allmachine
 """
 
 
-def windows_install_script(payload, config=None):
+# The published Windows runtime: a Python with everything the client needs,
+# built by .github/workflows/windows-runtime.yml from deploy/windows/runtime/.
+# With one recorded here, a Windows PC needs no Python and installs nothing
+# from PyPI; the client's own files still come from this server. None means
+# the installer sets up Python and the packages itself, which it also does
+# where the runtime cannot be fetched.
+WINDOWS_RUNTIME = None
+
+
+def windows_install_script(payload, config=None, runtime=None):
     """The same installation for Windows, as a PowerShell script.
 
     Per user, without administrator rights: the client goes to
     %LOCALAPPDATA%\\Allmachine with a Python environment of its own. All
     bytes are verified before anything is unpacked.
     """
+    runtime = runtime or dict(url="", sha256="")
+    if runtime["url"] and (
+        not re.fullmatch(r"https://[A-Za-z0-9._~/-]+", runtime["url"])
+        or not re.fullmatch(r"[0-9a-f]{64}", runtime["sha256"])
+    ):
+        raise ValueError("The Windows runtime needs an HTTPS address and a SHA-256.")
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     profile = ""
@@ -430,8 +446,9 @@ function Install-Allmachine {{
         foreach ($exe in $found) {{ if (Test-Python $exe) {{ return $exe }} }}
         return $null
     }}
-    $python = Find-Python
-    if (-not $python) {{
+    function Get-Python {{
+        $python = Find-Python
+        if ($python) {{ return $python }}
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {{
             throw 'Install Python 3.11 or newer from python.org, then copy a fresh install command.'
         }}
@@ -439,6 +456,39 @@ function Install-Allmachine {{
         winget install --id Python.Python.3.12 -e --source winget --scope user --silent --accept-package-agreements --accept-source-agreements | Out-Null
         $python = Find-Python
         if (-not $python) {{ throw 'Python could not be installed. Install Python 3.11 or newer, then copy a fresh install command.' }}
+        return $python
+    }}
+    function Install-Runtime($app, $work) {{
+        # The ready-made runtime, where one is published: no Python, no PyPI.
+        # False when it cannot be had, and the installer sets up Python itself.
+        $url = '{runtime["url"]}'
+        $want = '{runtime["sha256"]}'
+        $scripts = Join-Path $app 'venv\\Scripts'
+        $mark = Join-Path $app 'venv\\runtime.txt'
+        if (-not $url) {{ return $false }}
+        # An environment made from Python earlier stays what it is.
+        if ((Test-Path (Join-Path $scripts 'python.exe')) -and -not (Test-Path $mark)) {{ return $false }}
+        if ((Test-Path $mark) -and ((Get-Content $mark -TotalCount 1) -eq $want)) {{ return $true }}
+        try {{
+            Write-Host 'Downloading the Allmachine runtime.'
+            $zip = Join-Path $work 'runtime.zip'
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $want) {{ throw 'The runtime download is not the published one.' }}
+            $fresh = Join-Path $work 'runtime'
+            Expand-Archive -Path $zip -DestinationPath $fresh
+            if (-not (Test-Path (Join-Path $fresh 'python.exe'))) {{ throw 'The runtime is incomplete.' }}
+        }} catch {{
+            if (Test-Path $mark) {{ throw }}
+            Write-Host ('The runtime could not be fetched: ' + $_.Exception.Message)
+            return $false
+        }}
+        if (Test-Path $scripts) {{
+            try {{ Remove-Item $scripts -Recurse -Force }} catch {{ throw 'Quit Allmachine first, then run the install command again.' }}
+        }}
+        New-Item -ItemType Directory -Force -Path (Join-Path $app 'venv') | Out-Null
+        Move-Item $fresh $scripts
+        Set-Content -Path $mark -Value $want -Encoding ascii
+        return $true
     }}
     $payload = @'
 {encoded}'@
@@ -459,13 +509,16 @@ function Install-Allmachine {{
             if (Test-Path (Join-Path $source $name)) {{ Copy-Item (Join-Path $source $name) $app -Force }}
         }}
         $own = Join-Path $app 'venv\\Scripts\\python.exe'
-        if (-not (Test-Path $own)) {{
-            Write-Host 'Setting up Qt for Python in a private environment.'
-            & $python -m venv (Join-Path $app 'venv')
-            if ($LASTEXITCODE -ne 0) {{ throw 'The Python environment could not be created.' }}
+        if (-not (Install-Runtime $app $work)) {{
+            if (-not (Test-Path $own)) {{
+                $python = Get-Python
+                Write-Host 'Setting up Qt for Python in a private environment.'
+                & $python -m venv (Join-Path $app 'venv')
+                if ($LASTEXITCODE -ne 0) {{ throw 'The Python environment could not be created.' }}
+            }}
+            & $own -m pip install --quiet --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1' 'terminado==0.19.0' 'paramiko==5.1.0'
+            if ($LASTEXITCODE -ne 0) {{ throw 'Qt for Python could not be installed. Check the internet connection and try again.' }}
         }}
-        & $own -m pip install --quiet --disable-pip-version-check 'PySide6-Essentials>=6.6,<7' 'websockets==15.0.1' 'terminado==0.19.0' 'paramiko==5.1.0'
-        if ($LASTEXITCODE -ne 0) {{ throw 'Qt for Python could not be installed. Check the internet connection and try again.' }}
         $windowed = Join-Path $app 'venv\\Scripts\\pythonw.exe'
         $shell = New-Object -ComObject WScript.Shell
         $link = $shell.CreateShortcut((Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Allmachine.lnk'))
@@ -474,6 +527,11 @@ function Install-Allmachine {{
         $link.WorkingDirectory = $app
         $link.Description = 'Allmachine'
         $link.Save()
+        # A folder Windows already searches for commands, in this user's profile.
+        $command = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\allmachine.cmd'
+        if (Test-Path (Split-Path $command)) {{
+            Set-Content -Path $command -Encoding ascii -Value ('@"' + $own + '" "' + (Join-Path $app 'run.py') + '" %*')
+        }}
         Write-Host 'Installed Allmachine in your Start menu.'
         $profile64 = '{profile}'
         Push-Location $app

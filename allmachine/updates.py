@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.13.1"
+VERSION = "0.14.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.14.0",
+        (
+            "Windows: an allmachine command (status, start, show, restart, quit, update) talks to the running client.",
+            "Windows: approved parents, so a dashboard administrator can share subfolders you allowed, and configuration from the dashboard where you allowed it.",
+            "Windows: the Remote desktop page no longer offers to install VNC tools, which are not needed there.",
+        ),
+    ),
     (
         "0.13.1",
         (

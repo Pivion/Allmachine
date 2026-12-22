@@ -36,3 +36,5 @@ The Linux client installs or uses these on the computer it runs on:
 | [TigerVNC](https://github.com/TigerVNC/tigervnc) | Optional screen sharing: the distribution's package, or on Wayland the modified build the server provides | GPL 2.0 or later (*per upstream*) |
 | [Terminado](https://github.com/jupyter/terminado) and Tornado | Optional remote terminal | BSD 2-Clause and Apache 2.0 (*per upstream*) |
 | SSHFS and FUSE | Optional folder mounts | GPL 2.0 and LGPL 2.1 (*per upstream*) |
+
+The Windows client uses the same Python packages, [pywinpty](https://github.com/andfoy/pywinpty) (MIT) for the terminal, and for folders [WinFsp](https://github.com/winfsp/winfsp) and [SSHFS-Win](https://github.com/winfsp/sshfs-win), which the user installs. Where a Windows runtime is published (`windows-runtime-<number>` releases), that one download redistributes Python (PSF licence) and the packages above unmodified, built with [PyInstaller](https://pyinstaller.org/) (GPL 2.0 with an exception that covers what it builds). Qt and PySide6 are in it as separate library files that can be replaced, and each package's licence file is inside the download.

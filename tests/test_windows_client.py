@@ -281,6 +281,72 @@ class PortableClient(unittest.TestCase):
                 updates.install("https://work.example.org", info, base)
             self.assertEqual((base / "allmachine" / "client.py").read_text(), "NEW = 2\n")
 
+    def test_the_windows_command_explains_itself_and_reports_a_stopped_client(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import linux
+
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder)
+            for argv, code, text in (
+                (["help"], 0, "Usage: allmachine COMMAND"),
+                (["nonsense"], 2, "Usage: allmachine COMMAND"),
+                (["status", "extra"], 2, "Usage"),
+                (["status"], 1, "not running"),
+                (["quit"], 1, "not running"),
+            ):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(linux.windows_cli(argv, config, config), code, argv)
+                self.assertIn(text, out.getvalue())
+            self.assertIsNone(linux.windows_ask(config, "status"))
+            # Asking for the window only leaves a note the client looks for.
+            with contextlib.redirect_stdout(io.StringIO()):
+                linux.windows_cli(["show"], config, config)
+            self.assertTrue((config / "show-window").exists())
+
+    def test_the_local_command_channel_needs_the_accounts_token(self):
+        import json
+        import socket
+        import threading
+        import types
+
+        from allmachine import linux
+
+        server = socket.socket(socket.AF_INET)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        asked = []
+
+        class Pending:
+            def put(self, item):
+                run, request = item
+                asked.append(request)
+                run(request)
+
+        window = types.SimpleNamespace(
+            closing=False, pending=Pending(), local_command=lambda request: dict(answer=request["op"])
+        )
+        threading.Thread(target=linux.listen_local, args=(window, server, "t" * 64), daemon=True).start()
+        self.addCleanup(server.close)
+
+        def ask(**message):
+            with socket.create_connection(server.getsockname(), 5) as sock:
+                sock.settimeout(5)
+                sock.sendall(json.dumps(message).encode())
+                sock.shutdown(socket.SHUT_WR)
+                return sock.makefile("rb").read()
+
+        self.assertEqual(ask(op="status"), b"")
+        self.assertEqual(ask(op="status", token="wrong"), b"")
+        self.assertEqual(asked, [])
+        self.assertEqual(json.loads(ask(op="status", token="t" * 64)), dict(answer="status"))
+        # The token is taken out before the command reaches the client.
+        self.assertEqual(asked, [dict(op="status")])
+
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client
 

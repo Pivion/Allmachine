@@ -213,9 +213,8 @@ test("the Windows option gives a PowerShell command and leaves out what Windows 
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
   web.run('installKind="windows";integrationControls()');
   assert.equal(web.$("#guiOnly").hidden, false);
-  // Updates can be requested from the dashboard; configuration not yet.
+  // Configuration and updates from the dashboard can be allowed, as on Linux.
   assert.equal(web.$("#permissionsInstall").hidden, false);
-  assert.equal(web.$("#remoteConfigRow").hidden, true);
   assert.equal(web.$("#integrationDownload").hidden, true);
   assert.equal(web.$("#startupLabel").textContent, "Start when signing in to Windows");
   assert.match(web.$("#installHelp").textContent, /PowerShell/);

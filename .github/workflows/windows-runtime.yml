@@ -1,0 +1,69 @@
+# Builds the Windows runtime: a Python with everything the Windows client
+# needs, so a PC installs the client without Python and without PyPI.
+#
+# Started by hand, and only when the client's dependencies change: the
+# client's own files are not in the runtime and keep coming from the server.
+# It publishes a release "windows-runtime-<number>" holding one zip and prints
+# its address and SHA-256. Record both in WINDOWS_RUNTIME in
+# allmachine/download.py; installers then fetch that file and accept nothing
+# with another SHA-256. See "The Windows runtime" in docs/development.md.
+name: windows-runtime
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: "Number of this runtime, one more than the last (1, 2, ...)"
+        required: true
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r deploy/windows/runtime/requirements.txt
+      - name: Build
+        run: python -m PyInstaller --noconfirm --distpath build/runtime --workpath build/work deploy/windows/runtime/allmachine.spec
+      - name: Check that it runs the client's files
+        run: |
+          build/runtime/Scripts/python.exe -I -c "import PySide6.QtWidgets, websockets.sync.client, terminado, paramiko, winpty"
+          build/runtime/Scripts/python.exe -c "from allmachine import client, linux, updates; print('client', updates.VERSION)"
+      - name: Pack
+        id: pack
+        shell: pwsh
+        run: |
+          $zip = "allmachine-windows-runtime-${{ inputs.number }}.zip"
+          Compress-Archive -Path build/runtime/Scripts/* -DestinationPath $zip
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+      - name: Refuse to replace a published runtime
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "windows-runtime-${{ inputs.number }}" >/dev/null 2>&1; then
+            echo "Runtime ${{ inputs.number }} is already published; installers pin its SHA-256. Use the next number." >&2
+            exit 1
+          fi
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="windows-runtime-${{ inputs.number }}"
+          gh release create "$tag" "${{ steps.pack.outputs.zip }}" --latest=false --target "$GITHUB_SHA" \
+            --title "Windows runtime ${{ inputs.number }}" \
+            --notes "Python and the packages the Windows client needs. Fetched by the installer, which checks its SHA-256: ${{ steps.pack.outputs.sha }}"
+          {
+            echo "Record in allmachine/download.py:"
+            echo '```python'
+            echo "WINDOWS_RUNTIME = dict("
+            echo "    url=\"https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/${{ steps.pack.outputs.zip }}\","
+            echo "    sha256=\"${{ steps.pack.outputs.sha }}\","
+            echo ")"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

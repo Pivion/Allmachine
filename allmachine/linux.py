@@ -217,8 +217,13 @@ def install_command():
     return command
 
 
-def listen_local(window, server):
-    """Serve one small request at a time from the same Linux UID."""
+def listen_local(window, server, token=None):
+    """Serve one small request at a time from the same account.
+
+    On Linux the caller is known by the user the socket reports. On Windows
+    it shows a token only this account's settings folder holds.
+    """
+    import hmac
     import struct
 
     while not window.closing:
@@ -228,15 +233,20 @@ def listen_local(window, server):
             return
         with connection:
             try:
-                credentials = connection.getsockopt(
-                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
-                )
-                if struct.unpack("3i", credentials)[1] != os.getuid():
-                    continue
+                if token is None:
+                    credentials = connection.getsockopt(
+                        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                    )
+                    if struct.unpack("3i", credentials)[1] != os.getuid():
+                        continue
                 connection.settimeout(4)
                 with connection.makefile("rb") as stream:
                     command = json.loads(stream.read(16385))
                 if not isinstance(command, dict):
+                    continue
+                if token is not None and not hmac.compare_digest(
+                    str(command.pop("token", "")), token
+                ):
                     continue
                 result = {}
                 ready = threading.Event()
@@ -264,8 +274,25 @@ def start_control(window):
     import stat
 
     if client.WINDOWS:
-        # The local command line talks to the window over a Unix socket,
-        # which has no counterpart here yet.
+        # No Unix socket here: a port on this computer only, and a token kept
+        # in the account's own settings folder for whoever may use it.
+        server = socket.socket(socket.AF_INET)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        token = secrets.token_hex(32)
+        record = window.path.parent / "control.json"
+        client.private_json(
+            record, dict(port=server.getsockname()[1], token=token, pid=os.getpid())
+        )
+        threading.Thread(
+            target=listen_local, args=(window, server, token), daemon=True
+        ).start()
+
+        def close_windows():
+            server.close()
+            record.unlink(missing_ok=True)
+
+        W.QApplication.instance().aboutToQuit.connect(close_windows)
         return
 
     path = window.path.parent / "desktop.sock"
@@ -1321,9 +1348,7 @@ class Window(W.QWidget if W else object):
         self.remove = button("Forget", self.forget)
         self.local_btn = button("Add local folder", self.add_folder)
         self.publish_btn = button("Share folder", self.change_publication)
-        # Approved parents belong to dashboard configuration, which the
-        # Windows client does not take yet.
-        self.parents_button.setVisible(not client.WINDOWS)
+
         self.publish_note = text("", "subtle")
         self.open_root = button("Open location", self.open_location)
         p.addWidget(self.publish_note)
@@ -3025,6 +3050,8 @@ class Window(W.QWidget if W else object):
         p.addWidget(self.tool_check)
         self.check_btn = button("Run checks", self.check_desktop)
         self.vnc_btn = button("Install VNC tools", self.setup_vnc)
+        # Nothing to install on Windows: the client serves the screen itself.
+        self.vnc_btn.setVisible(not client.WINDOWS)
         self.forget_display_btn = button("Forget display", self.forget_display)
         self.forget_display_btn.setToolTip(
             "Sharing pauses while you clear the saved COSMIC display."
@@ -4192,8 +4219,80 @@ class Window(W.QWidget if W else object):
         W.QApplication.quit()
 
 
+WINDOWS_COMMANDS = dict(
+    status="Show whether the client runs and what it is doing",
+    start="Start the client if it is not running",
+    show="Bring the client's window to the front",
+    restart="Restart the client",
+    quit="Stop the client",
+    update="Check for a newer client and install it",
+)
+
+
+def windows_ask(folder, op):
+    """Send one command to the running client. None when it is not running."""
+    try:
+        record = json.loads((folder / "control.json").read_text())
+        with socket.create_connection(("127.0.0.1", int(record["port"])), 5) as sock:
+            sock.settimeout(45)
+            sock.sendall(json.dumps(dict(op=op, token=record["token"])).encode())
+            sock.shutdown(socket.SHUT_WR)
+            with sock.makefile("rb") as stream:
+                return json.loads(stream.read(65536) or b"{}")
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def windows_cli(argv, base, folder):
+    """The allmachine command on Windows: a few words to the running client."""
+    action = argv[0] if argv else "help"
+    if action not in WINDOWS_COMMANDS or len(argv) > 1:
+        print("Usage: allmachine COMMAND\n")
+        for name, text_ in WINDOWS_COMMANDS.items():
+            print(f"  {name:<8} {text_}")
+        return 0 if action in ("help", "-h", "--help") else 2
+    if action == "start":
+        if windows_ask(folder, "status"):
+            print("Allmachine is already running.")
+            return 0
+        subprocess.Popen(
+            [sys.executable.replace("python.exe", "pythonw.exe"), str(base / "run.py")],
+            cwd=str(base),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        print("Allmachine started.")
+        return 0
+    if action == "show":
+        (folder / "show-window").touch()
+        print("Asked the client to show its window.")
+        return 0
+    reply = windows_ask(folder, dict(quit="stop").get(action, action))
+    if reply is None:
+        print("Allmachine is not running. Start it with: allmachine start")
+        return 1
+    if "error" in reply:
+        print(reply["error"])
+        return 1
+    if action == "status":
+        on = lambda value: "on" if value else "off"  # noqa: E731
+        print("Allmachine", updates.VERSION, "is running.")
+        print("Signed in as:", reply.get("signed_in_as") or "nobody")
+        print("Agent presence:", on(reply.get("worker")), "| terminal:", on(reply.get("terminal")), "| remote desktop:", on(reply.get("desktop")))
+        print("Connected folders:", ", ".join(reply.get("mounted") or []) or "none")
+        print("Shared from this PC:", ", ".join(reply.get("sharing") or []) or "none")
+    else:
+        print(dict(restart="Restarting.", quit="Stopping.", update="Checking for an update; the client restarts if there is one.")[action])
+    return 0
+
+
 def run():
     base = Path(__file__).resolve().parents[1]
+    if client.WINDOWS and len(sys.argv) > 1:
+        # Anything after the program's name is a command for the running client.
+        raise SystemExit(windows_cli(sys.argv[1:], base, client.config_dir()))
     site = json.loads((base / "site.json").read_text())
     folder = client.config_dir()
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)

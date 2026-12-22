@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgl1 libegl1 libxkbcommon0 libdbus-1-3 libfontconfig1 xorriso
       - name: Lint
-        run: ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container tests
+        run: ruff check --isolated --select E4,E7,E9,F,I,B allmachine deploy/container deploy/windows/runtime/entry.py tests
       - name: Dashboard scripts parse
         run: for file in allmachine/web/*.js; do node --check "$file"; done
       - name: Dashboard script tests

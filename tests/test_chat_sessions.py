@@ -522,6 +522,9 @@ else:
     write(path, dict(type="event_msg", payload=dict(type="task_started", turn_id=a)),
           dict(type="response_item", payload=dict(type="message", role="user", content=[dict(type="input_text", text=prompt)])))
     print(json.dumps(dict(type="thread.started", thread_id=session)), flush=True)
+if mode == "held":  # it read the prompt, and something it did says what a refusal says
+    fail("already has an active writer", 1)
+
 def app_turn():  # an app that still shows the session as it was goes on from there
     if claude:
         write(path, dict(type="user", uuid="b1", parentUuid=old[-1]["uuid"], message=dict(role="user", content="app")),

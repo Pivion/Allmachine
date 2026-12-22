@@ -2019,7 +2019,8 @@ class ChatResponder:
 
     def _hand_over(self, group, record, prompt, until, size):
         """Give a mention to the app that has the session open, which had this size
-        when the app was last known to do nothing."""
+        when the app was last known to do nothing. How it went, and the answer; None
+        where the run was no refusal."""
 
         def keep(client=None, queued=None):
             """Have the record say what may be waiting in the app."""
@@ -2033,6 +2034,8 @@ class ChatResponder:
                 raise OSError("the session's record could not be saved")
 
         use = self._look(self.agent, record["id"])
+        if use and len(use.chats) > record["running"]["chats"]:
+            return None, ""  # The agent did read it, and must not be given it twice.
         if not use or self.looks[record["id"]][2][1] != size:
             return "not taken", ""  # The app is at work.
         self.out(f"[{group}] the session is open in the app: handing the mention over.")

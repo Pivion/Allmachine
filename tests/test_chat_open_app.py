@@ -364,6 +364,14 @@ class OpenApp(Responding):
             self.assertEqual(self.answers(), ["turn 1", f"(The command ended with status {status}.)"])
             self.assertEqual(self.lines("servers.jsonl"), [])
 
+    def test_a_run_that_read_the_prompt_was_not_refused(self):
+        self.begin("answers")
+        self.writer.unlink()
+        os.environ["FAKE"] = "held"
+        self.run_responder(self.says("@codex b"), nothing, lambda: self.later(61), nothing)
+        self.assertEqual(self.answers(), ["turn 1", "(The command ended with status 1.)"])
+        self.assertEqual((len(self.calls()), self.lines("servers.jsonl")), (2, []))
+
     def test_claude_is_never_handed_over(self):
         self.name, self.command = "claude", "claude -p"
         self.run_responder(self.says("@claude a"))

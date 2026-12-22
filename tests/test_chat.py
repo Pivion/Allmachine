@@ -9,6 +9,7 @@ import threading
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
@@ -110,6 +111,147 @@ class Store(unittest.TestCase):
         from allmachine.accounts import transaction
 
         return transaction(self.chat.path)
+
+    def report(self, name="claude", kind="desktop", origin="main", **more):
+        body = dict(op="responder", agent="claude", sessions=["website"], app=True, **{"as": name})
+        return self.chat.handle(dict(body, **more), kind, origin)["requests"]
+
+    def clock(self):
+        """The chat's own clock, moved by hand."""
+        self.now = 1000.0
+        self.chat.clock = lambda: self.now
+
+    def test_a_responder_is_known_while_it_reports(self):
+        self.clock()
+        self.assertEqual(self.report(), [])
+        self.assertEqual(
+            self.chat.responders("website"),
+            [dict(name="claude", kind="desktop", origin="main", agent="claude", state="idle",
+                  session=True, app=True, missed=False, double=False)],
+        )
+        self.assertIs(self.chat.responders("general")[0]["session"], False)
+        self.report(activity={"website": "working", "general": "waiting", "gone": "working"})
+        self.assertEqual(self.chat.responders("website")[0]["state"], "working")
+        self.assertEqual(self.chat.responders("general")[0]["state"], "waiting")
+        self.now += 30
+        self.assertEqual(self.chat.responders("website")[0]["state"], "working")
+        self.now += 1
+        self.assertEqual(self.chat.responders("website")[0]["state"], "offline")
+        self.now += 3600
+        self.assertEqual(self.chat.responders("website"), [])
+        # Only the groups it names, or every group when it names none.
+        self.report(groups=["engine", "gone"])
+        self.assertEqual(self.chat.responders("website"), [])
+        self.assertEqual(len(self.chat.responders("engine")), 1)
+        self.report("codex", "machine", "pc", agent=None)
+        self.report("Zed", "machine", "pc")
+        self.report("codex", "machine", "abc")
+        self.assertEqual(
+            [(r["name"], r["origin"]) for r in self.chat.responders("engine")],
+            [("Zed", "pc"), ("claude", "main"), ("codex", "abc"), ("codex", "pc")],
+        )
+
+    def test_a_request_reaches_the_responder_once(self):
+        self.clock()
+        self.report()
+        ask = self.chat.ask_responder
+        ask("website", "claude", "desktop", "main", "open")
+        ask("website", "claude", "desktop", "main", "open")
+        ask("website", "claude", "desktop", "main", "new")
+        # A newer report replaces the old one and keeps what is waiting.
+        self.assertEqual(
+            self.report(), [dict(group="website", op="open"), dict(group="website", op="new")]
+        )
+        self.assertEqual(self.report(), [])
+        ask("website", "claude", "desktop", "main", "open")
+        self.now += 31
+        self.assertIs(self.chat.responders("website")[0]["missed"], True)
+        self.assertIs(self.chat.responders("general")[0]["missed"], False)
+        self.assertEqual(self.report(), [])
+        self.now += 28
+        self.report()
+        self.assertIs(self.chat.responders("website")[0]["missed"], True)
+        self.now += 2
+        self.assertIs(self.chat.responders("website")[0]["missed"], False)
+
+    def test_asking_needs_the_responder_and_a_free_session(self):
+        self.clock()
+        ask = self.chat.ask_responder
+        self.report(groups=["website"], sessions=[])
+        for group, name, origin in (("engine", "claude", "main"), ("website", "Claude", "main"),
+                                    ("website", "claude", "other"), ("nowhere", "claude", "main")):
+            self.refused(404, ask, group, name, "desktop", origin, "new")
+        for op in ("open", "new"):
+            self.refused(409, ask, "website", "claude", "desktop", "main", op)
+        self.report(activity={"website": "working"})
+        self.assertEqual(self.refused(409, ask, "website", "claude", "desktop", "main", "open"),
+                         "Wait for the answer first.")
+        ask("website", "claude", "desktop", "main", "new")
+        self.report(activity={"website": "waiting"})
+        ask("website", "claude", "desktop", "main", "open")
+        self.now += 31
+        for op in ("open", "new"):
+            self.refused(409, ask, "website", "claude", "desktop", "main", op)
+
+    def test_a_report_speaks_only_for_its_own_origin(self):
+        self.report(origin="main")
+        self.report(kind="machine", origin="main")
+        self.report(kind="machine", origin="pc")
+        self.assertEqual(len(self.chat.responders("website")), 3)
+        self.chat.ask_responder("website", "claude", "machine", "pc", "open")
+        self.assertEqual(self.report(origin="main"), [])
+        self.assertEqual(self.report(kind="machine", origin="main"), [])
+        self.assertEqual(self.report(kind="machine", origin="pc"), [dict(group="website", op="open")])
+
+    def test_reports_are_bounded_and_checked(self):
+        for n in range(16):
+            self.report(f"a{n}")
+        self.refused(409, self.report, "one-more")
+        self.report("a0")
+        self.report("one-more", "machine", "pc")
+        for bad in (
+            dict(agent="gemini"), dict(agent=1), dict(app="yes"), dict(sessions="website"),
+            dict(sessions=[1]), dict(sessions=None), dict(groups="website"), dict(groups=["../x"]),
+            dict(groups=["x"] * 1001), dict(activity=[]), dict(activity={"website": "sleeping"}),
+            dict(activity={"../x": "working"}), dict(activity={"website": []}),
+            dict(session="0f8e"), dict(session_id="0f8e"),
+        ):
+            with self.subTest(bad=bad):
+                self.refused(400, lambda bad=bad: self.report("a0", **bad))
+        for name in ("x" * 41, "x" + " " * 40, "", " ", "a\nb", "a\n", None, 3):
+            self.refused(400, self.report, name)
+        # What carries the request to the server is no part of the report.
+        self.report("a0", action="chat", desktop_id="main")
+        self.report("a0", "machine", "pc", machine="pc")
+        self.refused(400, lambda: self.report("a0", machine="pc"))
+
+    def test_a_person_cannot_report_and_an_agent_cannot_ask(self):
+        self.report()
+        self.refused(400, lambda: self.report(kind="person", origin="owner"))
+        for op in ("open", "new"):
+            for kind in ("desktop", "machine"):
+                body = dict(op=op, group="website", name="claude", kind="desktop", origin="main")
+                self.refused(400, self.chat.handle, body, kind, "main")
+        self.assertEqual(self.report(), [])
+
+    def test_two_running_responders_of_one_name_are_marked(self):
+        self.clock()
+        double = lambda group: [r["double"] for r in self.chat.responders(group)]  # noqa: E731
+        self.report("claude")
+        self.report("claude")
+        self.assertEqual(double("website"), [False])
+        self.report("Claude", "machine", "pc", groups=["website"])
+        self.assertEqual(double("website"), [True, True])
+        self.assertEqual(double("general"), [False])
+        self.now += 31
+        self.report("claude")
+        self.assertEqual(double("website"), [False, False])
+
+    def test_reports_are_not_messages(self):
+        for _ in range(40):
+            self.report()
+        self.assertEqual(self.chat.read(after=0)["messages"], [])
+        self.chat.post("general", "a", "desktop", "main", "hello")
 
     def test_switched_off_means_off_for_everyone(self):
         self.sites.general["chat_access"] = "off"
@@ -399,6 +541,111 @@ class Doors(unittest.TestCase):
         self.assertIs(viewer.get("/api/state").json()["can_chat"], False)
         self.post("chat", dict(op="post", group="general", text="hello"), 403, viewer)
 
+    def report(self, name="claude", origin="testpc", **more):
+        body = dict(op="responder", agent="claude", sessions=["general"], app=True, **{"as": name})
+        if origin == "testpc":
+            return self.machine(dict(body, **more))["requests"]
+        jobs = self.app.state.queue.agents
+        return jobs.request(
+            self.app.state.queue, dict(body, action="chat", desktop_id=origin, **more)
+        )["requests"]
+
+    def ask(self, op, code=200, origin="main", name="claude", who=None, group="general"):
+        kind = "machine" if origin == "testpc" else "desktop"
+        body = dict(op=op, group=group, name=name, kind=kind, origin=origin)
+        return self.post("chat", body, code, who)
+
+    def account(self, name, role):
+        client = self.enterContext(TestClient(self.app, base_url=URL))
+        cred = dict(name=name, password="test-only-credential")
+        self.post("manage", dict(cred, op="create", role=role))
+        self.post("login", cred, who=client)
+        return client
+
+    def test_the_chat_reply_lists_the_responders(self):
+        self.report()
+        self.report(origin="main", activity={"general": "working"})
+        reply = self.admin.get("/api/chat?group=general&after=0").json()
+        self.assertEqual(
+            [(r["name"], r["kind"], r["origin"], r["state"]) for r in reply["responders"]],
+            [("claude", "desktop", "main", "working"), ("claude", "machine", "testpc", "idle")],
+        )
+        self.assertNotIn("responders", self.admin.get("/api/chat").json())
+        self.assertNotIn("responders", self.machine(dict(op="read", group="general")))
+
+    def test_opening_leads_to_the_desktop_or_names_the_command(self):
+        command = dict(command="allmachine chat open claude general")
+        self.report(origin="main")
+        self.assertEqual(self.ask("open"), dict(url="/desktop/"))
+        self.assertEqual(self.report(origin="main"), [dict(group="general", op="open")])
+        self.assertEqual(self.ask("new"), {})
+        self.assertEqual(self.report(origin="main"), [dict(group="general", op="new")])
+        # No app there, a desktop there is none of, or one this account may not open.
+        self.report(origin="main", app=False)
+        self.assertEqual(self.ask("open"), command)
+        self.assertEqual(self.report(origin="main", app=False), [])
+        self.report(origin="design")
+        self.assertEqual(self.ask("open", origin="design"), command)
+        self.assertEqual(self.report(origin="design"), [])
+        self.report(origin="main")
+        operator = self.account("operator", "operator")
+        self.app.state.queue.sites.general["desktop_access"] = "admin"
+        self.assertEqual(self.ask("open", who=operator), command)
+        self.assertEqual(self.report(origin="main"), [])
+        # Names that mean something to a shell are quoted.
+        self.report("a;b", origin="design")
+        self.assertEqual(
+            self.ask("open", origin="design", name="a;b"),
+            dict(command="allmachine chat open 'a;b' general"),
+        )
+
+    def test_opening_on_a_computer_needs_its_remote_desktop(self):
+        command = dict(command="allmachine chat open claude general")
+        screens = self.app.state.queue.screens
+        self.report()
+        self.assertEqual(self.ask("open", origin="testpc"), command)
+        screens["testpc"] = types.SimpleNamespace(viewing=True)
+        self.assertEqual(self.ask("open", origin="testpc"), command)
+        screens["testpc"].viewing = False
+        self.app.state.queue.sites.general["remote_access"] = "off"
+        self.assertEqual(self.ask("open", origin="testpc"), command)
+        self.assertEqual(self.report(), [])
+        self.app.state.queue.sites.general["remote_access"] = "operator"
+        self.assertEqual(self.ask("open", origin="testpc"), dict(url="/remote.html?machine=testpc"))
+        self.assertEqual(self.report(), [dict(group="general", op="open")])
+
+    def test_opening_needs_a_session_that_is_free(self):
+        self.ask("open", 404)
+        self.report(origin="main", sessions=[])
+        self.ask("open", 409)
+        self.ask("new", 409)
+        self.report(origin="main", activity={"general": "working"})
+        response = self.admin.post(
+            "/api/chat", headers=ORIGIN,
+            json=dict(op="open", group="general", name="claude", kind="desktop", origin="main"),
+        )
+        self.assertEqual((response.status_code, response.text), (409, "Wait for the answer first."))
+        self.ask("new")
+        chat = self.app.state.queue.chat
+        later = chat.clock() + 31
+        chat.clock = lambda: later
+        self.ask("open", 409)
+        self.ask("open", 404, group="nowhere")
+
+    def test_only_a_person_the_chat_is_open_to_asks_and_not_too_often(self):
+        self.report(origin="main")
+        self.ask("new", 403, who=self.account("viewer", "viewer"))
+        self.machine(dict(op="new", group="general", name="claude", kind="desktop", origin="main"), 400)
+        self.post("chat", dict(op="responder", **{"as": "claude"}), 400)
+        for bad in (dict(name=1), dict(origin=["main"]), dict(kind=None), dict(group=None)):
+            body = dict(op="new", group="general", name="claude", kind="desktop", origin="main")
+            self.post("chat", dict(body, **bad), 404 if "group" in bad else 400)
+        for _ in range(RATE - 4):
+            self.ask("new")
+        self.ask("new", 429)
+        # Requests are not messages: the account can still write.
+        self.post("chat", dict(op="post", group="general", text="hello"))
+
     def test_the_desktop_command_talks_over_the_desktop_tools_socket(self):
         queue = self.app.state.queue
         path = self.root / "agent.sock"
@@ -419,6 +666,43 @@ class Doors(unittest.TestCase):
         with self.assertRaises(ValueError) as refused:
             tool.main(["post", "nowhere", "x", "--as", "sketcher"], str(path), lines.append, state)
         self.assertIn("No such group", str(refused.exception))
+
+
+class ManagedDoors(unittest.TestCase):
+    """Opening a session where the dashboard manages the cloud desktops."""
+
+    def test_only_a_desktop_the_account_may_open_is_led_to(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        own, private = "d" + "a" * 16, "d" + "b" * 16
+        stub = types.SimpleNamespace(
+            items={own: {}, private: {}},
+            allowed=lambda key, user: key == own,
+            default_url=lambda user: f"/desktop-{own}/",
+            responders_of=lambda key: [],
+            start=lambda: None,
+        )
+        with mock.patch("allmachine.server.ManagedDesktops", return_value=stub):
+            app = create_app(
+                dict(url=URL, managed_desktops=True, machines={}),
+                Path(temp.name) / "db.sqlite",
+                setup_token=ADMIN_TOKEN,
+            )
+        client = self.enterContext(TestClient(app, base_url=URL))
+        client.post("/api/setup", headers=ORIGIN, json=dict(**OWNER, token=ADMIN_TOKEN))
+        for key, expected in (
+            (own, dict(url=f"/desktop-{own}/")),
+            (private, dict(command="allmachine chat open claude general")),
+        ):
+            report = dict(op="responder", sessions=["general"], app=True, **{"as": "claude"})
+            app.state.queue.chat.handle(report, "desktop", key)
+            response = client.post(
+                "/api/chat", headers=ORIGIN,
+                json=dict(op="open", group="general", name="claude", kind="desktop", origin=key),
+            )
+            self.assertEqual((response.status_code, response.json()), (200, expected))
+            queued = app.state.queue.chat.handle(report, "desktop", key)["requests"]
+            self.assertEqual(len(queued), 1 if key == own else 0)
 
 
 if __name__ == "__main__":

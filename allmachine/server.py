@@ -6,8 +6,10 @@ import hmac
 import json
 import re
 import secrets
+import shlex
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -36,6 +38,7 @@ from .accounts import (
 from .chat import Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
+from .desktop_spec import prefix
 from .desktops import Desktops as ManagedDesktops
 from .devices import TEMPORARY_COMMAND, Devices
 from .download import (
@@ -595,6 +598,38 @@ rm -f "$f"
             primary if primary.startswith("https://") else None,
         )
 
+    def responder_request(body, user, site):
+        """A person asks an agent to open its session, or to start a new one."""
+        chat.slow(("ask", user["name"]), "Too many requests in a minute. Wait a little.")
+        group, name, kind, origin = (body.get(k) for k in ("group", "name", "kind", "origin"))
+        op = body["op"]
+        if not all(isinstance(value, str) for value in (name, kind, origin)):
+            raise HTTPException(400, "Name an agent and where it runs.")
+        responder = chat.responder(group, name, kind, origin, op)
+        if op == "new":
+            chat.ask_responder(group, name, kind, origin, op)
+            return {}
+        # Opening shows the session, so it takes the way to where it runs.
+        url = None
+        if kind == "desktop":
+            if sites.permits("desktop_access", user) and (
+                managed.allowed(origin, user) if managed else origin == "main"
+            ):
+                url = "/" + prefix(origin) + "/"
+        else:
+            screen = desktops.online.get(origin)
+            if (
+                screen
+                and not screen.viewing
+                and site.secure
+                and sites.permits("remote_access", user)
+            ):
+                url = "/remote.html?machine=" + quote(origin, safe="")
+        if url and responder["app"]:
+            chat.ask_responder(group, name, kind, origin, op)
+            return dict(url=url)
+        return dict(command=f"allmachine chat open {shlex.quote(name)} {shlex.quote(group)}")
+
     async def api(request):
         action = request.path_params["action"]
         site = request.state.site
@@ -751,6 +786,8 @@ rm -f "$f"
                     user["name"],
                 )
                 reply["groups"] = await run_in_threadpool(chat.groups)
+                if query.get("group") is not None:
+                    reply["responders"] = chat.responders(query["group"])
                 return JSONResponse(reply)
             if action == "changes":
                 # What's new for anyone signed in: version notes only.
@@ -1254,6 +1291,10 @@ rm -f "$f"
         if action == "chat" and not demo:
             if not sites.permits("chat_access", user):
                 raise HTTPException(403, "The chat is not open to this account.")
+            if body.get("op") in ("open", "new"):
+                return JSONResponse(
+                    await run_in_threadpool(responder_request, body, user, site)
+                )
             if body.get("op") not in ("post", "create"):
                 raise HTTPException(400, "Unknown chat request.")
             return JSONResponse(

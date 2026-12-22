@@ -9,9 +9,14 @@ A message carries the name its author chose and where it really came from:
 the desktop, the computer or the account. The name is the author's to pick;
 the origin is set here and cannot be chosen. Messages are text and nothing in
 them is acted on by the server.
+
+A responder also reports what it is doing, and a person can ask it to open a
+session or to start a new one. Both are held in memory only: a report is worth
+half a minute, and a responder that is there says it again.
 """
 
 import re
+import threading
 import time
 from collections import deque
 
@@ -27,6 +32,11 @@ KEEP = 2000  # messages kept in one group
 OWN_GROUPS = 100
 PAGE = 200
 RATE = 30  # messages a minute from one origin
+OFFLINE = 30  # seconds without a report
+FORGET = 3600
+WAIT = 30  # seconds a request waits to be fetched, and is then said to be missed
+NAMES = 16  # responders of one origin
+LISTED = 1000  # groups a report can name in one field
 
 
 class Chat:
@@ -35,6 +45,9 @@ class Chat:
         self.projects = projects  # callable: the project IDs that exist now
         self.sites = sites
         self.recent = {}
+        self.clock = time.monotonic
+        self.reports = {}  # (kind, origin, name): what a responder last said
+        self.lock = threading.Lock()  # requests run in threads
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS chat_groups("
@@ -90,27 +103,35 @@ class Chat:
             db.execute("INSERT INTO chat_groups VALUES(?,?,?)", (name, int(time.time()), by))
         return dict(created=name)
 
-    def post(self, group, name, kind, origin, text):
-        group = self.known(group)
+    def slow(self, key, refusal):
+        """Count one more of what may happen only so often in a minute."""
+        now = self.clock()
+        sent = self.recent.setdefault(key, deque())
+        while sent and now - sent[0] > 60:
+            sent.popleft()
+        if len(sent) >= RATE:
+            raise HTTPException(429, refusal)
+        sent.append(now)
+
+    @staticmethod
+    def named(name):
         if (
             not isinstance(name, str)
             or not 1 <= len(name.strip()) <= NAME
             or not name.isprintable()
         ):
             raise HTTPException(400, f"Choose a name of at most {NAME} characters.")
+
+    def post(self, group, name, kind, origin, text):
+        group = self.known(group)
+        self.named(name)
         if not isinstance(text, str) or not text.strip():
             raise HTTPException(400, "Write a message.")
         if len(text) > TEXT:
             raise HTTPException(413, f"A message has at most {TEXT} characters.")
         if any(ord(c) < 32 and c not in "\n\t" for c in text):
             raise HTTPException(400, "A message is plain text.")
-        now = time.monotonic()
-        sent = self.recent.setdefault((kind, origin), deque())
-        while sent and now - sent[0] > 60:
-            sent.popleft()
-        if len(sent) >= RATE:
-            raise HTTPException(429, "Too many messages in a minute. Wait a little.")
-        sent.append(now)
+        self.slow((kind, origin), "Too many messages in a minute. Wait a little.")
         with transaction(self.path) as db:
             cursor = db.execute(
                 "INSERT INTO chat_messages(grp,time,name,kind,origin,text) VALUES(?,?,?,?,?,?)",
@@ -159,6 +180,126 @@ class Chat:
         more = not newest and len(rows) == PAGE
         return dict(messages=messages, last=messages[-1]["id"] if more else top, more=more)
 
+    def report(self, body, kind, origin):
+        """Keep what a responder says it is doing; give it what was asked of it."""
+        # What carried the request here says where to, and is no part of the report.
+        carried = ("action", "desktop_id") if kind == "desktop" else ("machine",)
+        known = {"op", "as", "groups", "agent", "sessions", "app", "activity", *carried}
+        # Nothing unknown is let in, so that a session ID cannot slip in later.
+        if set(body) - known:
+            raise HTTPException(400, "Unknown field in a responder's report.")
+        name, agent = body.get("as"), body.get("agent")
+        groups, sessions = body.get("groups"), body.get("sessions", [])
+        app, activity = body.get("app", False), body.get("activity", {})
+        self.named(name)
+        # Kept as reported, so padding cannot make it longer than a name.
+        if len(name) > NAME:
+            raise HTTPException(400, f"Choose a name of at most {NAME} characters.")
+
+        def listed(value):
+            return (
+                isinstance(value, list) and len(value) <= LISTED and all(map(label, value))
+            )
+
+        if (
+            agent not in (None, "claude", "codex")
+            or not (groups is None or listed(groups))
+            or not listed(sessions)
+            or type(app) is not bool
+            or not isinstance(activity, dict)
+            or len(activity) > LISTED
+            or not all(map(label, activity))
+            or any(state not in ("working", "waiting") for state in activity.values())
+        ):
+            raise HTTPException(400, "Invalid responder report.")
+        key = (kind, origin, name)
+        with self.lock:
+            now = self.expire()
+            item = self.reports.get(key)
+            if item is None:
+                if sum(other[:2] == key[:2] for other in self.reports) >= NAMES:
+                    raise HTTPException(409, "There are too many responders here.")
+                item = self.reports[key] = dict(requests={}, missed={})
+            requests = [dict(group=group, op=op) for group, op in item["requests"]]
+            item["requests"].clear()
+            item.update(
+                time=now, agent=agent, app=app, activity=activity,
+                groups=None if groups is None else set(groups), sessions=set(sessions),
+            )
+        return dict(requests=requests)
+
+    def expire(self):
+        """Forget old reports and drop requests nobody fetched. Call with the lock."""
+        now = self.clock()
+        for key, item in list(self.reports.items()):
+            if now - item["time"] > FORGET:
+                del self.reports[key]
+                continue
+            for request, asked in list(item["requests"].items()):
+                if now - asked > WAIT:
+                    del item["requests"][request]
+                    item["missed"][request[0]] = asked + 2 * WAIT
+        return now
+
+    def serving(self, group, now):
+        """The responders of a group, by key, with what a person is shown."""
+        found = {}
+        for (kind, origin, name), item in self.reports.items():
+            if item["groups"] is not None and group not in item["groups"]:
+                continue
+            offline = now - item["time"] > OFFLINE
+            found[kind, origin, name] = dict(
+                name=name,
+                kind=kind,
+                origin=origin,
+                agent=item["agent"],
+                state="offline" if offline else item["activity"].get(group, "idle"),
+                session=group in item["sessions"],
+                app=item["app"],
+                missed=now < item["missed"].get(group, 0),
+            )
+        return found
+
+    def responders(self, group):
+        with self.lock:
+            found = self.serving(group, self.expire())
+        running = [r["name"].casefold() for r in found.values() if r["state"] != "offline"]
+        for item in found.values():
+            # Two running ones of a name would both answer one mention.
+            item["double"] = (
+                item["state"] != "offline" and running.count(item["name"].casefold()) > 1
+            )
+        return sorted(found.values(), key=lambda r: (r["name"], r["origin"], r["kind"]))
+
+    def free(self, group, key, op, now):
+        """The responder, if it can be asked this now. Call with the lock."""
+        item = self.serving(group, now).get(key)
+        if item is None:
+            raise HTTPException(404, "No such agent in this group.")
+        if not item["session"]:
+            raise HTTPException(409, "That agent has no session in this group yet.")
+        if item["state"] == "offline":
+            raise HTTPException(409, "That agent is offline.")
+        # A new session can be asked for during a run: it begins afterwards.
+        if op == "open" and item["state"] == "working":
+            raise HTTPException(409, "Wait for the answer first.")
+        return item
+
+    def responder(self, group, name, kind, origin, op):
+        """What can be opened or started over, without asking for it yet."""
+        group = self.known(group)
+        with self.lock:
+            return self.free(group, (kind, origin, name), op, self.expire())
+
+    def ask_responder(self, group, name, kind, origin, op):
+        """Leave a request for the responder's next report."""
+        group = self.known(group)
+        with self.lock:
+            now = self.expire()
+            key = (kind, origin, name)
+            self.free(group, key, op, now)
+            self.reports[key]["requests"].setdefault((group, op), now)
+
     def handle(self, body, kind, origin, name=None):
         """One request from a participant whose origin the caller established."""
         if not self.enabled():
@@ -166,6 +307,9 @@ class Chat:
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected a request.")
         op = body.get("op", "read")
+        # A person has no responder; what a person asks of one is the server's to allow.
+        if op == "responder" and kind in ("desktop", "machine"):
+            return self.report(body, kind, origin)
         if op == "groups":
             return dict(groups=self.groups())
         if op == "create":

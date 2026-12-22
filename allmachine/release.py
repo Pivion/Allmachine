@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.23.0"
+SERVER_VERSION = "0.24.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.24.0",
+        (
+            "Port tunnels: allmachine tunnel in a cloud desktop reaches a TCP or UDP port of a registered computer, offers one of the desktop's ports to a computer, or joins two computers. Each computer names the ports that may be reached.",
+            "Settings → General lists the open port tunnels, closes them, and can switch the function off.",
+        ),
+    ),
     (
         "0.23.0",
         (

@@ -11,11 +11,13 @@ import platform
 import secrets
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import threading
 import time
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 from urllib.request import (
     HTTPRedirectHandler,
@@ -513,3 +515,351 @@ def serve(config, *, demo=False, stop=None, notify=None):
             )
         except (OSError, ValueError):
             pass
+
+
+# Port tunnels. One end listens on this computer and the other connects to a
+# port on its own computer; the server passes the frames between them. Both
+# ends only ever touch 127.0.0.1.
+#
+# A frame is one byte for its kind, four for the stream it belongs to, then
+# its content. Streams opened by an end have odd numbers, those opened by the
+# server even ones.
+TUNNEL_CONTROL, TUNNEL_OPEN, TUNNEL_DATA, TUNNEL_CLOSE, TUNNEL_WINDOW, TUNNEL_EOF = range(6)
+TUNNEL_WINDOW_SIZE = 1024 * 1024
+TUNNEL_DATAGRAM = 60000
+TUNNEL_IDLE = 120
+TUNNEL_STREAMS = 256
+
+
+def tunnel_frame(kind, stream=0, content=b""):
+    if isinstance(content, dict):
+        content = json.dumps(content).encode()
+    return bytes([kind]) + stream.to_bytes(4, "big") + content
+
+
+def tunnel_parse(frame):
+    if len(frame) < 5 or frame[0] > TUNNEL_EOF:
+        raise ValueError("Invalid tunnel frame.")
+    return frame[0], int.from_bytes(frame[1:5], "big"), frame[5:]
+
+
+def tunnel_ports(text):
+    """Port ranges as written by a person: "3000, 8000-8100". Sorted pairs."""
+    ranges = []
+    for part in str(text).replace(",", " ").split():
+        low, _, high = part.partition("-")
+        if not low.isdigit() or (high and not high.isdigit()) or (_ and not high):
+            raise ValueError("Write ports as numbers or ranges, such as 3000, 8000-8100.")
+        low, high = int(low), int(high or low)
+        if not 1 <= low <= high <= 65535:
+            raise ValueError("Ports are numbers from 1 to 65535.")
+        ranges.append([low, high])
+    if len(ranges) > 64:
+        raise ValueError("Use at most 64 ports or ranges.")
+    return sorted(ranges)
+
+
+def tunnel_permits(ranges, port):
+    return type(port) is int and any(low <= port <= high for low, high in ranges)
+
+
+class _TunnelStream:
+    def __init__(self, proto):
+        self.proto = proto
+        self.sock = None
+        self.inbox = deque()
+        self.ready = threading.Condition()
+        self.credit = TUNNEL_WINDOW_SIZE
+        self.closed = False
+        self.sent_eof = False
+        self.got_eof = False
+        self.used = time.monotonic()
+        self.peer = None  # UDP on the listening end: who to answer
+
+
+class TunnelEnd:
+    """This computer's end of every tunnel that uses one connection to the server.
+
+    send takes one frame and may be called from any thread. permits says
+    whether the server may open a stream to a local port; a listening end
+    needs none. feed is given every frame that arrives.
+    """
+
+    def __init__(self, send, permits=lambda proto, port: False, report=lambda message: None):
+        self.send_frame = send
+        self.permits = permits
+        self.report = report
+        self.lock = threading.Lock()
+        self.streams = {}
+        self.listeners = {}
+        self.next = 1
+        self.ended = False
+
+    def send(self, kind, stream=0, content=b""):
+        try:
+            self.send_frame(tunnel_frame(kind, stream, content))
+        except Exception:
+            self.close()
+
+    def close(self):
+        with self.lock:
+            if self.ended:
+                return
+            self.ended = True
+            streams, listeners = list(self.streams), list(self.listeners.values())
+            self.listeners.clear()
+        for sock, _ in listeners:
+            with suppress(OSError):
+                sock.close()
+        for sid in streams:
+            self.drop(sid)
+
+    def drop(self, sid, tell=False, reason=""):
+        with self.lock:
+            stream = self.streams.pop(sid, None)
+        if not stream:
+            return
+        with stream.ready:
+            stream.closed = True
+            stream.ready.notify_all()
+        # A datagram stream on the listening end borrows the listener's socket.
+        if stream.sock and stream.peer is None:
+            # Shut down first: closing alone does not end a read another
+            # thread is waiting in, and the other side would never hear of it.
+            with suppress(OSError):
+                stream.sock.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                stream.sock.close()
+        if tell and not self.ended:
+            self.send(TUNNEL_CLOSE, sid, reason.encode())
+
+    def feed(self, frame):
+        kind, sid, content = tunnel_parse(frame)
+        if kind == TUNNEL_CONTROL:
+            return self.control(json.loads(content))
+        if kind == TUNNEL_OPEN:
+            return self.accept(sid, json.loads(content))
+        stream = self.streams.get(sid)
+        if not stream:
+            return None
+        stream.used = time.monotonic()
+        if kind == TUNNEL_CLOSE:
+            self.drop(sid)
+        elif kind == TUNNEL_WINDOW and len(content) == 4:
+            with stream.ready:
+                stream.credit += int.from_bytes(content, "big")
+                stream.ready.notify_all()
+        elif kind in (TUNNEL_DATA, TUNNEL_EOF):
+            if stream.proto == "udp":
+                if kind == TUNNEL_DATA:
+                    with suppress(OSError):
+                        if stream.peer is not None:
+                            stream.sock.sendto(content, stream.peer)
+                        else:
+                            stream.sock.send(content)
+                return None
+            with stream.ready:
+                stream.inbox.append(content if kind == TUNNEL_DATA else None)
+                stream.ready.notify_all()
+        return None
+
+    # The server's requests to this end.
+
+    def control(self, message):
+        if not isinstance(message, dict):
+            return None
+        if "listen" in message:
+            tunnel = message["listen"]
+            try:
+                port = self.listen(tunnel, message.get("proto"), message.get("port"))
+                self.send(TUNNEL_CONTROL, 0, dict(listening=tunnel, port=port))
+            except (OSError, ValueError) as exc:
+                self.send(TUNNEL_CONTROL, 0, dict(failed=tunnel, error=str(exc)[:200]))
+        elif "unlisten" in message:
+            with self.lock:
+                found = self.listeners.pop(message["unlisten"], None)
+            if found:
+                with suppress(OSError):
+                    found[0].close()
+        return message
+
+    def listen(self, tunnel, proto, port):
+        if proto not in ("tcp", "udp") or type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("Choose a port from 1 to 65535.")
+        if not self.permits("listen", port):
+            raise ValueError("Port tunnels are not allowed on this computer.")
+        sock = socket.socket(
+            socket.AF_INET,
+            socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM,
+        )
+        try:
+            if proto == "tcp" and os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+            if proto == "tcp":
+                sock.listen(32)
+        except OSError:
+            sock.close()
+            raise ValueError(f"Port {port} is in use on this computer.") from None
+        with self.lock:
+            if self.ended or tunnel in self.listeners:
+                sock.close()
+                raise ValueError("The tunnel is already open.")
+            self.listeners[tunnel] = (sock, proto)
+        target = self.accept_tcp if proto == "tcp" else self.accept_udp
+        threading.Thread(target=target, args=(tunnel, sock), daemon=True).start()
+        return sock.getsockname()[1]
+
+    def begin(self, proto):
+        with self.lock:
+            if self.ended or len(self.streams) >= TUNNEL_STREAMS:
+                return None, None
+            sid, self.next = self.next, self.next + 2
+            stream = self.streams[sid] = _TunnelStream(proto)
+        return sid, stream
+
+    def accept_tcp(self, tunnel, listener):
+        while True:
+            try:
+                sock, _ = listener.accept()
+            except OSError:
+                return
+            sid, stream = self.begin("tcp")
+            if not stream:
+                sock.close()
+                continue
+            stream.sock = sock
+            self.send(TUNNEL_OPEN, sid, dict(tunnel=tunnel))
+            self.pump(sid, stream)
+
+    def accept_udp(self, tunnel, listener):
+        peers = {}
+        listener.settimeout(5)
+        while True:
+            try:
+                data, peer = listener.recvfrom(65535)
+            except TimeoutError:
+                data = None
+            except OSError:
+                # Windows reports an unreachable answer here; a closed socket ends it.
+                if listener.fileno() < 0:
+                    for sid in peers.values():
+                        self.drop(sid, tell=True)
+                    return
+                continue
+            now = time.monotonic()
+            for known, sid in list(peers.items()):
+                stream = self.streams.get(sid)
+                if not stream or now - stream.used > TUNNEL_IDLE:
+                    peers.pop(known)
+                    self.drop(sid, tell=True)
+            if data is None or len(data) > TUNNEL_DATAGRAM:
+                continue
+            sid = peers.get(peer)
+            if sid is None:
+                sid, stream = self.begin("udp")
+                if not stream:
+                    continue
+                stream.sock, stream.peer = listener, peer
+                peers[peer] = sid
+                self.send(TUNNEL_OPEN, sid, dict(tunnel=tunnel))
+            self.streams[sid].used = now
+            self.send(TUNNEL_DATA, sid, data)
+
+    # A stream the server opens to a port on this computer.
+
+    def accept(self, sid, request):
+        proto, port = request.get("proto"), request.get("port")
+        if proto not in ("tcp", "udp") or not self.permits(proto, port):
+            return self.send(TUNNEL_CLOSE, sid, b"That port is not allowed on the computer.")
+        with self.lock:
+            if self.ended or sid in self.streams or len(self.streams) >= TUNNEL_STREAMS:
+                return self.send(TUNNEL_CLOSE, sid, b"Too many connections.")
+            stream = self.streams[sid] = _TunnelStream(proto)
+            if proto == "udp":
+                # Made at once: the first datagram follows right behind.
+                stream.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                stream.sock.connect(("127.0.0.1", port))
+        target = self.connect if proto == "tcp" else self.read_udp
+        threading.Thread(target=target, args=(sid, stream, port), daemon=True).start()
+        return None
+
+    def connect(self, sid, stream, port):
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            sock.settimeout(None)
+        except OSError:
+            return self.drop(sid, tell=True, reason=f"Nothing answers on port {port}.")
+        stream.sock = sock
+        if stream.closed:
+            sock.close()
+        else:
+            self.pump(sid, stream)
+        return None
+
+    def read_udp(self, sid, stream, port=None):
+        stream.sock.settimeout(5)
+        while not stream.closed:
+            try:
+                data = stream.sock.recv(65535)
+            except TimeoutError:
+                if time.monotonic() - stream.used > TUNNEL_IDLE:
+                    break
+                continue
+            except OSError:
+                if stream.closed or stream.sock.fileno() < 0:
+                    break
+                continue
+            if len(data) <= TUNNEL_DATAGRAM:
+                stream.used = time.monotonic()
+                self.send(TUNNEL_DATA, sid, data)
+        self.drop(sid, tell=True)
+
+    def pump(self, sid, stream):
+        threading.Thread(target=self.read_tcp, args=(sid, stream), daemon=True).start()
+        threading.Thread(target=self.write_tcp, args=(sid, stream), daemon=True).start()
+
+    def finished(self, sid, stream):
+        if stream.sent_eof and stream.got_eof:
+            self.drop(sid)
+
+    def read_tcp(self, sid, stream):
+        """Local socket to the tunnel, no faster than the far end takes it."""
+        while True:
+            with stream.ready:
+                while not stream.credit and not stream.closed:
+                    stream.ready.wait(5)
+                if stream.closed:
+                    return
+                room = min(65536, stream.credit)
+            try:
+                data = stream.sock.recv(room)
+            except OSError:
+                return self.drop(sid, tell=True)
+            if not data:
+                stream.sent_eof = True
+                self.send(TUNNEL_EOF, sid)
+                return self.finished(sid, stream)
+            with stream.ready:
+                stream.credit -= len(data)
+            self.send(TUNNEL_DATA, sid, data)
+
+    def write_tcp(self, sid, stream):
+        """The tunnel to the local socket, telling the far end what was taken."""
+        while True:
+            with stream.ready:
+                while not stream.inbox and not stream.closed:
+                    stream.ready.wait(5)
+                if stream.closed:
+                    return
+                data = stream.inbox.popleft()
+            try:
+                if data is None:
+                    stream.got_eof = True
+                    stream.sock.shutdown(socket.SHUT_WR)
+                    return self.finished(sid, stream)
+                stream.sock.sendall(data)
+            except OSError:
+                return self.drop(sid, tell=True)
+            if data:
+                self.send(TUNNEL_WINDOW, sid, len(data).to_bytes(4, "big"))

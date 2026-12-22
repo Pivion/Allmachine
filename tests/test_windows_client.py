@@ -1,5 +1,7 @@
 """The parts of the client that differ on Windows, checked from Linux where possible."""
 
+import json
+import os
 import subprocess
 import sys
 import unittest
@@ -346,6 +348,91 @@ class PortableClient(unittest.TestCase):
         self.assertEqual(json.loads(ask(op="status", token="t" * 64)), dict(answer="status"))
         # The token is taken out before the command reaches the client.
         self.assertEqual(asked, [dict(op="status")])
+
+    def test_port_tunnel_ends_carry_tcp_and_udp_on_this_system(self):
+        """Two tunnel ends joined directly, standing in for the server between them."""
+        import socket
+        import threading
+        import time
+
+        from allmachine import worker
+
+        ends = {}
+
+        def relay(source, target, shift):
+            def send(frame):
+                kind, sid, content = worker.tunnel_parse(frame)
+                if kind == worker.TUNNEL_CONTROL:
+                    return
+                if kind == worker.TUNNEL_OPEN:
+                    content = json.dumps(dict(proto=protos[json.loads(content)["tunnel"]], port=ports[json.loads(content)["tunnel"]])).encode()
+                ends[target].feed(bytes([kind]) + (sid + shift).to_bytes(4, "big") + content)
+
+            return send
+
+        ends["listen"] = worker.TunnelEnd(relay("listen", "serve", 1), lambda proto, port: proto == "listen")
+        ends["serve"] = worker.TunnelEnd(relay("serve", "listen", -1), lambda proto, port: port in ports.values())
+        self.addCleanup(ends["listen"].close)
+        self.addCleanup(ends["serve"].close)
+
+        tcp = socket.create_server(("127.0.0.1", 0))
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", 0))
+        self.addCleanup(tcp.close)
+        self.addCleanup(udp.close)
+
+        def serve_tcp():
+            conn, _ = tcp.accept()
+            with conn:
+                while data := conn.recv(65536):
+                    conn.sendall(data)
+
+        def serve_udp():
+            try:
+                while True:
+                    data, peer = udp.recvfrom(65535)
+                    udp.sendto(b"echo:" + data, peer)
+            except OSError:
+                pass
+
+        threading.Thread(target=serve_tcp, daemon=True).start()
+        threading.Thread(target=serve_udp, daemon=True).start()
+        protos = dict(a="tcp", b="udp")
+        ports = dict(a=tcp.getsockname()[1], b=udp.getsockname()[1])
+        here_tcp = ends["listen"].listen("a", "tcp", 0)
+        here_udp = ends["listen"].listen("b", "udp", 0)
+
+        big = os.urandom(2 * 1024 * 1024 + 17)
+        with socket.create_connection(("127.0.0.1", here_tcp), 5) as conn:
+            conn.settimeout(20)
+            threading.Thread(target=conn.sendall, args=(big,), daemon=True).start()
+            got = bytearray()
+            while len(got) < len(big):
+                got += conn.recv(65536)
+            self.assertEqual(bytes(got), big)
+            conn.shutdown(socket.SHUT_WR)
+            self.assertEqual(conn.recv(10), b"")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(5)
+            for word in (b"one", b"two"):
+                sock.sendto(word, ("127.0.0.1", here_udp))
+                self.assertEqual(sock.recv(100), b"echo:" + word)
+        # A port nothing answers on is reported, not left hanging.
+        ports["c"], protos["c"] = 1, "tcp"
+        here = ends["listen"].listen("c", "tcp", 0)
+        with socket.create_connection(("127.0.0.1", here), 5) as conn:
+            conn.settimeout(10)
+            try:
+                self.assertEqual(conn.recv(10), b"")
+            except ConnectionError:
+                pass
+        until = time.monotonic() + 5
+        def left():
+            return [s for s in list(ends["serve"].streams.values()) if s.proto == "tcp"]
+
+        while left() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertFalse(left())
 
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client

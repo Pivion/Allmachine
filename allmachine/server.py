@@ -59,6 +59,7 @@ from .shares import Shares
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
+from .tunnels import Tunnels
 from .worker import Resources, system_details
 
 ASSETS = Path(__file__).with_name("web")
@@ -372,6 +373,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     queue.publications = shares.publications
     desktops = Desktops(accounts, sites, queue)
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
+    tunnels = Tunnels(sites, queue)
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
@@ -804,6 +806,7 @@ rm -f "$f"
                         primary=sites.network["primary"],
                         can_share=sites.general["remote_access"] != "off",
                         can_terminal=sites.general["terminal_access"] != "off",
+                        can_tunnel=tunnels.enabled(),
                         agent_commands=agent.permitted(sites),
                         can_register=bool(
                             admin
@@ -870,6 +873,10 @@ rm -f "$f"
                         and sites.permits("terminal_access", user)
                     ):
                         machine["terminal"] = "busy" if terminal.viewing else "ready"
+                    tunnel = tunnels.links.get(("machine", machine["id"]))
+                    if tunnel and tunnels.enabled():
+                        # The ports this computer allows to be reached.
+                        machine["tunnel_ports"] = tunnel.ports
                     screen = desktops.online.get(machine["id"])
                     if screen and site.secure and sites.permits("remote_access", user):
                         machine["remote"] = "busy" if screen.viewing else "ready"
@@ -972,6 +979,7 @@ rm -f "$f"
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
                         proxmox=proxmox.public() if admin and proxmox else None,
+                        tunnels=tunnels.describe()["tunnels"] if admin else [],
                         host=await run_in_threadpool(
                             lambda: {
                                 k: v for k, v in host_abilities().items() if k != "until"
@@ -1205,6 +1213,12 @@ rm -f "$f"
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
             )
+        if action == "tunnel-close" and not demo:
+            if not admin:
+                raise HTTPException(403, "Only an administrator closes port tunnels.")
+            if set(body) != {"id"} or not isinstance(body["id"], str):
+                raise HTTPException(400, "Supply only a tunnel ID.")
+            return JSONResponse(dict(closed=await tunnels.close(body["id"])))
         if action == "cancel-job":
             if not can_cancel:
                 raise HTTPException(
@@ -1414,6 +1428,7 @@ rm -f "$f"
         xterm = Path(config.get("xterm", "/opt/allmachine/xterm"))
         if xterm.is_dir():
             routes.append(Mount("/xterm", StaticFiles(directory=xterm)))
+        routes.append(WebSocketRoute("/api/tunnel-host", tunnels.machine))
         routes.append(WebSocketRoute("/api/screen", desktops.host))
         routes.append(WebSocketRoute("/api/remote/{machine}", desktops.view))
         novnc = Path(config.get("novnc", "/opt/allmachine/novnc"))
@@ -1440,6 +1455,7 @@ rm -f "$f"
     app = Starlette(routes=[*routes, Route("/{rest:path}", asset)])
 
     app.state.queue = queue
+    app.state.tunnels = tunnels
     if managed and not demo:
         control["channel"] = app.state.control = Control(
             app, accounts, sites, managed

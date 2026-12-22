@@ -1,0 +1,447 @@
+"""Port tunnels between registered computers and cloud desktops.
+
+One end of a tunnel listens on 127.0.0.1 of its computer, the other connects
+to a port on 127.0.0.1 of its own. Every end keeps one connection to this
+server: a registered computer its own outbound WebSocket, a cloud desktop the
+socket of the `allmachine tunnel` command that opened the tunnel. The server
+only passes frames between two ends of a tunnel it knows.
+
+What a computer allows is decided on that computer and enforced there: it
+names the ports that may be reached, and refuses every other. The server
+checks the same list first, to answer with a reason. A tunnel lives as long as
+the command that opened it, and nothing about it is kept.
+"""
+
+import asyncio
+import json
+import os
+import socket
+import struct
+import time
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from starlette.websockets import WebSocketDisconnect
+
+from . import agent, registry
+from .common import label
+from .worker import (
+    TUNNEL_CLOSE,
+    TUNNEL_CONTROL,
+    TUNNEL_DATA,
+    TUNNEL_EOF,
+    TUNNEL_OPEN,
+    tunnel_frame,
+    tunnel_parse,
+    tunnel_permits,
+)
+
+SOCKET = Path("/opt/allmachine/workspace/tunnel.sock")
+FRAME = 1024 * 1024
+TUNNELS = 64
+STREAMS = 256
+
+
+@dataclass(eq=False)
+class Link:
+    kind: str
+    name: str
+    ports: list = field(default_factory=list)
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(512))
+    streams: dict = field(default_factory=dict)
+    waiting: dict = field(default_factory=dict)
+    next: int = 2
+    alive: bool = True
+
+    @property
+    def key(self):
+        return self.kind, self.name
+
+
+@dataclass(eq=False)
+class Tunnel:
+    id: str
+    proto: str
+    serve: Link
+    port: int
+    listen: Link
+    local: int
+    holder: Link
+    by: str
+    state: str = "starting"
+    created: float = field(default_factory=time.time)
+
+
+class Refused(ValueError):
+    pass
+
+
+def ranges_text(ranges):
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges) or "none"
+
+
+def valid_ranges(value):
+    if not isinstance(value, list) or len(value) > 64:
+        return []
+    good = []
+    for item in value:
+        if (
+            isinstance(item, list)
+            and len(item) == 2
+            and all(type(n) is int for n in item)
+            and 1 <= item[0] <= item[1] <= 65535
+        ):
+            good.append(item)
+    return good
+
+
+class Tunnels:
+    def __init__(self, sites, queue):
+        self.sites = sites
+        self.queue = queue
+        self.links = {}
+        self.tunnels = {}
+        self.count = 0
+
+    def enabled(self):
+        return self.sites.general["tunnel_access"] != "off"
+
+    # Sending. A full queue means the far end stopped reading: its link ends
+    # rather than hold everything else up.
+
+    async def send(self, link, frame, datagram=False):
+        if not link.alive:
+            return
+        if datagram:
+            with suppress(asyncio.QueueFull):
+                link.queue.put_nowait(frame)
+            return
+        try:
+            await asyncio.wait_for(link.queue.put(frame), 20)
+        except TimeoutError:
+            await self.drop(link)
+
+    async def write(self, link, transport):
+        while True:
+            frame = await link.queue.get()
+            if frame is None:
+                return
+            await transport(frame)
+
+    async def tell(self, link, **message):
+        await self.send(link, tunnel_frame(TUNNEL_CONTROL, 0, message))
+
+    # Ends of tunnels.
+
+    def site(self, ws):
+        site = self.sites.resolve(ws)
+        if site and site.secure and ws.headers.getlist("origin") == [site.origin]:
+            return site
+        return None
+
+    async def machine(self, ws):
+        """A registered computer's connection, held open while it allows tunnels."""
+        site = self.site(ws)
+        if not site or not self.enabled():
+            await ws.close(code=1008)
+            return
+        await ws.accept()
+        link = None
+        try:
+            hello = json.loads((await asyncio.wait_for(ws.receive(), 8)).get("text") or "")
+            if not isinstance(hello, dict) or not label(hello.get("machine")):
+                return
+            name, key = hello["machine"], hello.get("key")
+            if not isinstance(key, str) or ("machine", name) in self.links:
+                return
+
+            def allowed():
+                return (
+                    self.enabled()
+                    and self.site(ws) == site
+                    and registry.authorized(self.queue.machines.get(name), "Bearer " + key)
+                )
+
+            if not allowed():
+                return
+            link = Link("machine", name, valid_ranges(hello.get("ports")))
+            self.links[link.key] = link
+            await ws.send_text("ready")
+
+            async def watch():
+                while allowed():
+                    await asyncio.sleep(3)
+
+            async def read():
+                while True:
+                    data = (await ws.receive()).get("bytes")
+                    if not data or len(data) > FRAME:
+                        return
+                    await self.receive(link, data)
+
+            await self.run(link, ws.send_bytes, read, watch)
+        except (ValueError, RecursionError, WebSocketDisconnect, OSError, TimeoutError, RuntimeError):
+            pass
+        finally:
+            if link:
+                await self.drop(link)
+            with suppress(RuntimeError, OSError, WebSocketDisconnect):
+                await ws.close(code=1000)
+
+    async def desktop(self, reader, writer, uid=1000):
+        """One `allmachine tunnel` command in a cloud desktop."""
+        link = None
+        try:
+            sock = writer.get_extra_info("socket")
+            peer = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if peer[1] != uid:
+                return
+
+            async def frame():
+                size = int.from_bytes(await reader.readexactly(4), "big")
+                if not 5 <= size <= FRAME:
+                    raise ValueError("Invalid frame.")
+                return await reader.readexactly(size)
+
+            async def transport(data):
+                writer.write(len(data).to_bytes(4, "big") + data)
+                await writer.drain()
+
+            kind, _, content = tunnel_parse(await asyncio.wait_for(frame(), 8))
+            request = json.loads(content) if kind == TUNNEL_CONTROL else None
+            if not isinstance(request, dict):
+                return
+            desktop = request.get("desktop_id")
+            if not label(desktop):
+                return
+            if not self.enabled() or not agent.permitted(self.sites):
+                await transport(tunnel_frame(TUNNEL_CONTROL, 0, dict(error="Port tunnels are switched off on this server.")))
+                return
+            if request.get("op") == "list":
+                await transport(tunnel_frame(TUNNEL_CONTROL, 0, self.describe()))
+                return
+            self.count += 1
+            link = Link("desktop", f"{desktop}#{self.count}")
+            self.links[link.key] = link
+
+            async def read():
+                while True:
+                    await self.receive(link, await frame())
+
+            async def begin():
+                try:
+                    tunnel = await self.create(link, request)
+                    await self.tell(link, opened=tunnel.id, port=tunnel.local, proto=tunnel.proto)
+                except Refused as exc:
+                    await self.tell(link, error=str(exc))
+                    await asyncio.sleep(0.2)
+                    return
+                await asyncio.Event().wait()
+
+            await self.run(link, transport, read, begin)
+        except (ValueError, RecursionError, OSError, TimeoutError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            if link:
+                await self.drop(link)
+            writer.close()
+
+    async def run(self, link, transport, *jobs):
+        tasks = [asyncio.create_task(self.write(link, transport))]
+        tasks += [asyncio.create_task(job()) for job in jobs]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def drop(self, link):
+        if not link.alive:
+            return
+        link.alive = False
+        if self.links.get(link.key) is link:
+            del self.links[link.key]
+        for waiter in link.waiting.values():
+            if not waiter.done():
+                waiter.set_exception(Refused("The computer disconnected."))
+        for peer, peer_sid, *_ in list(link.streams.values()):
+            peer.streams.pop(peer_sid, None)
+            await self.send(peer, tunnel_frame(TUNNEL_CLOSE, peer_sid, b"The other end disconnected."))
+        link.streams.clear()
+        for tunnel in list(self.tunnels.values()):
+            if link in (tunnel.serve, tunnel.listen, tunnel.holder):
+                await self.end(tunnel, f"{link.name.split('#')[0]} disconnected.")
+        with suppress(asyncio.QueueFull):
+            link.queue.put_nowait(None)
+
+    # Tunnels.
+
+    def machine_link(self, name):
+        link = self.links.get(("machine", name)) if label(name) else None
+        if not link:
+            raise Refused(f"{name} is not connected, or port tunnels are not allowed on it.")
+        return link
+
+    async def create(self, holder, request):
+        op, proto = request.get("op"), request.get("proto")
+        port, other = request.get("port"), request.get("other", 0)
+        if proto not in ("tcp", "udp") or type(port) is not int or not 1 <= port <= 65535:
+            raise Refused("Choose tcp or udp and a port from 1 to 65535.")
+        if type(other) is not int or not 0 <= other <= 65535:
+            raise Refused("Choose a port from 1 to 65535.")
+        if op == "open":  # a computer's port, here
+            serve, listen = self.machine_link(request.get("machine")), holder
+        elif op == "share":  # a port of this desktop, on a computer
+            serve, listen = holder, self.machine_link(request.get("machine"))
+        elif op == "link":  # a computer's port, on another computer
+            serve, listen = self.machine_link(request.get("machine")), self.machine_link(request.get("to"))
+            if serve is listen:
+                raise Refused("Choose two different computers.")
+        else:
+            raise Refused("Unknown request.")
+        if serve.kind == "machine" and not tunnel_permits(serve.ports, port):
+            raise Refused(
+                f"Port {port} is not allowed on {serve.name}. Allowed there: {ranges_text(serve.ports)}."
+            )
+        if len(self.tunnels) >= TUNNELS:
+            raise Refused("Too many tunnels are open.")
+        tunnel = Tunnel(
+            os.urandom(6).hex(), proto, serve, port, listen, other or port, holder,
+            holder.name.split("#")[0],
+        )
+        self.tunnels[tunnel.id] = tunnel
+        waiter = listen.waiting[tunnel.id] = asyncio.get_running_loop().create_future()
+        try:
+            await self.tell(listen, listen=tunnel.id, proto=proto, port=tunnel.local)
+            tunnel.local = await asyncio.wait_for(waiter, 10)
+        except (TimeoutError, Refused) as exc:
+            await self.end(tunnel, "")
+            where = "here" if listen is holder else "on " + listen.name
+            raise Refused(f"Could not listen {where}. {exc if isinstance(exc, Refused) else 'No answer.'}") from None
+        finally:
+            listen.waiting.pop(tunnel.id, None)
+        tunnel.state = "open"
+        return tunnel
+
+    async def end(self, tunnel, reason):
+        if self.tunnels.pop(tunnel.id, None) is None:
+            return
+        await self.tell(tunnel.listen, unlisten=tunnel.id)
+        for link in (tunnel.listen, tunnel.serve):
+            for sid, entry in list(link.streams.items()):
+                if entry[3] is tunnel:
+                    link.streams.pop(sid, None)
+                    await self.send(link, tunnel_frame(TUNNEL_CLOSE, sid, b"The tunnel was closed."))
+        if reason:
+            await self.tell(tunnel.holder, closed=tunnel.id, reason=reason)
+
+    async def close(self, tunnel_id):
+        tunnel = self.tunnels.get(tunnel_id)
+        if not tunnel:
+            return False
+        await self.end(tunnel, "Closed from the dashboard.")
+        return True
+
+    def describe(self):
+        return dict(
+            machines=[
+                dict(name=link.name, ports=link.ports)
+                for link in self.links.values()
+                if link.kind == "machine"
+            ],
+            tunnels=[
+                dict(
+                    id=t.id,
+                    proto=t.proto,
+                    source=t.serve.name.split("#")[0],
+                    source_kind=t.serve.kind,
+                    port=t.port,
+                    target=t.listen.name.split("#")[0],
+                    target_kind=t.listen.kind,
+                    local=t.local,
+                    by=t.by,
+                    connections=sum(1 for e in t.listen.streams.values() if e[3] is t),
+                    created=int(t.created),
+                )
+                for t in self.tunnels.values()
+                if t.state == "open"
+            ],
+        )
+
+    # Frames.
+
+    async def receive(self, link, frame):
+        kind, sid, content = tunnel_parse(frame)
+        if kind == TUNNEL_CONTROL:
+            message = json.loads(content)
+            if not isinstance(message, dict):
+                raise ValueError("Invalid message.")
+            for name, good in (("listening", True), ("failed", False)):
+                waiter = link.waiting.get(message.get(name))
+                if waiter and not waiter.done():
+                    if good and type(message.get("port")) is int:
+                        waiter.set_result(message["port"])
+                    else:
+                        waiter.set_exception(Refused(str(message.get("error") or "Refused.")[:200]))
+            if link.kind == "machine" and "ports" in message:
+                link.ports = valid_ranges(message["ports"])
+            return
+        if kind == TUNNEL_OPEN:
+            await self.open(link, sid, json.loads(content))
+            return
+        entry = link.streams.get(sid)
+        if not entry:
+            return
+        peer, peer_sid, proto, _, ended = entry
+        if kind == TUNNEL_CLOSE:
+            link.streams.pop(sid, None)
+            peer.streams.pop(peer_sid, None)
+        elif kind == TUNNEL_EOF:
+            ended.add(link)
+            if len(ended) == 2:
+                link.streams.pop(sid, None)
+                peer.streams.pop(peer_sid, None)
+        await self.send(
+            peer,
+            bytes([kind]) + peer_sid.to_bytes(4, "big") + content,
+            datagram=proto == "udp" and kind == TUNNEL_DATA,
+        )
+
+    async def open(self, link, sid, request):
+        async def refuse(reason):
+            await self.send(link, tunnel_frame(TUNNEL_CLOSE, sid, reason.encode()))
+
+        tunnel = self.tunnels.get(request.get("tunnel")) if isinstance(request, dict) else None
+        if not tunnel or tunnel.state != "open" or tunnel.listen is not link:
+            return await refuse("The tunnel is closed.")
+        # Streams an end opens are odd; the even ones are the server's.
+        if sid % 2 != 1 or sid in link.streams:
+            raise ValueError("Invalid stream.")
+        serve = tunnel.serve
+        if not serve.alive or len(serve.streams) >= STREAMS or len(link.streams) >= STREAMS:
+            return await refuse("Too many connections.")
+        if serve.kind == "machine" and not tunnel_permits(serve.ports, tunnel.port):
+            return await refuse("That port is no longer allowed on the computer.")
+        peer_sid, serve.next = serve.next, serve.next + 2
+        ended = set()
+        link.streams[sid] = (serve, peer_sid, tunnel.proto, tunnel, ended)
+        serve.streams[peer_sid] = (link, sid, tunnel.proto, tunnel, ended)
+        await self.send(
+            serve, tunnel_frame(TUNNEL_OPEN, peer_sid, dict(proto=tunnel.proto, port=tunnel.port))
+        )
+        return None
+
+
+async def listen(tunnels, path=SOCKET, uid=1000, gid=1000):
+    async def client(reader, writer):
+        await tunnels.desktop(reader, writer, uid)
+
+    path.unlink(missing_ok=True)
+    listener = await asyncio.start_unix_server(client, path=str(path))
+    os.chown(path, -1, gid)
+    path.chmod(0o660)
+    return listener
+
+

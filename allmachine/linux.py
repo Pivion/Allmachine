@@ -405,6 +405,7 @@ class Window(W.QWidget if W else object):
             ("Cloud desktops", self.desktops_page),
             ("Remote desktop", self.remote_page),
             ("Remote terminal", self.terminal_page),
+            ("Port tunnels", self.ports_page),
             ("Agent commands", self.worker_page),
             ("Preferences", self.preferences_page),
             ("Updates", self.updates_page),
@@ -430,7 +431,7 @@ class Window(W.QWidget if W else object):
             make(layout)
             if client.WINDOWS and name in WINDOWS_LATER:
                 self.missing[name] = self.gate(page, WINDOWS_LATER[name])
-            elif name in ("Agent commands", "Remote desktop", "Remote terminal"):
+            elif name in ("Agent commands", "Remote desktop", "Remote terminal", "Port tunnels"):
                 self.gates[name] = self.gate(page)
             scroll = W.QScrollArea()
             scroll.setWidgetResizable(True)
@@ -918,6 +919,7 @@ class Window(W.QWidget if W else object):
             self.ensure_presence()
             self.resume_desktop()
             self.resume_terminal()
+            self.resume_ports()
             self.resume_publications()
             mounts, self.cli_mounts = self.cli_mounts, []
             for folder in mounts:
@@ -2029,6 +2031,7 @@ class Window(W.QWidget if W else object):
                 self.report(f"Could not remove the shortcut for {name}. {exc}", True)
 
     def close_shares(self):
+        self.pause_ports()
         self.folder_generation += 1
         self.apply_folders({}, {}, {})
         for item in self.cfg["places"]:
@@ -2779,6 +2782,87 @@ class Window(W.QWidget if W else object):
             done,
         )
 
+    def ports_page(self, p):
+        self.port_share = None
+        self.port_settings = client.tunnel_settings(self.path.parent)
+        self.ports_btn = checkbox("Allow port tunnels")
+        self.ports_btn.setChecked(self.port_settings["enabled"])
+        self.ports_btn.clicked.connect(self.change_ports)
+        p.addLayout(row(self.ports_btn, None))
+        self.ports_state = text("Disabled", "notice")
+        p.addWidget(self.ports_state)
+        p.addWidget(
+            text(
+                "Agents and people in cloud desktops of your server can then reach the ports you name below, on this computer only (127.0.0.1), and can make one of their ports appear on this computer. Nothing else on your network is reachable through a tunnel.",
+                "subtle",
+            )
+        )
+        self.ports_edit = W.QLineEdit(self.port_settings["ports"])
+        self.ports_edit.setPlaceholderText("3000, 5432, 8000-8100")
+        self.ports_edit.editingFinished.connect(self.change_ports)
+        p.addLayout(row(text("Ports that may be reached"), self.ports_edit))
+        p.addWidget(
+            text(
+                "Leave empty to allow none. This is decided here and cannot be changed from the dashboard.",
+                "subtle",
+            )
+        )
+        p.addStretch()
+
+    def change_ports(self, *_):
+        try:
+            saved = client.save_tunnel_settings(
+                self.path.parent, self.ports_btn.isChecked(), self.ports_edit.text()
+            )
+        except (ValueError, OSError) as exc:
+            self.failed(exc)
+            return
+        if {k: saved[k] for k in ("enabled", "ports")} == {
+            k: self.port_settings[k] for k in ("enabled", "ports")
+        }:
+            return
+        self.port_settings = saved
+        self.ports_edit.setText(saved["ports"])
+        self.pause_ports()
+        self.resume_ports()
+
+    def pause_ports(self):
+        if self.port_share:
+            self.port_share.stop()
+            self.port_share = None
+        self.ports_state.setText("Disabled")
+
+    def resume_ports(self):
+        if (
+            self.port_share
+            or self.closing
+            or not self.port_settings["enabled"]
+            or not self.machine.get("token")
+        ):
+            return
+        session = client.TunnelShare(self.port_settings)
+        self.port_share = session
+        machine = dict(self.machine)
+        cert = self.portal.certificate if self.portal else machine.get("certificate")
+        self.ports_state.setText("Connecting…")
+
+        def progress(msg):
+            if self.port_share is session:
+                self.ports_state.setText(msg)
+
+        def done(error):
+            if self.port_share is session:
+                self.port_share = None
+                self.ports_state.setText(str(error) if error else "Disabled")
+
+        self.background(
+            lambda: session.serve(
+                machine, cert, lambda msg: self.pending.put((progress, msg))
+            ),
+            done,
+            done,
+        )
+
     def management_page(self, p):
         self.autostart = checkbox("Start Allmachine at desktop login")
         self.management = checkbox("Allow remote configuration")
@@ -2875,6 +2959,7 @@ class Window(W.QWidget if W else object):
 
     def start_services(self):
         self.ensure_presence()
+        self.resume_ports()
         if self.machine_service("desktop"):
             self.resume_desktop()
         if self.machine_service("terminal"):

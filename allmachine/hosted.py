@@ -9,7 +9,7 @@ from pathlib import Path
 
 import uvicorn
 
-from . import agent
+from . import agent, tunnels
 from .common import load
 from .graphics import Graphics
 from .local_tls import certificate
@@ -32,6 +32,8 @@ async def serve(app, tls):
         lifespan="off",
     )
     broker = await agent.listen(app.state.queue)
+    # Kept referenced for as long as the server runs.
+    app.state.tunnel_socket = await tunnels.listen(app.state.tunnels)
     if getattr(app.state, "control", None):
         # Keep a reference: the loop holds tasks only weakly.
         app.state.control_task = asyncio.create_task(app.state.control.run())

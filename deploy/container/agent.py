@@ -31,6 +31,10 @@ def main():
         # Virtual machines and containers on Proxmox, where this desktop may.
         tool = "/usr/local/bin/allmachine-vm"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["tunnel"]:
+        # Ports between this desktop and registered computers.
+        tool = "/usr/local/bin/allmachine-tunnel"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["admin"]:
         # Manage Allmachine itself, where an administrator allowed this desktop to.
         tool = "/usr/local/bin/allmachine-admin"
@@ -51,6 +55,9 @@ def main():
     )
     commands.add_parser(
         "vm", help="Virtual machines and containers on Proxmox, if this desktop may"
+    )
+    commands.add_parser(
+        "tunnel", help="Reach ports of registered computers, or offer this desktop's"
     )
     commands.add_parser(
         "admin", help="Manage Allmachine from this desktop, if it was allowed to"

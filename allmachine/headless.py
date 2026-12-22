@@ -958,6 +958,7 @@ class Runtime:
             signal.signal(sig, lambda *_: self.stop.set())
         self.folders.start()
         self.apply()
+        self.apply_tunnels()
         next_poll = 0
         while not self.stop.wait(1):
             if time.monotonic() >= next_poll:
@@ -977,6 +978,7 @@ class Runtime:
             else:
                 self.machine = key()
             self.apply()
+            self.apply_tunnels()
             client.private_json(
                 CONFIG / "state.json",
                 dict(
@@ -988,7 +990,36 @@ class Runtime:
             )
         print("Stopping. Waiting for any active command to finish.", flush=True)
 
+    def apply_tunnels(self):
+        """Port tunnels follow the local settings, picked up while running."""
+        wanted = client.tunnel_settings(CONFIG)
+        share, used = getattr(self, "port_share", None), getattr(self, "port_settings", None)
+        chosen = {k: wanted[k] for k in ("enabled", "ports")}
+        if chosen == used and (not share or not share.stop_event.is_set()):
+            return
+        if share:
+            share.stop()
+        self.port_settings, self.port_share = chosen, None
+        if not wanted["enabled"]:
+            return
+        share = self.port_share = client.TunnelShare(wanted)
+        machine = dict(self.machine)
+
+        def serve():
+            try:
+                share.serve(
+                    machine,
+                    machine.get("certificate"),
+                    lambda msg: print("Port tunnels", msg, flush=True),
+                )
+            except Exception as exc:
+                print("Port tunnels", exc, flush=True)
+
+        threading.Thread(target=serve, daemon=True).start()
+
     def close(self):
+        if getattr(self, "port_share", None):
+            self.port_share.stop()
         self.stop_terminal()
         self.stop_worker()
         self.folders.close()
@@ -1403,6 +1434,12 @@ def parser(*, graphical=False):
     p.add_argument("--user")
     p.add_argument("--mount", action="append", default=[], metavar="NAME")
     sub.add_parser("logout", help="Revoke the saved folder sign-in on this machine")
+    p = sub.add_parser(
+        "tunnels",
+        help="Allow port tunnels to this machine, and name the ports that may be reached",
+    )
+    p.add_argument("state", nargs="?", choices=("on", "off"))
+    p.add_argument("--ports", metavar="LIST", help='Such as "5432, 8000-8100"; "" for none')
     sub.add_parser("roots", help="List approved parent directories")
     p = sub.add_parser(
         "approve-root",
@@ -1551,6 +1588,18 @@ def dispatch(args):
             print(LINGER_HINT + getpass.getuser(), file=sys.stderr)
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
+    if action == "tunnels":
+        saved = client.tunnel_settings(CONFIG)
+        if args.state or args.ports is not None:
+            saved = client.save_tunnel_settings(
+                CONFIG,
+                saved["enabled"] if not args.state else args.state == "on",
+                saved["ports"] if args.ports is None else args.ports,
+            )
+        print("Port tunnels:", "on" if saved["enabled"] else "off")
+        print("Ports that may be reached:", saved["ports"] or "none")
+        print("A running client picks a change up within a few seconds.")
+        return None
     if action in (
         "login",
         "logout",

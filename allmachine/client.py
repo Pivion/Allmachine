@@ -35,7 +35,7 @@ from urllib.request import (
 )
 from zipfile import BadZipFile, ZipFile
 
-from . import updates
+from . import updates, worker
 from .common import (
     PROTOCOL,
     PROTOCOL_HEADER,
@@ -2153,6 +2153,85 @@ def terminal_requirements():
     if not terminal_python():
         missing.append("terminado")
     return missing
+
+
+def tunnel_settings(config):
+    """What this computer allows for port tunnels. Decided here, never remotely."""
+    try:
+        saved = json.loads((config / "tunnels.json").read_text())
+        enabled, ports = saved["enabled"] is True, str(saved["ports"])
+        return dict(enabled=enabled, ports=ports, ranges=worker.tunnel_ports(ports))
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(enabled=False, ports="", ranges=[])
+
+
+def save_tunnel_settings(config, enabled, ports):
+    ranges = worker.tunnel_ports(ports)
+    text = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in ranges)
+    private_json(config / "tunnels.json", dict(enabled=bool(enabled), ports=text))
+    return dict(enabled=bool(enabled), ports=text, ranges=ranges)
+
+
+class TunnelShare:
+    """This computer's end of port tunnels, while its owner allows them.
+
+    The connection is the computer's own, outbound like every other. Through
+    it the server may reach the ports named in the settings, on 127.0.0.1
+    only, and may ask for a port here to listen for a tunnel from elsewhere.
+    """
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.stop_event = threading.Event()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def permits(self, proto, port):
+        if proto == "listen":
+            return True
+        return worker.tunnel_permits(self.settings["ranges"], port)
+
+    def serve(self, machine, cert, notify):
+        if not websocket_client():
+            raise ValueError("Port tunnels need the websockets package.")
+        while not self.stop_event.is_set():
+            end = None
+            try:
+                with folder_connection(machine["server"], cert, "/api/tunnel-host") as ws:
+                    ws.send(
+                        json.dumps(
+                            dict(
+                                machine=machine["machine"],
+                                key=machine["token"],
+                                ports=self.settings["ranges"],
+                            )
+                        )
+                    )
+                    if ws.recv(timeout=8) != "ready":
+                        raise ConnectionError("Port tunnels are switched off on the server.")
+                    notify("Ready · " + (self.settings["ports"] or "no ports") + " may be reached")
+                    lock = threading.Lock()
+
+                    def send(frame, ws=ws, lock=lock):
+                        with lock:
+                            ws.send(frame)
+
+                    end = worker.TunnelEnd(send, self.permits)
+                    while not self.stop_event.is_set() and not end.ended:
+                        try:
+                            frame = ws.recv(timeout=0.5)
+                        except TimeoutError:
+                            continue
+                        if isinstance(frame, bytes):
+                            end.feed(frame)
+            except Exception as exc:
+                if not self.stop_event.is_set():
+                    notify("Reconnecting · " + (str(exc) if isinstance(exc, ConnectionError) else "Check the connection to the server"))
+            finally:
+                if end:
+                    end.close()
+            self.stop_event.wait(5)
 
 
 class TerminalShare:

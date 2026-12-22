@@ -85,6 +85,8 @@
       <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
       <label>Open client terminals<select name="terminal_access"></select></label>
+      <label>Port tunnels<select name="tunnel_access"></select></label>
+      <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
       <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
       <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
@@ -96,6 +98,9 @@
       <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
       <button class="primary">Save general settings</button>
     </form>
+    <h3>Open port tunnels</h3>
+    <p id="tunnelNone">None. Tunnels are opened in a cloud desktop with <code>allmachine tunnel</code> and end with the command that opened them.</p>
+    <div id="tunnelList" class="controls"></div>
   </section>
   <section class="pane" id="devicePane" hidden>
     <h2>Desktop connection</h2>

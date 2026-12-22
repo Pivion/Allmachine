@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.15.0",
+        (
+            "Port tunnels: a new page (allmachine tunnels on a headless machine) allows cloud desktops of your server to reach the ports you name on this computer, and to offer theirs to it. Off until you switch it on.",
+        ),
+    ),
     (
         "0.14.0",
         (

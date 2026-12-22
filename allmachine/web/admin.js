@@ -56,7 +56,7 @@ function handleForm(selector,action){
     try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
   };
 }
-for(const key of ["desktop_access","command_access","client_access","share_access","remote_access","terminal_access"]){
+for(const key of ["desktop_access","command_access","client_access","share_access","remote_access","terminal_access","tunnel_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
     if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
@@ -88,6 +88,7 @@ function renderAdmin(data){
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
+  renderTunnels(data.tunnels||[]);
   const network=config.network;
   loadValues("#networkForm",{...network,aliases:network.aliases.join("\n")});
   for(const key of ["lan_http","lan_enabled"])controls("#networkForm",key).disabled=!network.lan_url;
@@ -398,6 +399,16 @@ async function browseFolders(kind,input){
 // Settings → Integrations: the Proxmox hosts, and what each cloud desktop may do on each.
 // proxmoxChosen is the host being edited: its name, "" for a new one, null for none.
 let proxmoxChosen=null;
+function renderTunnels(tunnels){
+  $("#tunnelNone").hidden=tunnels.length>0;
+  $("#tunnelList").replaceChildren(...tunnels.map(t=>{
+    const row=el("div",undefined,"row");
+    const used=t.connections?" · "+t.connections+" in use":"";
+    row.append(el("span",t.source+":"+t.port+" → "+t.target+":"+t.local+" · "+t.proto.toUpperCase()+used+" · opened from "+t.by));
+    row.append(actionButton("Close",async()=>{await request("tunnel-close",{id:t.id});adminData.tunnels=adminData.tunnels.filter(x=>x.id!==t.id);renderTunnels(adminData.tunnels);status("Tunnel closed.");}));
+    return row;
+  }));
+}
 function renderProxmox(pve,desktops){
   const form=$("#proxmoxForm");
   if(proxmoxChosen&&!pve.hosts.some(h=>h.name===proxmoxChosen))proxmoxChosen=null;

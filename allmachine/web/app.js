@@ -377,6 +377,7 @@ function draw() {
     ].filter(Boolean).join(" · ")));
     card.append(line("","usage"));
     card.append(line(m.system?.version?"Client "+m.system.version+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless",windows:"Windows"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
+    if(m.tunnel_ports)card.append(line("Port tunnels · "+(m.tunnel_ports.map(r=>r[0]===r[1]?r[0]:r[0]+"–"+r[1]).join(", ")||"no ports named")));
     const actions=el("div",undefined,"controls");
     {
       actions.append(m.terminal==="ready"?link("Terminal","/terminal.html?machine="+encodeURIComponent(m.id)):unavailable("Terminal",m.terminal==="busy"?"The terminal is in use.":"Remote terminal is not enabled on this machine."));

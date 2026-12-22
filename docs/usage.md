@@ -180,6 +180,27 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
 
+## Port tunnels
+
+A port tunnel makes one port of one computer appear on `127.0.0.1` of another, through the server: a database or development server on a registered PC inside a cloud desktop, a port of a cloud desktop on a PC, or a port of one PC on another. TCP and UDP both work. Nothing is opened to the network on either side, and only `127.0.0.1` of the computer itself is ever reached, never another host on its network.
+
+Each computer decides for itself. In the client, open **Port tunnels**, tick **Allow port tunnels** and name the ports that may be reached, such as `3000, 5432, 8000-8100`. On a headless machine, run `allmachine tunnels on --ports "5432, 8000-8100"`, and `allmachine tunnels off` to stop. A computer that allows tunnels can also be given a port from elsewhere, which needs no port named. This is not part of remote configuration: the dashboard cannot switch it on or change the ports. A temporary machine has no tunnels.
+
+Tunnels are opened in a cloud desktop attached to the shared workspace, by you or an agent:
+
+```sh
+allmachine tunnel list                         # computers that allow tunnels, and open tunnels
+allmachine tunnel open workstation 5432        # workstation's port 5432 on 127.0.0.1:5432 here
+allmachine tunnel open workstation 3000 --local 8080
+allmachine tunnel share 8000 workstation       # this desktop's port 8000 on workstation
+allmachine tunnel link build-box 9000 laptop   # build-box's port 9000 on laptop
+allmachine tunnel open game-box 27015 --udp
+```
+
+A tunnel lasts as long as its command: stop the command and the tunnel is gone; add `&` to keep working in the same terminal. Nothing is remembered across a restart of the server or the client. An administrator sees the open tunnels under **Settings → General → Open port tunnels** and can close each one, and **Port tunnels** in the same pane switches the function off for the whole server, which closes them all. A machine's card shows the ports it allows.
+
+UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
+
 ## Accounts, roles and sessions
 
 **People with access to the same cloud desktop share its session.** They can use the same signed-in apps and agents, read the files that desktop can reach and control each other's windows. Grant access only to people you trust, and use separate desktops, or separate installations, for work that must stay apart.

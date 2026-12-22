@@ -46,12 +46,17 @@ On this server, with Claude Code 2.1.352 and Codex CLI 0.178.0:
 | Check | Claude Code | Codex |
 |---|---|---|
 | Continue a session by ID from the command line, same ID | works | works |
-| A turn in its own interface lands in the same session file | works | not tested: its folder-trust question is the person's to answer |
-| Back on the command line, that turn is known | works | not tested, same reason |
-| Session listed in the desktop app | not tested | sessions from `codex exec` are left out of the default listing |
-| Way to open it in the desktop app by ID | `claude --desktop --resume ID` exists, not run | `codex://threads/ID` is documented, not run |
+| A turn in its own interface lands in the same session file | works | works |
+| Back on the command line, that turn is known | works | works |
+| Open it in the desktop app by ID | `xdg-open "claude://resume?session=ID&cwd=FOLDER"` works, all turns shown. `claude --desktop` refuses without a terminal | `xdg-open codex://threads/ID` works, all turns shown |
+| Open it a second time | goes to the same session, no copy, but does not load newer turns | same session |
+| The chat adds a turn while the app has it open | runs, but the app does not see it, and the next turn in the app leaves it out | refused: "already has an active writer", also while the app is idle |
+| Another way in while the app has it open | none found | `codex queue --thread ID --message TEXT` runs it in the open app, visible there; the answer is `last_agent_message` of `task_complete` |
+| A copy for a note while the app has it open | works | works |
 
-**The plan starts by proving the untested cells**, in a test desktop with both apps. The person prepares it: they choose the desktop, sign in to both apps and answer the trust question for a throwaway folder. Everything except opening the desktop apps can be built meanwhile. Also check there what an app that already has the session open shows after the chat has added a turn. If an app cannot open a session or shows an old state, its button opens the agent's terminal interface instead. That fallback is part of the design and needs no new decision.
+A responder in a cloud desktop has no `DISPLAY`; with `DISPLAY=:20` both links work.
+
+Tested on 2026-12-22 in the cloud desktop `main`, with Claude Desktop 19.39161 and Codex's app 26.1215.
 
 ## What the person sees
 

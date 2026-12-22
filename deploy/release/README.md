@@ -1,6 +1,6 @@
 # Publishing a server release
 
-A published release is a prebuilt image plus a small signed manifest. An installation checks the manifest of its channel and shows what is new under **Server updates**. In the older two-service layout, with `SELF_UPDATE=1` on the host, an administrator can install the image the manifest names, by digest, from there. A single-container installation is updated on the host.
+A published release is a prebuilt image plus a small signed manifest. An installation checks the manifest of its channel and shows what is new under **Server updates**. With `SELF_UPDATE=1` on the host, an administrator can install the image the manifest names, by digest, from there. Without it the installation is updated on the host.
 
 ## What gets published
 
@@ -71,6 +71,6 @@ The version in the manifest always comes from `SERVER_VERSION`, whatever the ima
 
 ## Limits
 
-- Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull` followed by `docker compose up -d`; the dashboard's **Install** button works in the older two-service layout only.
+- Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull` followed by `docker compose up -d`, or with the dashboard's **Install** button where the host set `SELF_UPDATE=1`.
 - In the two-service layout the image carries its own `compose.yaml`, which replaces the one in the release folder. A single-container installation's compose file is never touched. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
 - A release that starts but misbehaves is not rolled back automatically. In the two-service layout the previous image stays tagged `allmachine:before-update-<version>` (with `-` written as `_`, for edge builds) and the files are in `before-update-<version>.<random>` in the release folder.

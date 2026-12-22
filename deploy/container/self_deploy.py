@@ -288,36 +288,11 @@ def healthy(name, image, seconds=240):
     return False
 
 
-def single():
-    """Redeploy a single-container installation from one commit.
-
-    Builds the image the manager was started from, under the same name, and
-    has Compose start the manager again. The new manager replaces the
-    dashboard. If the dashboard is not healthy afterwards, the previous image
-    is put back the same way.
-    """
-    commit = os.environ["DEPLOY_COMMIT"]
-    source = os.environ["DEPLOY_SOURCE"]
-    image = os.environ["DEPLOY_IMAGE"]
-    dashboard = os.environ["DEPLOY_DASHBOARD"]
-    workdir = Path(os.environ["DEPLOY_WORKDIR"])
-    if not re.fullmatch("[0-9a-f]{40}", commit) or not workdir.is_absolute():
-        raise SystemExit("Invalid deployment request.")
-    reader = (
-        dict(
-            user=1000,
-            group=1000,
-            extra_groups=[int(os.environ.get("PROJECT_GID", "1000"))],
-        )
-        if os.getuid() == 0
-        else {}
-    )
-    report("Checking the commit", commit=commit, started=int(time.time()))
-    source = private(source, commit, reader)
+def single_backup(workdir, label):
+    """Copy the compose files and the database aside. Returns the backup's name."""
     folder = Path("/config/backups")
     folder.mkdir(mode=0o700, exist_ok=True)
-    backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=folder))
-    tag = "allmachine:before-deploy-" + commit[:8]
+    backup = Path(tempfile.mkdtemp(prefix=label + ".", dir=folder))
     report("Backing up the running release", backup="backups/" + backup.name)
     for name in ("compose.yaml", "compose.override.yaml", ".env"):
         if (workdir / name).is_file():
@@ -330,18 +305,15 @@ def single():
             origin.backup(copy)
         copy.close()
         origin.close()
-    previous = image_id(image)
-    run("docker", "tag", image, tag)
-    report("Building the image")
-    archive = run(
-        "git", "-C", source, "archive", "--format=tar",
-        commit, reader=reader, capture=True,
-    )  # fmt: skip
-    with tempfile.NamedTemporaryFile(suffix=".tar") as pack:
-        pack.write(archive)
-        pack.flush()
-        run("docker", "build", "-q", "-t", image, "-f", "Dockerfile", "-", stdin=pack.name)
-    (Path("/config") / "RELEASE").write_text(commit + "\n")
+
+
+def single_switch(workdir, image, dashboard, tag, previous, done):
+    """Start the manager from the image now under its name; go back if that fails.
+
+    Compose starts the manager again, and the new manager replaces the
+    dashboard. If the dashboard is not healthy afterwards, the previous image
+    is put back under the name and started the same way.
+    """
     try:
         report("Replacing the manager and the dashboard")
         compose(workdir, "up", "-d", "--wait", timeout=600)
@@ -368,7 +340,100 @@ def single():
             finished=int(time.time()),
         )
         raise SystemExit(1) from None
-    report("Deployed", state="succeeded", finished=int(time.time()))
+    report(done, state="succeeded", finished=int(time.time()))
+
+
+def single_update():
+    """Install a published release in a single-container installation.
+
+    The signed manifest names one image by digest. It is pulled and given the
+    name the manager was started from, and Compose starts the manager again.
+    """
+    from allmachine import selfupdate
+
+    image = os.environ["DEPLOY_IMAGE"]
+    dashboard = os.environ["DEPLOY_DASHBOARD"]
+    workdir = Path(os.environ["DEPLOY_WORKDIR"])
+    if not workdir.is_absolute():
+        raise SystemExit("Invalid update request.")
+    # Checked again here with the keys in this image. The dashboard faces the
+    # network and is not trusted to name an image.
+    release = selfupdate.verify(
+        base64.b64decode(os.environ["UPDATE_MANIFEST"]),
+        base64.b64decode(os.environ["UPDATE_SIGNATURE"]),
+    )
+    version, published = release["version"], release["image"]
+    report("Checking the release", version=version, started=int(time.time()))
+    if not selfupdate.newer(version):
+        # A signed but older release is still not a way to go backwards.
+        report(
+            "Version " + version + " is not newer than the running one.",
+            state="failed",
+            finished=int(time.time()),
+        )
+        raise SystemExit(4)
+    label = version.replace("-", "_")
+    single_backup(workdir, "before-update-" + label)
+    tag = "allmachine:before-update-" + label
+    previous = image_id(image)
+    run("docker", "tag", image, tag)
+    report("Downloading version " + version)
+    try:
+        # By digest: the registry cannot hand over anything else under it.
+        run("docker", "pull", "-q", published)
+    except RuntimeError:
+        report(
+            "The release could not be downloaded. Nothing was changed.",
+            state="failed",
+            finished=int(time.time()),
+        )
+        raise SystemExit(3) from None
+    run("docker", "tag", published, image)
+    (Path("/config") / "RELEASE").write_text(f"v{version} {published}\n")
+    single_switch(workdir, image, dashboard, tag, previous, "Updated to " + version)
+
+
+def single():
+    """Redeploy a single-container installation from one commit.
+
+    Builds the image the manager was started from, under the same name, and
+    has Compose start the manager again. The new manager replaces the
+    dashboard. If the dashboard is not healthy afterwards, the previous image
+    is put back the same way.
+    """
+    commit = os.environ["DEPLOY_COMMIT"]
+    source = os.environ["DEPLOY_SOURCE"]
+    image = os.environ["DEPLOY_IMAGE"]
+    dashboard = os.environ["DEPLOY_DASHBOARD"]
+    workdir = Path(os.environ["DEPLOY_WORKDIR"])
+    if not re.fullmatch("[0-9a-f]{40}", commit) or not workdir.is_absolute():
+        raise SystemExit("Invalid deployment request.")
+    reader = (
+        dict(
+            user=1000,
+            group=1000,
+            extra_groups=[int(os.environ.get("PROJECT_GID", "1000"))],
+        )
+        if os.getuid() == 0
+        else {}
+    )
+    report("Checking the commit", commit=commit, started=int(time.time()))
+    source = private(source, commit, reader)
+    single_backup(workdir, "before-deploy-" + commit[:8])
+    tag = "allmachine:before-deploy-" + commit[:8]
+    previous = image_id(image)
+    run("docker", "tag", image, tag)
+    report("Building the image")
+    archive = run(
+        "git", "-C", source, "archive", "--format=tar",
+        commit, reader=reader, capture=True,
+    )  # fmt: skip
+    with tempfile.NamedTemporaryFile(suffix=".tar") as pack:
+        pack.write(archive)
+        pack.flush()
+        run("docker", "build", "-q", "-t", image, "-f", "Dockerfile", "-", stdin=pack.name)
+    (Path("/config") / "RELEASE").write_text(commit + "\n")
+    single_switch(workdir, image, dashboard, tag, previous, "Deployed")
 
 
 def main():
@@ -413,9 +478,18 @@ def main():
     replace(workdir, owner, backup, tag, build=True)
 
 
+def start():
+    """Do the one thing this container was started for."""
+    if not os.environ.get("UPDATE_MANIFEST"):
+        return main()
+    if os.environ.get("DEPLOY_SINGLE") == "1":
+        return single_update()
+    return update()
+
+
 if __name__ == "__main__":
     try:
-        update() if os.environ.get("UPDATE_MANIFEST") else main()
+        start()
     except SystemExit:
         raise
     except Exception as exc:

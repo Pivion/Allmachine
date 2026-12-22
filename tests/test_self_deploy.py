@@ -358,6 +358,73 @@ class SingleLayoutRun(unittest.TestCase):
         self.assertEqual(self.tags["example/allmachine:latest"], "sha256:old")
         self.assertEqual(self.running, "sha256:old")
 
+    def update(self, **changes):
+        """Run the container as the manager starts it for a signed release."""
+        import base64
+
+        from allmachine import selfupdate
+        from tests.test_server_update import IMAGE, PUBLIC, signed
+
+        body, signature = signed(**changes)
+        self.tags[IMAGE] = "sha256:published"
+        with (
+            patch.object(selfupdate, "UPDATE_KEYS", (PUBLIC,)),
+            patch.dict(
+                os.environ,
+                dict(
+                    UPDATE_MANIFEST=base64.b64encode(body).decode(),
+                    UPDATE_SIGNATURE=base64.b64encode(signature).decode(),
+                ),
+            ),
+        ):
+            self_deploy.start()
+        return IMAGE
+
+    def test_signed_release_is_pulled_by_digest_and_takes_the_managers_name(self):
+        image = self.update()
+        self.assertEqual(self.status()["state"], "succeeded")
+        self.assertIn("docker pull -q " + image, self.calls)
+        self.assertIn("@sha256:", image)
+        # Nothing was built: the published image now carries the manager's name.
+        self.assertFalse(any("docker build" in call for call in self.calls))
+        self.assertEqual(self.tags["example/allmachine:latest"], "sha256:published")
+        self.assertEqual(self.running, "sha256:published")
+        self.assertEqual(self.tags["allmachine:before-update-99.0.0"], "sha256:old")
+        self.assertEqual((self.config / "RELEASE").read_text().strip(), "v99.0.0 " + image)
+        backup = self.config / self.status()["backup"]
+        self.assertTrue((backup / "jobs.sqlite").is_file())
+
+    def test_signed_release_that_does_not_start_is_put_back(self):
+        self.sick.add("sha256:published")
+        with patch.object(self_deploy.time, "monotonic", side_effect=iter(range(0, 100000, 60))):
+            with self.assertRaises(SystemExit) as stop:
+                self.update()
+        self.assertEqual(stop.exception.code, 1)
+        self.assertEqual(self.status()["state"], "rolled back")
+        self.assertEqual(self.tags["example/allmachine:latest"], "sha256:old")
+        self.assertEqual(self.running, "sha256:old")
+
+    def test_release_that_cannot_be_downloaded_changes_nothing(self):
+        self.breaks.add("docker pull")
+        with self.assertRaises(SystemExit) as stop:
+            self.update()
+        self.assertEqual(stop.exception.code, 3)
+        self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.tags["example/allmachine:latest"], "sha256:old")
+        self.assertFalse(any("compose" in call for call in self.calls))
+
+    def test_unsigned_or_older_release_is_refused_before_anything_happens(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        with self.assertRaises(ValueError):
+            self.update(key=Ed25519PrivateKey.generate())
+        self.assertEqual(self.calls, [])
+        with self.assertRaises(SystemExit) as stop:
+            self.update(version="0.0.1")
+        self.assertEqual(stop.exception.code, 4)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.running, "sha256:old")
+
     def test_failed_build_leaves_everything_running(self):
         self.breaks.add("docker build")
         with self.assertRaises(RuntimeError):

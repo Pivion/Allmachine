@@ -41,6 +41,7 @@ services:
       - GPU_DEVICES=/dev/dri/renderD128 #optional
       - PROXY_NETWORK=proxy_default #optional
       - ALLOW_NFS_MOUNTS=1 #optional
+      - SELF_UPDATE=1 #optional
       - MACHINE_FOLDERS=1 #optional
     volumes:
       - /path/to/data:/config
@@ -90,6 +91,7 @@ Every variable is optional. A container started with none of them gives a workin
 | `GPU_DEVICES` | none | Render devices cloud desktops may use, such as `/dev/dri/renderD128`. Several are separated by spaces. |
 | `PROXY_NETWORK` | none | An existing Docker network your reverse proxy is on. The dashboard joins it under the name `allmachine`. |
 | `ALLOW_NFS_MOUNTS` | off | `1` lets administrators attach NFS shares from **Settings → Storage**. |
+| `SELF_UPDATE` | off | `1` lets administrators install published, signed server releases with one button. Read [what it grants](deploy/README.md#updating-the-server-from-the-dashboard) first. |
 | `MACHINE_FOLDERS` | off | `1` lets folders shared from your registered PCs appear inside cloud desktops. It gives the dashboard container mount privileges; read [what it grants](deploy/README.md#folders-from-your-pcs-inside-cloud-desktops) first. |
 
 | Volume | What it is |
@@ -135,7 +137,7 @@ Everything a machine offers is a separate switch on that machine, and everything
 
 ### Staying up to date
 
-**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. The dashboard tells administrators when a newer signed server release is published on the stable or the edge channel; installing it is `docker compose pull` and `docker compose up -d` on the host.
+**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. The dashboard tells administrators when a newer signed server release is published on the stable or the edge channel. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.
 
 ![The What's new dialog listing server and client changes](docs/images/dashboard-whats-new.png)
 

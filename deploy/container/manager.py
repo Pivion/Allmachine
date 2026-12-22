@@ -172,7 +172,7 @@ def updating(project, image, server, me, manifest, signature, settings, bus):
     """
     if settings.get("SELF_UPDATE", "") != "1":
         raise ValueError(
-            "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 in .env."
+            "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 on the container."
         )
     for value, limit in ((manifest, 5600), (signature, 100)):
         if (
@@ -747,10 +747,6 @@ class Controller:
         return result
 
     def update(self, manifest, signature):
-        if self.single:
-            raise ValueError(
-                "Update a single-container installation on the host: docker compose pull, then docker compose up -d."
-            )
         result = self.release(
             lambda server, me: updating(
                 self.project,
@@ -780,7 +776,7 @@ class Controller:
         if request == {"op": "abilities"}:
             # What the host operator switched on, for the dashboard to explain.
             result = dict(
-                update=os.environ.get("SELF_UPDATE", "") == "1" and not self.single,
+                update=os.environ.get("SELF_UPDATE", "") == "1",
                 deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
                 single=self.single,
                 warnings=self.warnings,

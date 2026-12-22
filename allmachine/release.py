@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.13.1"
+SERVER_VERSION = "0.14.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,12 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.14.0",
+        (
+            "Server updates can install a published, signed release with one button in the single-container layout too, where the host set SELF_UPDATE=1. The release is pulled by its digest, the database is backed up first, and the previous version is put back if the new one does not start.",
+        ),
+    ),
     (
         "0.13.1",
         (

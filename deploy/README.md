@@ -97,6 +97,7 @@ All settings are environment variables on the one container. Changing one and ru
 | `GPU_DEVICES` | none | Render devices cloud desktops may be given, separated by spaces. |
 | `PROXY_NETWORK` | none | Name of an existing Docker network. The dashboard joins it under the manager container's name, `allmachine` unless you renamed it. |
 | `ALLOW_NFS_MOUNTS` | off | `1` allows administrators to attach NFS shares from the dashboard. |
+| `SELF_UPDATE` | off | `1` allows administrators to install published, signed server releases from the dashboard. |
 | `MACHINE_FOLDERS` | off | `1` allows folders from registered PCs to be mounted into cloud desktops. Grants the dashboard mount privileges. |
 
 The five lines from `network_mode` to `security_opt` restrict the manager. Allmachine works without them, with Docker's defaults, but the container holding the Docker socket would then have network access and a writable filesystem. The manager checks its own restrictions at every start and administrators see a warning in the dashboard's server panel for each one that is missing.
@@ -216,13 +217,12 @@ Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `de
 
 ### Updating the server from the dashboard
 
-*This works in the [older two-service layout](#the-older-two-service-layout) only. A single-container installation is updated with `docker compose pull`.*
-
 Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.
 
 - **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing.
-- **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` in `.env` beside `compose.yaml`, followed by `docker compose up -d`. Without it the dialog explains this instead of installing.
-- **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image, refuses anything that is not newer, backs up `.env`, `compose.override.yaml`, `compose.yaml`, `RELEASE` and the job database, pulls the image, takes the new `compose.yaml` from it and replaces the dashboard and manager. If they do not become healthy it puts the previous version back.
+- **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` on the container (in `.env` in the older two-service layout), followed by `docker compose up -d`. Without it the dialog explains this instead of installing, and you update on the host with `docker compose pull` and `docker compose up -d`.
+- **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image and refuses anything that is not newer. It copies the compose file and the database to `backups/before-update-<version>.<random>` in the data folder, keeps the running image as `allmachine:before-update-<version>`, pulls the new image by its digest and gives it the name your compose file uses. Compose then starts the manager again, and the new manager replaces the dashboard. If the dashboard does not become healthy, the previous image is put back the same way. Your compose file is never changed. (The older two-service layout also takes a new `compose.yaml` from the image and backs up `.env` and `compose.override.yaml`.)
+- **What it needs:** the container started with Compose, and an image the host can pull without signing in, since the update container has no registry credentials. After such an update the name in your compose file, such as `:latest`, points at the installed release on this host, whatever the registry's tag says.
 - **What is not touched:** cloud desktops keep running on their image until you choose **Apply image update** on each.
 
 Turning `SELF_UPDATE` on means an administrator of the dashboard, and whoever holds the publisher's signing key, can replace the software that has access to this host's Docker socket. See [Publishing a server release](release/README.md) for how releases are signed.
@@ -565,9 +565,7 @@ Nothing above removes data. The data folder and the home volumes stay until you 
 
 Installations made before the single-container layout run two Compose services, `allmachine` and `manager`, from an image built in a checkout, with settings in `.env` and `compose.override.yaml` and data in named volumes. [compose.two-service.yaml](compose.two-service.yaml) still describes that layout, and it keeps working: the manager picks the layout by whether a `/config` folder is mapped.
 
-One feature exists only there for now:
-
-- **Updating the server from the dashboard**, described above. In the single-container layout the **Install** button stays off and the dialog says to update on the host: `docker compose pull`, then `docker compose up -d`. Redeploying from a Development desktop works in both layouts.
+Updating the server from the dashboard and redeploying from a Development desktop work in both layouts.
 
 Differences to keep in mind when reading older notes: settings were in `.env`, storage was attached through `compose.override.yaml`, a GPU was a `devices:` entry on the dashboard service, PC folder mounts used [compose.folders.yaml](compose.folders.yaml), and the build took `DESKTOP_PROFILE` and `APT_PACKAGES` arguments, which no longer exist: every installation now runs the same image and apps are chosen per cloud desktop.
 

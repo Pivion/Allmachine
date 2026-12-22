@@ -16,6 +16,7 @@ services:
       - GPU_DEVICES=/dev/dri/renderD128 #optional
       - PROXY_NETWORK=proxy_default #optional
       - ALLOW_NFS_MOUNTS=1 #optional
+      - SELF_UPDATE=1 #optional
       - MACHINE_FOLDERS=1 #optional
     volumes:
       - /path/to/data:/config

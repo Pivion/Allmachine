@@ -30,7 +30,7 @@ The **⋯** button on a card opens its menu:
 
 Where an administrator has chosen a level under **Edit → Allmachine control from inside this desktop**, that cloud desktop can manage Allmachine with `allmachine admin`: `allmachine admin status` gives an overview, `allmachine admin level` says what is allowed, and `allmachine admin desktop restart NAME` acts on a cloud desktop. The Development level adds `allmachine admin web`, which prints a single-use link that signs the desktop's browser in to the dashboard. See the [deployment guide](../deploy/README.md#allmachine-control-from-a-cloud-desktop) for the levels.
 
-Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and lists its notes. A single-container installation is then updated on the host with `docker compose pull` and `docker compose up -d`; the one-button install works in the older two-service layout only. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
+Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and lists its notes. Where the host set `SELF_UPDATE=1`, the same panel installs it with one button; otherwise update on the host with `docker compose pull` and `docker compose up -d`. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
 
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 

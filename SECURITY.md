@@ -27,7 +27,7 @@ Reports are most useful where the software breaks a promise it makes. The ones i
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
 - **A registered computer does nothing until its owner turns it on there:** agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates are separate switches on that computer.
 - **Roles hold.** A viewer cannot do what an operator can, and an operator cannot do what an administrator can.
-- **Updates installed from the dashboard are only installed if signed** by a key that shipped with the running image, and only for an image named by digest. That applies to the older two-service layout. A single-container installation is updated on the host with `docker compose pull`, which trusts the registry and the tag in your compose file.
+- **Updates installed from the dashboard are only installed if signed** by a key that shipped with the running image, and only for an image named by digest. Updating on the host with `docker compose pull` instead trusts the registry and the tag in your compose file.
 - **Folder sharing stays inside the folder** that was shared, for as long as the sharing account is allowed.
 
 ## What is by design
@@ -37,7 +37,7 @@ These are deliberate, documented, and not vulnerabilities by themselves:
 - People who can open the same cloud desktop share its windows, files and signed-in accounts.
 - Allowing agent commands on a computer lets agents run anything as that user on it.
 - An administrator of the dashboard is trusted. With the Full administration or Development control level, so is the cloud desktop that was given it.
-- The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it (`SELF_UPDATE` applies to the older two-service layout only). The [deployment guide](deploy/README.md) says what.
+- The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it. The [deployment guide](deploy/README.md) says what.
 - Whoever can run Docker on the host can do anything to Allmachine.
 
 ## Known limitation

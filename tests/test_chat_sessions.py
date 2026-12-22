@@ -270,6 +270,17 @@ class Adapters(unittest.TestCase):
             self.assertEqual(found.chats, (("t2", ("t2",)), ("t3", ())))
             self.assertEqual(found.branch, frozenset({"t1", "t2", "t3"}))
 
+    def test_a_codex_session_names_the_messages_that_were_given_an_id(self):
+        def said(turn, **item):
+            return dict(type="event_msg", payload=dict(type="item_completed", turn_id=turn, item=dict(type="UserMessage", **item)))
+
+        path = self.write(".codex/sessions/x.jsonl", [
+            said("a", client_id="c1"), said("b"), said("c", client_id=7), said(None, client_id="c2"),
+            dict(type="event_msg", payload=dict(type="item_completed", turn_id="d", item="x")),
+            dict(type="event_msg", payload=dict(type="item_completed", turn_id="d", item=dict(type="AgentMessage", client_id="c3"))),
+        ])  # fmt: skip
+        self.assertEqual(self.agent("codex exec").state(path, time.time()).clients, (("c1", "a"),))
+
     def test_damaged_or_missing_files_are_no_error(self):
         claude, codex = self.agent("claude -p"), self.agent("codex exec")
         for agent in (claude, codex):
@@ -371,11 +382,11 @@ class Background(unittest.TestCase):
 # Stands in for both agents: takes exactly the arguments they were measured to
 # take, with the prompt on standard input, and keeps session files of their shape.
 AGENT = r"""
-import json, os, re, sys, time, uuid
+import json, os, re, sys, threading, time, uuid
 from pathlib import Path
 
 name, args, mode = Path(sys.argv[0]).name, sys.argv[1:], os.environ.get("FAKE")
-home, prompt = Path.home(), sys.stdin.read()
+home = Path.home()
 
 def fail(why, status):
     print(why, file=sys.stderr)
@@ -386,7 +397,75 @@ def write(path, *records):
     with open(path, "a") as file:
         file.writelines(json.dumps(r) + "\n" for r in records)
 
+def event(kind, turn, **more):
+    return dict(type="event_msg", payload=dict(type=kind, turn_id=turn, **more))
+
+def app_server():
+    # What Codex's app server does with a message for a session that its app has
+    # open, and what that app does with it, as the file beside the session says.
+    (writer,) = home.glob(".codex/sessions/**/*.writer")
+    does, path = writer.read_text().split(), writer.with_suffix("")
+    waiting = home / "queue.json"  # what is queued, also when no server runs
+    write(home / "servers.jsonl", dict(args=args, pid=os.getpid(), folder=os.getcwd()))
+
+    def queue(items=None):
+        if items is not None:
+            waiting.write_text(json.dumps(items))
+        return json.loads(waiting.read_text()) if waiting.exists() else []
+
+    def take():
+        (item,) = queue()
+        queue([])
+        turn = f"t{path.read_text().count('task_started') + 1}"
+        text = item["input"][0]["text"]
+        said = [] if "unfinished" in does else [event("task_complete", turn, last_agent_message=f"from the app {turn}")]
+        shown = [] if "untold" in does else [
+            dict(type="response_item", payload=dict(type="message", role="user", content=[dict(type="input_text", text=text)]))]
+        write(path, event("task_started", turn), *shown,
+              event("item_completed", turn, item=dict(type="UserMessage", id="i", client_id=item["clientUserMessageId"])), *said)
+
+    def busy():  # the app is in a turn of its own, and goes on with the message after it
+        time.sleep(0.5)
+        write(path, event("task_complete", "own", last_agent_message="not this"))
+        time.sleep(0.1)
+        take()
+
+    for line in sys.stdin:
+        ask = json.loads(line)
+        write(home / "asked.jsonl", ask)
+        method, params, reply = ask["method"], ask.get("params"), dict(error=dict(code=-32601, message="unknown"))
+        if method == "initialized":
+            continue
+        # Not all that comes is an answer, or even JSON.
+        print("starting\n" + json.dumps(dict(method="note", params={})) + "\n" + json.dumps(dict(id=ask["id"], method="ask", params={})), flush=True)
+        if method == "initialize" and "old" not in does:
+            reply = dict(result=dict(userAgent="x"))
+        elif method == "thread/queue/add" and "refuses" not in does:
+            if "ends" in does:
+                raise SystemExit(1)
+            queue([*queue(), dict(params, id="q1")])
+            reply = dict(result=dict(queuedSubmission=dict(id="q1")))
+            if "silent" in does:
+                continue
+        elif method == "thread/queue/delete" and "keeps" not in does:
+            if "late" in does:
+                take()
+            left = [item for item in queue() if item["id"] != params["queuedSubmissionId"]]
+            reply = dict(result=dict(deleted=left != queue()))
+            queue(left)
+        print(json.dumps(dict(id=ask["id"], **reply)), flush=True)
+        if method == "thread/queue/add" and queue():
+            if "busy" in does:
+                write(path, event("task_started", "own"))
+                threading.Thread(target=busy, daemon=True).start()
+            elif not {"ignores", "late"} & set(does):
+                take()
+
 claude = name == "claude"
+if args == ["app-server"] and not claude:
+    app_server()
+    raise SystemExit(0)
+prompt = sys.stdin.read()
 form = " ".join("ID" if re.fullmatch("[0-9a-f-]{36}", a) else a for a in args)
 first = "-p --output-format json --session-id ID" if claude else "exec --json -"
 later = "-p --output-format json --resume ID" if claude else "exec resume --json ID -"
@@ -422,6 +501,11 @@ where = ".claude/projects/" + re.sub("[^A-Za-z0-9]", "-", os.getcwd()) if claude
 path = home / where / (("" if claude else "rollout-2026-12-22T10-00-00-") + session + ".jsonl")
 if path.exists() != (form == later):
     fail("no such session, or one already", 65)
+if path.with_name(path.name + ".writer").exists():  # an app has it open
+    write(home / "refused.jsonl", dict(name=name, args=args))
+    if mode == "app-first":
+        write(path, event("task_started", "own"), event("task_complete", "own"))
+    fail("Error: " + ("something else" if mode == "other" else f"thread {session} already has an active writer"), 1)
 write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid()))
 old = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 if claude and old and old[-1]["type"] == "user" and "interrupted" not in old[-1]["message"]["content"]:
@@ -482,6 +566,7 @@ OTHERS = "Other messages were written in this group. Read them with: allmachine 
 NOTE = "Worked in the app: fixed it"
 NONE = "Worked in the app; no summary could be made."
 LATE = "(Not run: the session is still in use in the app. Mention me again when it is free.)"
+UNREAD = "(Not run: my session on this computer could not be read. Mention me again later.)"
 PARTED = "\n(The app went on from before my last answers here, so I was given those messages again.)"
 ANEW = "\n(Started a new session: the earlier one is no longer on this computer.)"
 
@@ -1734,6 +1819,75 @@ class AppUse(Responding):
         self.assertEqual([given for _, given in self.record()["turns"]], [0, 1])
         self.assertNotIn("running", self.record())
 
+    @for_both
+    def test_a_first_turn_that_broke_off_in_a_file_that_cannot_be_read(self):
+        os.environ["FAKE"] = "fail"
+        self.begin()
+        del os.environ["FAKE"]
+        self.assertEqual((self.record()["turns"], len(self.record()["broken"])), ([], 1))
+        with mock.patch.object(worker, "_chat_records", lambda path: iter(())):
+            self.run_responder(self.says(f"@{self.name} b"), nothing, lambda: self.assertEqual(len(self.calls()), 1))
+        self.assertEqual(len(self.answers()), 1)
+
+    @for_both
+    def test_a_run_whose_end_could_not_be_read_keeps_its_outcome(self):
+        real, read, away = worker._chat_output, worker._chat_records, []
+
+        def output(*args, **options):
+            away.append(True)
+            return real(*args, **options)
+
+        for mode, given in ((None, [0, 1]), ("fail", [0])):
+            self.prepare()
+            # A file that does not tell which turn the chat asked for.
+            with mock.patch.object(worker, "CHAT_ASKED", "Something else "), mock.patch.object(
+                worker, "chat_prompt", lambda message, *more, **options: message["text"]
+            ), mock.patch.object(worker, "_chat_records", lambda path: iter(()) if away else read(path)):  # fmt: skip
+                self.begin()
+                if mode:
+                    os.environ["FAKE"] = mode
+                with mock.patch.object(worker, "_chat_output", output):
+                    self.run_responder(self.says(f"@{self.name} b"), nothing, away.clear, nothing)
+                os.environ.pop("FAKE", None)
+            self.assertEqual([n for _, n in self.record()["turns"]], given, mode)
+            self.assertEqual(self.record()["given"], 1 if mode else 3)
+            self.assertNotIn("running", self.record())
+
+    @for_both
+    def test_a_session_that_stays_unreadable(self):
+        self.begin()
+        record = self.record()
+        worker.ChatSessions(self.state, self.name).put("website", dict(record, note=[NOTE, 2]))
+        read, away = worker._chat_records, [True]
+        with mock.patch.object(worker, "_chat_records", lambda path: iter(()) if away else read(path)):
+            self.run_responder(
+                nothing, lambda: self.assertEqual(self.answers(), ["turn 1", NOTE]), self.says(f"@{self.name} b"),
+                lambda: self.later(599), nothing, lambda: self.assertEqual(len(self.answers()), 2), lambda: self.later(2),
+                nothing, nothing, lambda: self.assertEqual(self.answers()[2:], [UNREAD]),
+                away.clear, self.says(f"@{self.name} c"), nothing,
+                lambda: (away.append(True), self.app_writes(dict(type="progress"))), nothing, nothing,
+            )  # fmt: skip
+        self.assertEqual(self.answers()[2:], [UNREAD, "turn 2"])
+        # Said once each time.
+        self.assertEqual(sum("could not be read" in line for line in self.seen), 2, self.seen)
+
+    @for_both
+    def test_records_that_stay_unreadable(self):
+        self.begin()
+        with mock.patch.object(worker.ChatSessions, "_all", side_effect=PermissionError("not now")):
+            self.run_responder(self.says(f"@{self.name} b"), nothing, lambda: self.later(601), nothing, nothing)
+        self.assertEqual((self.answers(), len(self.calls())), (["turn 1", UNREAD], 1))
+        self.assertEqual(sum("could not be read" in line for line in self.seen), 1, self.seen)
+
+    @for_both
+    def test_a_moment_after_a_long_run_elsewhere_gives_nothing_up(self):
+        self.begin()
+        read, away = worker._chat_records, []
+        with mock.patch.object(worker, "_chat_records", lambda path: iter(()) if away else read(path)):
+            self.run_responder(self.app_starts, self.says(f"@{self.name} b"), lambda: self.later(590),
+                               lambda: (self.later(20), self.app_ends(), away.append(True)), away.clear, nothing)  # fmt: skip
+        self.assertEqual(self.answers()[-1], "turn 3")
+
     def test_a_turn_that_codex_ends_itself_is_no_work_in_the_app(self):
         self.name, self.command = "codex", "codex exec"
         self.during("abort")
@@ -2081,7 +2235,9 @@ class Records(unittest.TestCase):
             self.assertEqual(self.sessions.get("website"), {}, text[:9])
         for change in (dict(id=7), dict(agent=None), dict(folder=[]), dict(given="4"), dict(given=True), dict(given=-1),
                        dict(mark=1), dict(running=3), dict(running={}),
-                       dict(running=dict(RUNNING, undo={})), dict(running=dict(RUNNING, ends="1")), dict(broken=[1]), dict(noted=2),
+                       dict(running=dict(RUNNING, undo={})), dict(running=dict(RUNNING, ends="1")),
+                       *(dict(running=dict(RUNNING, **{key: []})) for key in ("client", "queued", "since", "over")),
+                       dict(broken=[1]), dict(noted=2),
                        dict(note=["x"]), dict(ahead=[None]), dict(left="x"), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
             path.write_text(json.dumps(dict(website=dict(self.good, **change), general=self.good)))
             self.assertEqual(self.sessions.get("website"), {}, change)

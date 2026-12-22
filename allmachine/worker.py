@@ -423,6 +423,10 @@ CHAT_NOTE_WAIT = 90  # seconds a mention waits for the note of another agent her
 CHAT_NOTE_LIMIT = 300  # seconds the writing of a note may take
 CHAT_BEAT = 10  # seconds between two signs that a responder is there
 CHAT_ALIVE = 30  # seconds after which one without a sign is taken as gone
+CHAT_TAKE = 60  # seconds an open app that does nothing else has to take a message
+CHAT_AGAIN = 60  # seconds until something that did not work with an open app is tried again
+CHAT_REPLY = 15  # seconds Codex's app server has for an answer
+CHAT_LOOK = 0.5  # seconds between two looks at a session file while its app works for us
 
 
 class ChatUse(NamedTuple):
@@ -437,6 +441,7 @@ class ChatUse(NamedTuple):
     chats: tuple = ()  # (ID, finished turns) of each turn the chat asked for
     branch: frozenset = frozenset()  # every ID the current state descends from
     running: str | None = None  # the turn of chats that is the running one
+    clients: tuple = ()  # (ID its sender gave a message, turn) where the file tells
 
 
 def _chat_words(words, values, many=()):
@@ -467,15 +472,20 @@ def _chat_words(words, values, many=()):
 
 
 def _chat_records(path):
-    """The records of a session file, one at a time. A cut or damaged line is left out."""
+    """The records of a session file, one at a time."""
     with suppress(OSError), open(path, encoding="utf-8", errors="replace") as lines:
-        for line in lines:
-            try:
-                record = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(record, dict):
-                yield record
+        yield from _chat_parsed(lines)
+
+
+def _chat_parsed(lines):
+    """The records that lines hold. A cut or damaged line is left out."""
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict):
+            yield record
 
 
 class _ChatAgent:
@@ -484,6 +494,8 @@ class _ChatAgent:
     A prompt is never among the arguments these give. It holds what others wrote
     and goes to standard input, where no command interpreter reads it.
     """
+
+    held = None  # what it says where it refuses a session that its app has open
 
     def __init__(self, command, model, root):
         self.command, self.model, self.root = list(command), model, root
@@ -659,10 +671,73 @@ class ClaudeSessions(_ChatAgent):
         return "open"
 
 
+class _CodexTurn:
+    """The turn in which Codex's app runs a message of ours, followed in the
+    session's file. client is the ID the message was given, size how much of the
+    file is older than the message."""
+
+    def __init__(self, path, size, client):
+        self.path, self.size, self.client = path, size, client
+        self.rest = b""  # of a line that is not whole yet
+        self.turn = None  # its ID, once the app took the message
+        self.busy = None  # the turn that runs, ours or another
+        self.ends = {}  # what each turn that is over said last
+
+    def look(self):
+        """Read what was added since the last look."""
+        added = b""
+        with suppress(OSError), open(self.path, "rb") as file:
+            file.seek(self.size)
+            added = file.read()
+        self.size += len(added)
+        *lines, self.rest = (self.rest + added).split(b"\n")
+        for record in _chat_parsed(line.decode("utf-8", "replace") for line in lines):
+            payload = record.get("payload")
+            if record.get("type") != "event_msg" or not isinstance(payload, dict):
+                continue
+            turn, kind = payload.get("turn_id"), payload.get("type")
+            if not isinstance(turn, str):
+                continue
+            if CodexSessions.client(payload) == (self.client, turn):
+                self.turn = turn
+            elif kind == "task_started":
+                self.busy = turn
+            elif kind in ("task_complete", "turn_aborted"):
+                said = payload.get("last_agent_message")
+                self.ends[turn] = said if isinstance(said, str) else ""
+                if turn == self.busy:
+                    self.busy = None
+
+    def taken(self, until):
+        """Wait for the app to take the message. False if it does not, though it is free."""
+        free = time.monotonic()
+        while True:
+            self.look()
+            now = time.monotonic()
+            if self.turn:
+                return True
+            if self.busy:
+                free = now
+            if now >= min(until, free + CHAT_TAKE):
+                return False
+            time.sleep(CHAT_LOOK)
+
+    def answer(self, until):
+        """Wait for the turn to end: what it said last, or None if time ran out."""
+        while True:
+            self.look()
+            if self.turn in self.ends:
+                return self.ends[self.turn]
+            if time.monotonic() >= until:
+                return None
+            time.sleep(CHAT_LOOK)
+
+
 class CodexSessions(_ChatAgent):
     """Codex: it chooses the ID, and the file says when a task starts and ends."""
 
     kind = "codex"
+    held = "already has an active writer"
     pattern = "**/*{}.jsonl"
     values = frozenset(
         "-m --model -c --config -s --sandbox -p --profile -C --cd --add-dir -a "
@@ -723,6 +798,92 @@ class CodexSessions(_ChatAgent):
         model = ["-m", self.model] if self.model else []
         return [self.command[0], "resume", session, *model]
 
+    # A session that Codex's app has open. The app runs what is queued for it, with
+    # its own permissions. The queue is reached through Codex's app server.
+
+    def hand_over(self, session, prompt, until, keep=None, size=None, **options):
+        """Have the open app answer a prompt: how it went, and the answer.
+
+        "answered"    with what the app said last, which can be nothing
+        "not taken"   the message was withdrawn and will not run
+        "unfinished"  the app took it and is not done
+        "failed"      with the reason, which is for the log
+
+        until is a time of time.monotonic(), size that of the session's file when
+        the app was last known to do nothing. keep(client) is called before the
+        message is queued, with the ID by which its turn is found,
+        keep(client, queued) once it can be withdrawn, and keep() when nothing
+        of it is left. If the last was not called, it may still run.
+        """
+        keep = keep or (lambda client=None, queued=None: None)
+        client, queued, asked = str(uuid.uuid4()), None, False
+        try:
+            path = self.file(session)
+            if path is None:
+                raise FileNotFoundError("the session's file is gone")
+            turn = _CodexTurn(path, path.stat().st_size if size is None else size, client)
+            with _chat_server([self.command[0], "app-server"], **options) as (send, reply):
+                keep(client)
+                asked = True
+                number = send("thread/queue/add", dict(
+                    threadId=session, clientUserMessageId=client, input=[dict(type="text", text=prompt)]
+                ))  # fmt: skip
+                try:
+                    queued = self._queued(reply(number))
+                    keep(client, queued)
+                    taken = turn.taken(until) or not self._withdraw(send, reply, session, queued)
+                except (KeyboardInterrupt, SystemExit):
+                    # We are told to end, and have a few seconds: it must not run unasked.
+                    with suppress(OSError, ValueError):
+                        queued = queued or self._queued(reply(number, 1))
+                        if self._withdraw(send, reply, session, queued, 1):
+                            keep()
+                    raise
+        except (OSError, ValueError) as exc:
+            if not queued:
+                if not asked or isinstance(exc, ValueError):
+                    keep()  # It was not asked, or it refused.
+                return "failed", str(exc)
+            try:
+                taken = not self.withdraw(session, queued, **options)
+            except (OSError, ValueError) as again:
+                return "failed", str(again)
+        if not taken:
+            keep()
+            return "not taken", ""
+        answer = turn.answer(until)
+        return ("unfinished", "") if answer is None else ("answered", answer)
+
+    def withdraw(self, session, queued, **options):
+        """Take back a message that waits for the app. False if the app was faster."""
+        with _chat_server([self.command[0], "app-server"], **options) as (send, reply):
+            return self._withdraw(send, reply, session, queued)
+
+    @staticmethod
+    def _withdraw(send, reply, session, queued, limit=None):
+        number = send("thread/queue/delete", dict(threadId=session, queuedSubmissionId=queued))
+        deleted = reply(number, limit).get("deleted")
+        if not isinstance(deleted, bool):
+            raise ConnectionError("Codex does not say whether the message was withdrawn")
+        return deleted
+
+    @staticmethod
+    def _queued(result):
+        found = result.get("queuedSubmission")
+        queued = found.get("id") if isinstance(found, dict) else None
+        if not queued or not isinstance(queued, str):
+            raise ConnectionError("Codex does not say how the message was queued")
+        return queued
+
+    @staticmethod
+    def client(payload):
+        """The ID its sender gave a message, and the turn that answers it, or None."""
+        item, turn = payload.get("item"), payload.get("turn_id")
+        if payload.get("type") != "item_completed" or not isinstance(item, dict):
+            return None
+        found = item.get("client_id") if item.get("type") == "UserMessage" else None
+        return (found, turn) if isinstance(found, str) and isinstance(turn, str) else None
+
     def _last_model(self, session):
         path, model = self.file(session), None
         for record in _chat_records(path) if path else ():
@@ -734,7 +895,7 @@ class CodexSessions(_ChatAgent):
 
     def _turns(self, path):
         running, marks = None, []
-        turns, chats = set(), {}
+        turns, chats, clients = set(), {}, []
         for record in _chat_records(path):
             payload = record.get("payload")
             if not isinstance(payload, dict):
@@ -743,6 +904,8 @@ class CodexSessions(_ChatAgent):
                 chats.setdefault(running, [])
             if record.get("type") != "event_msg":
                 continue
+            if self.client(payload):
+                clients.append(self.client(payload))
             turn = payload.get("turn_id")
             turn = turn if isinstance(turn, str) else None
             if payload.get("type") == "task_started":
@@ -758,7 +921,7 @@ class CodexSessions(_ChatAgent):
         return ChatUse(
             marks[-1] if marks else None, running is not None, frozenset(marks), 0.0, tuple(marks),
             tuple((turn, tuple(found)) for turn, found in chats.items()), frozenset({*turns, *marks} - {None}),
-            running if running in chats else None,
+            running if running in chats else None, tuple(clients),
         )  # fmt: skip
 
     @staticmethod
@@ -798,7 +961,10 @@ class ChatSessions:
 
     running  a chat turn is under way: how many turns the file had before (ends, chats),
              its process group or 0, a message before its answer (after), and what to
-             put back if the agent never reads what it is given (undo)
+             put back if the agent never reads what it is given (undo).
+             over is there if its end could not be read: whether it succeeded.
+             For one that was handed to the open app also the ID of its message
+             (client), when it was queued (since) and the ID to withdraw it (queued)
     broken   [[ID, given before it], ...] of chat turns that did not finish
     left     when the file last changed where a chat turn was broken off in it
     ahead    IDs after given that the agent was given already
@@ -871,6 +1037,9 @@ class ChatSessions:
             return (
                 isinstance(value, dict)
                 and all(number(value.get(key)) for key in ("ends", "chats", "process", "after"))
+                and all(isinstance(value.get(key, ""), str) for key in ("client", "queued"))
+                and type(value.get("since", 0)) in (int, float)
+                and isinstance(value.get("over", False), bool)
                 and isinstance(value.get("undo"), dict)
                 and given(value["undo"])
             )
@@ -1078,6 +1247,14 @@ CHAT_PARTED = (
 CHAT_LATE = (
     "(Not run: the session is still in use in the app. Mention me again when it is free.)"
 )
+CHAT_UNREAD = (
+    "(Not run: my session on this computer could not be read. Mention me again later.)"
+)
+CHAT_OPEN = (
+    "(Still running in the Codex app, or waiting there for your approval. "
+    "The answer will be in the app.)"
+)
+CHAT_HELD = "\n(The session is open in the Codex app. Close it there, or ask in the app.)"
 CHAT_NOTE = "Worked in the app: "
 CHAT_NO_NOTE = "Worked in the app; no summary could be made."
 CHAT_NOTE_PROMPT = (
@@ -1169,12 +1346,14 @@ def _chat_stop(proc):
             proc.wait(2)
 
 
-def _chat_output(argv, text, limit, started, seen, **options):
+def _chat_output(argv, text, limit, started, seen, trouble=None, **options):
     """Run a command: what it prints, and its exit status, None if time ran out.
 
     text goes to its standard input, unless None. started is called with its
-    process ID once it runs, seen with each line as soon as it is there. Unless it ended by
-    itself, nothing of it is left running afterwards, whatever happens here.
+    process ID once it runs, seen with each line as soon as it is there. trouble
+    is a deque for what it writes to standard error, which is dropped without
+    one. Unless it ended by itself, nothing of it is left running afterwards,
+    whatever happens here.
     """
     lines, found, until = queue.SimpleQueue(), [], time.monotonic() + limit
     proc = status = None
@@ -1200,13 +1379,19 @@ def _chat_output(argv, text, limit, started, seen, **options):
                 lines.put(line)
         lines.put(None)
 
+    def complain():
+        with suppress(OSError, ValueError), proc.stderr:
+            # In pieces: a line may have no end.
+            for piece in iter(lambda: proc.stderr.readline(1024), ""):
+                trouble.append(piece)
+
     with _chat_ending():
         try:
             proc = subprocess.Popen(
                 command_line(argv),
                 stdin=subprocess.DEVNULL if text is None else subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if trouble is None else subprocess.PIPE,
                 text=True,
                 errors="replace",
                 # On Windows it stays in our console, whose Ctrl+C and closing end it.
@@ -1216,6 +1401,9 @@ def _chat_output(argv, text, limit, started, seen, **options):
             started(proc.pid)
             for work in (read,) if text is None else (read, write):
                 threading.Thread(target=work, daemon=True).start()
+            complaints = threading.Thread(target=complain, daemon=True)
+            if trouble is not None:
+                complaints.start()
             line = ""
             while line is not None:
                 if time.monotonic() >= until:
@@ -1225,12 +1413,93 @@ def _chat_output(argv, text, limit, started, seen, **options):
                     found.append(line)
                     seen(line)
             status = patiently(proc.wait, subprocess.TimeoutExpired)
+            if trouble is not None:
+                # All of it is there by now, unless something it left behind holds the pipe.
+                complaints.join(1)
         except (queue.Empty, subprocess.TimeoutExpired):
             pass
         finally:
             if proc is not None and status is None:
                 _chat_stop(proc)
     return "".join(found), status
+
+
+@contextmanager
+def _chat_server(argv, **options):
+    """A program that answers requests, lines of JSON, while this lasts: Codex's app server.
+
+    Gives send(method, params), which returns a number, and reply(number, limit),
+    which waits for the result. ValueError says that the program refused the
+    request; OSError that it gave no answer in time or none that makes sense, or
+    that it ended, so that nobody knows what became of the request.
+    """
+    lines, replies, numbers = queue.SimpleQueue(), queue.SimpleQueue(), iter(range(1, 1000))
+    proc = None
+
+    def write():
+        # Not here, where a program that reads nothing would hold us up.
+        with suppress(OSError, ValueError), proc.stdin:
+            while (line := lines.get()) is not None:
+                proc.stdin.write(json.dumps(line) + "\n")
+                proc.stdin.flush()
+
+    def read():
+        with suppress(OSError, ValueError), proc.stdout:
+            for found in _chat_parsed(proc.stdout):
+                # The rest is news, or a request of its own.
+                if "id" in found and "method" not in found:
+                    replies.put(found)
+        replies.put(None)
+
+    def send(method, params):
+        number = next(numbers)
+        lines.put(dict(id=number, method=method, params=params))
+        return number
+
+    def reply(number, limit=None):
+        until = time.monotonic() + (CHAT_REPLY if limit is None else limit)
+        while True:
+            left = until - time.monotonic()
+            try:
+                # In short slices, as for a command's output.
+                found = replies.get(timeout=max(0, min(0.5, left)))
+            except queue.Empty:
+                if left <= 0.5:
+                    raise TimeoutError("Codex's app server gave no answer") from None
+                continue
+            if found is None:
+                replies.put(None)
+                raise ConnectionError("Codex's app server ended")
+            if found["id"] != number:
+                continue
+            if found.get("error") is not None:
+                raise ValueError(f"Codex's app server refused: {str(found['error'])[:200]}")
+            if not isinstance(found.get("result"), dict):
+                raise ConnectionError("Codex's app server gave an answer of another kind")
+            return found["result"]
+
+    with _chat_ending():
+        try:
+            proc = subprocess.Popen(
+                command_line(argv),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                **{"text": True, "encoding": "utf-8", "errors": "replace", **options},
+                # As for a command: on Windows it stays in our console.
+                **({} if WINDOWS else own_group()),
+            )
+            for work in (read, write):
+                threading.Thread(target=work, daemon=True).start()
+            reply(send("initialize", dict(
+                clientInfo=dict(name="allmachine", version="0"), capabilities=dict(experimentalApi=True)
+            )))  # fmt: skip
+            lines.put(dict(method="initialized"))
+            yield send, reply
+        finally:
+            lines.put(None)
+            if proc is not None:
+                _chat_stop(proc)
 
 
 def _chat_post(ask, group, name, text, after, out, sleep, again=False):
@@ -1309,6 +1578,9 @@ class ChatResponder:
         self.unsaved = {}  # records that could not be written
         self.looks = {}  # session: (path, when it was found, its size and time, ChatUse)
         self.overdue = set()  # notes of others that did not come in time
+        self.unreadable = {}  # since when: a group's session, or None for the records
+        self.untaken = {}  # group: when its open app took nothing, and the session file's time then
+        self.stuck = {}  # group: when a message for its open app could not be withdrawn
 
     def beat(self, stop):
         """Show every few seconds that this responder is there, whatever it is doing."""
@@ -1342,15 +1614,15 @@ class ChatResponder:
                 self.out(f"Not answered, {self.args.max_per_hour} runs in an hour were reached.")
                 self.waiting.remove(item)
                 continue
-            answer = None
+            waited = self.now() - since
             try:
                 old = self._record(group) if self.agent else None
-                wait = self._wait(group, old, self.now() - since)
-                answer = CHAT_LATE if wait is None else None
+                wait = self._wait(group, old, waited)
             except OSError as exc:
-                self.out(f"[{group}] the sessions could not be read: {exc}")
-                wait = True
-            if not wait and answer is None:
+                self._cannot_read(None, f"The sessions could not be read: {exc}")
+                wait = self._given_up(None, waited)
+            answer = wait if isinstance(wait, str) else None
+            if not wait:
                 answer = self._answer(message, old)
             if answer is None:
                 held.add(group)
@@ -1358,7 +1630,7 @@ class ChatResponder:
             self.waiting.remove(item)
             self._post(message, answer)
             self._post_due(group)
-            if self.args.once and answer != CHAT_LATE:
+            if self.args.once and answer not in (CHAT_LATE, CHAT_UNREAD):
                 return True
         return False
 
@@ -1459,22 +1731,44 @@ class ChatResponder:
 
     @staticmethod
     def _unread(record, use):
-        """Whether the file cannot be read now: it had finished turns and shows none."""
-        return bool(record["turns"]) and not use.ends
+        """Whether the file cannot be read now: it had turns of the chat and shows none."""
+        if record["turns"] and not use.ends:
+            return True
+        return bool(record.get("broken")) and not use.chats and not use.clients
 
-    def _ended(self, record, use, succeeded=False):
+    def _cannot_read(self, what, text):
+        """Say once that a group's session, or None for the records, cannot be read now."""
+        if what not in self.unreadable:
+            self.unreadable[what] = self.now()
+            self.out(text)
+
+    def _given_up(self, what, waited):
+        """What to answer a mention that this held up for too long, or True to wait on."""
+        since = self.unreadable.get(what, self.now())
+        return CHAT_UNREAD if min(waited, self.now() - since) > CHAT_WAIT else True
+
+    def _ended(self, record, use, succeeded=None):
         """A chat turn is over. Put on record what it finished, and no turn of the app.
 
-        False if the agent never read what it was given: then it counts as not given.
+        succeeded is None where nobody saw its end. False if the agent never read
+        what it was given: then it counts as not given.
         """
         run = record.pop("running")
+        succeeded = run.get("over") if succeeded is None else succeeded
         new = use.ends[run["ends"] :]
-        prompt, own = (use.chats[run["chats"] :] or ((None, ()),))[0]
-        if not prompt and succeeded and new:
-            # It did read it, but the file does not tell which turn that was.
-            own = (use.mark if use.mark in new and not use.busy else new[-1],)
         # Claude Code ends a turn that broke off only when it goes on with the session.
         chats = {end for _, ends in use.chats for end in ends}
+        if "client" in run:
+            prompt = dict(use.clients).get(run["client"])
+            own = (prompt,) if prompt in use.ends else ()
+            if succeeded is False:
+                # The group was told that it goes on in the app: from here it is the app's work.
+                own, chats = (), chats - {prompt}
+        else:
+            prompt, own = (use.chats[run["chats"] :] or ((None, ()),))[0]
+            if not prompt and succeeded and new:
+                # It did read it, but the file does not tell which turn that was.
+                own = (use.mark if use.mark in new and not use.busy else new[-1],)
         if use.mark in new and use.mark in chats:
             record["mark"] = use.mark
         before = run["undo"]["given"]
@@ -1489,7 +1783,7 @@ class ChatResponder:
             record.update(run["undo"])
         if own or prompt:
             record.pop("left", None)
-        if prompt and not own and use.busy and use.running == prompt:
+        if prompt and not own and use.busy and use.running == prompt and "client" not in run:
             record["left"] = use.changed
         # Where the app goes on, a note will tell what is on its branch. Of its
         # other turns, a copy of the session would not know.
@@ -1499,13 +1793,18 @@ class ChatResponder:
         return bool(prompt or succeeded)
 
     def _wait(self, group, record, waited):
-        """Whether a mention has to wait: True, False, or None if it did so for too long."""
-        if self.agent and self._current(group, record):
-            use = self._look(self.agent, record["id"])
-            if use and ("running" in record or self._in_turn(record, use)):
-                return None if waited > CHAT_WAIT else True
-            if use and (self._used(record, use) or self._unread(record, use)):
-                return True  # Finished since this round began, or unknown: the next one tells.
+        """Whether a mention has to wait, or what to answer if it did so for too long."""
+        use = self._look(self.agent, record["id"]) if self.agent and self._current(group, record) else None
+        if use:
+            if self._unread(record, use):
+                return self._given_up(group, waited)
+            if self._used(record, use) and "running" not in record and not self._in_turn(record, use):
+                return True  # Finished since this round began: the next one notes it.
+            tried, changed = self.untaken.get(group, (0, None))
+            # An app that takes nothing is asked again after a while, or when it did something.
+            again = changed != use.changed or (waited <= CHAT_WAIT and not 0 <= self.now() - tried < CHAT_AGAIN)
+            if "running" in record or self._in_turn(record, use) or not again:
+                return CHAT_LATE if waited > CHAT_WAIT else True
         owed = self._owed(group) - self.overdue
         if owed and waited < CHAT_NOTE_WAIT:
             return True
@@ -1542,19 +1841,23 @@ class ChatResponder:
         try:
             records = {**self.sessions.all(), **self.unsaved}
         except OSError as exc:
-            self.out(f"The sessions could not be read: {exc}")
+            self._cannot_read(None, f"The sessions could not be read: {exc}")
             return
+        self.unreadable.pop(None, None)
         for group, record in records.items():
             if record["agent"] == self.agent.kind and group in (self.args.group or [group]):
                 use = self._look(self.agent, record["id"])
-                if use and self._unread(record, use):
-                    self.out(f"[{group}] the session could not be read.")
-                    continue
-                doing = self._under_way(group, record, use) if use else None
+                unread = bool(use) and self._unread(record, use)
+                doing = self._under_way(group, record, use) if use and not unread else None
                 if "note" in record:
                     # The responder ended before it was posted, or just after.
                     self._post_note(group, record, again=True)
-                self._doing(group, doing)
+                if unread:
+                    self._cannot_read(group, f"[{group}] the session could not be read.")
+                    continue
+                self.unreadable.pop(group, None)
+                asked = group in self.untaken and any(m["group"] == group for m, _ in self.waiting)
+                self._doing(group, doing or ("waiting" if asked else None))
                 if use and not doing and self._used(record, use):
                     self._note_if_due(group, record, use)
                     continue
@@ -1568,16 +1871,47 @@ class ChatResponder:
     def _under_way(self, group, record, use):
         """What goes on in a session while no run of this responder does."""
         if "running" in record:
-            # Its responder was killed. The agent may still be at work.
             run = record["running"]
-            gone = _chat_gone(run["process"])
-            finished = any(ends for _, ends in use.chats[run["chats"] :])
-            quiet = self.now() - use.changed > CHAT_STALE
-            if not gone and (use.busy or (gone is False and not finished and not quiet)):
-                return "working"
+            if "client" in run and "over" not in run:
+                doing = self._in_app(group, record, use)
+                if doing:
+                    return doing
+            elif "over" not in run:
+                # Its responder was killed. The agent may still be at work.
+                gone = _chat_gone(run["process"])
+                finished = any(ends for _, ends in use.chats[run["chats"] :])
+                quiet = self.now() - use.changed > CHAT_STALE
+                if not gone and (use.busy or (gone is False and not finished and not quiet)):
+                    return "working"
             self._ended(record, use)
             self._save(group, record)
         return "waiting" if self._in_turn(record, use) else None
+
+    def _in_app(self, group, record, use):
+        """What goes on with a message that was queued for the open app, when nobody
+        waits for its answer any more. One that the app did not take is withdrawn."""
+        run, now = record["running"], self.now()
+        turn = dict(use.clients).get(run["client"])
+        if turn:
+            return "working" if use.busy and turn not in use.ends else None
+        if "queued" not in run:
+            # The app has it, or nobody knows: then it shows soon, or never.
+            return "waiting" if use.busy or 0 <= now - run["since"] <= CHAT_TAKE else None
+        if 0 <= now - self.stuck.get(group, 0) < CHAT_AGAIN:
+            return "waiting"
+        try:
+            options = self._surroundings(group, record["folder"])
+            if self.agent.withdraw(record["id"], run["queued"], **options):
+                self.out(f"[{group}] a message that waited for the app was withdrawn.")
+                return None
+        except (OSError, ValueError) as exc:
+            self.out(f"[{group}] a message that waits for the app could not be withdrawn: {exc}")
+            self.stuck[group] = now
+            return "waiting" if 0 <= now - run["since"] <= CHAT_STALE else None
+        del run["queued"]
+        run["since"] = now
+        self._save(group, record)
+        return "waiting"
 
     def _note_if_due(self, group, record, use):
         now = self.now()
@@ -1683,6 +2017,32 @@ class ChatResponder:
 
     # A chat turn.
 
+    def _hand_over(self, group, record, prompt, until, size):
+        """Give a mention to the app that has the session open, which had this size
+        when the app was last known to do nothing."""
+
+        def keep(client=None, queued=None):
+            """Have the record say what may be waiting in the app."""
+            run = {k: v for k, v in record["running"].items() if k not in ("client", "queued", "since")}
+            if client:
+                run.update(client=client, since=self.now(), **(dict(queued=queued) if queued else {}))
+            record["running"] = dict(run, process=0)
+            self._save(group, record)
+            if client and not queued and group in self.unsaved:
+                # If we were killed after this, nobody would know of the message.
+                raise OSError("the session's record could not be saved")
+
+        use = self._look(self.agent, record["id"])
+        if not use or self.looks[record["id"]][2][1] != size:
+            return "not taken", ""  # The app is at work.
+        self.out(f"[{group}] the session is open in the app: handing the mention over.")
+        state, said = self.agent.hand_over(
+            record["id"], prompt, until, keep, size, **self._surroundings(group, record["folder"])
+        )
+        if state != "answered":
+            self.out(f"[{group}] handing it over: {state}{said and ': '}{said}")
+        return state, said
+
     def _background(self, message, old):
         """What was written since the agent was last asked; the newest if old is None."""
         found = _chat_since(self.ask, message["group"], old["given"] if old else None)
@@ -1724,6 +2084,7 @@ class ChatResponder:
         except ValueError as exc:
             return f"(Not run: the chat could not be read: {exc})"
         use = self._look(agent, old["id"]) if going_on else None
+        size = self.looks[old["id"]][2][1] if use else 0
         if going_on and (
             not use or self._unread(old, use) or self._in_turn(old, use) or self._used(old, use)
         ):
@@ -1772,7 +2133,7 @@ class ChatResponder:
                 record["id"], _ = agent.read(line)
                 keep()
 
-        def ended(status):
+        def ended(succeeded):
             """Save how the turn ended. False if the session is as it was before."""
             use = self._look(agent, record["id"]) if record["id"] else None
             if not use:
@@ -1780,33 +2141,42 @@ class ChatResponder:
                 return False
             if self._unread(record, use):
                 # It stays under way, until a later round can read how it ended.
+                record["running"]["over"] = succeeded
                 keep()
                 return True
-            read = self._ended(record, use, status == 0)
+            read = self._ended(record, use, succeeded)
             keep()
             return read or not going_on
 
         self.started.append(time.monotonic())
         self.out(f"[{group}] {self._who(message)} mentioned @{self.name}: starting.")
         self._doing(group, "working")
+        self.untaken.pop(group, None)
         keep()
+        limit = max(1, self.args.run_timeout)
+        until, state = time.monotonic() + limit, None
+        # Bounded, and only to see whether the session is open in the agent's app.
+        trouble = deque(maxlen=64) if going_on and agent.held else None
         try:
             output, status = _chat_output(
                 argv,
                 prompt if agent else None,
-                max(1, self.args.run_timeout),
+                limit,
                 started,
                 seen,
+                trouble,
                 **self._surroundings(group, folder),
             )
+            if status and trouble and agent.held in "".join(trouble):
+                state, said = self._hand_over(group, record, prompt, until, size)
         except OSError as exc:
             if record:
                 self._save(group, old)
             return f"(The command could not be started: {exc})"
         except BaseException:
-            # We are told to end, and the agent was ended with us.
-            if record:
-                ended(None)
+            # We are told to end, and the agent was ended with us. Its app was not.
+            if record and "client" not in record["running"]:
+                ended(False)
             raise
         finally:
             self._doing(group)
@@ -1814,9 +2184,22 @@ class ChatResponder:
         kept = False
         if record:
             _, output = agent.read(output)
-            kept = ended(status)
+            if state != "failed" or "client" not in record["running"]:
+                kept = ended(state == "answered" if state else status == 0)
+            # Else it may still run. The next rounds see to it.
             if not kept:
                 more = ""
+        if state == "not taken":
+            use = self._look(agent, record["id"])
+            self.untaken[group] = self.now(), use.changed if use else None
+            self._doing(group, "waiting")
+            return None
+        if state == "unfinished":
+            return CHAT_OPEN + more
+        if state == "answered":
+            output, status = said, 0
+        if state == "failed":
+            more = CHAT_HELD
         if status is None:
             answer = f"(No answer within {self.args.run_timeout} seconds; the run was stopped.)"
         else:

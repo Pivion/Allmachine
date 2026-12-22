@@ -424,6 +424,11 @@ if path.exists() != (form == later):
     fail("no such session, or one already", 65)
 write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid()))
 old = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+if claude and old and old[-1]["type"] == "user" and "interrupted" not in old[-1]["message"]["content"]:
+    # It ends a turn that broke off before it goes on.
+    old.append(dict(type="assistant", uuid="s" + old[-1]["uuid"], parentUuid=old[-1]["uuid"], message=dict(
+        role="assistant", model="<synthetic>", content="No response requested.", stop_reason="stop_sequence")))
+    write(path, old[-1])
 turn = 1 + sum(r["type"] == "user" or r.get("payload", {}).get("type") == "task_started" for r in old)
 u, a, text = f"u{turn}-{session}", f"a{turn}-{session}", f"turn {turn}"
 if claude:
@@ -442,11 +447,14 @@ def app_turn():  # an app that still shows the session as it was goes on from th
 
 if mode in ("app-first", "app-fail", "app-hang"):
     app_turn()
+if mode == "app-open":  # an app goes on from here and is not done yet
+    write(path, dict(type="user", uuid="b1", parentUuid=u, message=dict(role="user", content="app")) if claude else
+          dict(type="event_msg", payload=dict(type="task_started", turn_id="b1")))
 if mode in ("abort", "app-fail") and not claude:
     write(path, dict(type="event_msg", payload=dict(type="turn_aborted", turn_id=a)))
 if mode in ("fail", "abort", "app-fail"):
     raise SystemExit(3)
-if mode == "app-hang":
+if mode in ("app-hang", "app-open"):
     time.sleep(60)
 if mode == "hang":
     time.sleep(60)
@@ -534,6 +542,10 @@ def for_both(test):
     return run
 
 
+# Most of the time would go to the disk. Programs often may not run from memory.
+MEMORY = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
+
+
 class Stop(Exception):
     pass
 
@@ -546,7 +558,7 @@ def soon():
     """Time runs out sooner than a responder can be told."""
     real = worker._chat_output
     return mock.patch.object(
-        worker, "_chat_output", lambda argv, text, limit, *rest, **more: real(argv, text, min(limit, 0.6), *rest, **more)
+        worker, "_chat_output", lambda argv, text, limit, *rest, **more: real(argv, text, min(limit, 0.4), *rest, **more)
     )
 
 
@@ -565,11 +577,14 @@ class Responding(unittest.TestCase):
         self.prepare()
 
     def prepare(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(dir=MEMORY)
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.home, self.state, self.work = (self.root / n for n in ("home", "state", "work"))
-        for folder in (self.home, self.work, self.root / "bin"):
+        programs = tempfile.TemporaryDirectory()
+        self.addCleanup(programs.cleanup)
+        (self.root / "bin").symlink_to(programs.name)
+        for folder in (self.home, self.work):
             folder.mkdir()
         # Nothing else is on the PATH, so no real agent can start.
         os.environ.update(HOME=str(self.home), PATH=str(self.root / "bin"))
@@ -1522,7 +1537,8 @@ class AppUse(Responding):
         self.later(590)
         self.run_responder(self.says(f"@{self.name} b"), lambda: self.later(9), nothing,
                            lambda: self.assertEqual(self.answers(), ["turn 1"]), lambda: self.later(3), nothing)  # fmt: skip
-        self.assertEqual(self.answers(), ["turn 1", "turn 3"])
+        # Claude Code ends that turn when it goes on. It was work in the app, told of only now.
+        self.assertEqual(self.answers(), ["turn 1", "turn 3", *([NONE] if self.name == "claude" else [])])
 
     def test_when_the_two_sides_part_the_agent_gets_the_lost_messages(self):
         self.begin(self.says("@claude b"))
@@ -1661,6 +1677,62 @@ class AppUse(Responding):
             said = NONE if mode == "app-fail" and not claude else NOTE
             self.assertEqual(self.answers()[2:], [said, "turn 4" + (PARTED if claude else "")], mode)
             self.assertEqual("the news" in self.calls()[-1]["prompt"], claude)
+
+    @for_both
+    def test_a_chat_turn_that_broke_off_is_no_work_in_the_app(self):
+        for modes in (["fail"], ["hang"], ["fail", "fail"]):
+            self.prepare()
+            self.begin()
+            for mode in modes:
+                os.environ["FAKE"] = mode
+                with soon():
+                    self.run_responder(self.says(f"@{self.name} b"), nothing)
+            del os.environ["FAKE"]
+            self.run_responder(lambda: self.later(200), self.says(f"@{self.name} c"), lambda: self.later(200), nothing)
+            self.assertEqual(len(self.runs()), 2 + len(modes), modes)
+            self.assertFalse([text for text in self.answers() if text.startswith("Worked")], modes)
+            self.assertEqual(self.answers()[-1], f"turn {2 + len(modes)}")
+            self.assertEqual(self.record()["mark"], self.session_mark())
+
+    @for_both
+    def test_an_app_turn_that_began_during_a_run_that_was_stopped(self):
+        self.begin()
+        os.environ["FAKE"] = "app-open"
+        with soon():
+            self.run_responder(self.says(f"@{self.name} b"))
+        del os.environ["FAKE"]
+        self.turn = "b1"
+        self.run_responder(self.says(f"@{self.name} c"), nothing, lambda: self.assertEqual(len(self.runs()), 2),
+                           self.app_ends, nothing)  # fmt: skip
+        self.assertEqual(self.answers()[2:], [NOTE, "turn 4"])
+
+    @for_both
+    def test_a_session_that_cannot_be_read_for_a_moment(self):
+        real, read = worker._chat_output, worker._chat_records
+        away = [True]
+
+        def output(*args, **options):
+            found = real(*args, **options)
+            away.append(True)
+            return found
+
+        def back():
+            self.assertEqual(len(self.runs()), runs)
+            away.clear()
+
+        self.begin()
+        with (
+            mock.patch.object(worker, "_chat_records", lambda path: iter(()) if away else read(path)),
+            mock.patch.object(worker, "_chat_output", output),
+        ):
+            # Before a run, and right after it.
+            runs = 1
+            self.run_responder(self.says(f"@{self.name} b"), nothing, back, nothing)
+            runs = 2
+            self.run_responder(lambda: self.later(200), back, nothing, nothing)
+        self.assertEqual((self.answers(), self.notes()), (["turn 1", "turn 2"], []))
+        self.assertEqual([given for _, given in self.record()["turns"]], [0, 1])
+        self.assertNotIn("running", self.record())
 
     def test_a_turn_that_codex_ends_itself_is_no_work_in_the_app(self):
         self.name, self.command = "codex", "codex exec"

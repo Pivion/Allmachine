@@ -436,6 +436,7 @@ class ChatUse(NamedTuple):
     ends: tuple = ()  # every finished turn
     chats: tuple = ()  # (ID, finished turns) of each turn the chat asked for
     branch: frozenset = frozenset()  # every ID the current state descends from
+    running: str | None = None  # the turn of chats that is the running one
 
 
 def _chat_words(words, values, many=()):
@@ -607,7 +608,7 @@ class ClaudeSessions(_ChatAgent):
             if asked[key]:
                 chats[asked[key]].append(key)
         mark, busy, marks, seen = None, None, [], set()
-        before = set()
+        before, running = set(), None
         while head in records and head not in seen:
             seen.add(head)
             parent, turn = records[head]
@@ -621,12 +622,14 @@ class ClaudeSessions(_ChatAgent):
                         marks.append(key)
             if busy is None and turn:
                 busy = turn == "open"
+                running = asked[head] if busy else None
             if turn == "end":
                 mark = mark or head
                 marks.append(head)
             head = parent
         chats = tuple((key, tuple(found)) for key, found in chats.items())
-        return ChatUse(mark, bool(busy), frozenset(marks), 0.0, tuple(ends), chats, frozenset(seen | before))
+        branch = frozenset(seen | before)
+        return ChatUse(mark, bool(busy), frozenset(marks), 0.0, tuple(ends), chats, branch, running)
 
     @staticmethod
     def _texts(record):
@@ -755,6 +758,7 @@ class CodexSessions(_ChatAgent):
         return ChatUse(
             marks[-1] if marks else None, running is not None, frozenset(marks), 0.0, tuple(marks),
             tuple((turn, tuple(found)) for turn, found in chats.items()), frozenset({*turns, *marks} - {None}),
+            running if running in chats else None,
         )  # fmt: skip
 
     @staticmethod
@@ -1453,6 +1457,11 @@ class ChatResponder:
         """Whether a turn was finished in the app that is not noted yet."""
         return use.mark is not None and use.mark != record["mark"]
 
+    @staticmethod
+    def _unread(record, use):
+        """Whether the file cannot be read now: it had finished turns and shows none."""
+        return bool(record["turns"]) and not use.ends
+
     def _ended(self, record, use, succeeded=False):
         """A chat turn is over. Put on record what it finished, and no turn of the app.
 
@@ -1464,6 +1473,10 @@ class ChatResponder:
         if not prompt and succeeded and new:
             # It did read it, but the file does not tell which turn that was.
             own = (use.mark if use.mark in new and not use.busy else new[-1],)
+        # Claude Code ends a turn that broke off only when it goes on with the session.
+        chats = {end for _, ends in use.chats for end in ends}
+        if use.mark in new and use.mark in chats:
+            record["mark"] = use.mark
         before = run["undo"]["given"]
         if own:
             record["turns"] = [*record["turns"], [own[-1], before]]
@@ -1476,12 +1489,12 @@ class ChatResponder:
             record.update(run["undo"])
         if own or prompt:
             record.pop("left", None)
-        if prompt and not own and use.busy and prompt in use.branch:
+        if prompt and not own and use.busy and use.running == prompt:
             record["left"] = use.changed
         # Where the app goes on, a note will tell what is on its branch. Of its
         # other turns, a copy of the session would not know.
         told = use.branch if self._used(record, use) else ()
-        if not self.args.no_notes and any(end not in own and end not in told for end in new):
+        if not self.args.no_notes and set(new) - chats - set(own) - set(told):
             record["note"] = [CHAT_NO_NOTE, run["after"]]
         return bool(prompt or succeeded)
 
@@ -1491,8 +1504,8 @@ class ChatResponder:
             use = self._look(self.agent, record["id"])
             if use and ("running" in record or self._in_turn(record, use)):
                 return None if waited > CHAT_WAIT else True
-            if use and self._used(record, use):
-                return True  # Finished since this round began: noted in the next one.
+            if use and (self._used(record, use) or self._unread(record, use)):
+                return True  # Finished since this round began, or unknown: the next one tells.
         owed = self._owed(group) - self.overdue
         if owed and waited < CHAT_NOTE_WAIT:
             return True
@@ -1534,6 +1547,9 @@ class ChatResponder:
         for group, record in records.items():
             if record["agent"] == self.agent.kind and group in (self.args.group or [group]):
                 use = self._look(self.agent, record["id"])
+                if use and self._unread(record, use):
+                    self.out(f"[{group}] the session could not be read.")
+                    continue
                 doing = self._under_way(group, record, use) if use else None
                 if "note" in record:
                     # The responder ended before it was posted, or just after.
@@ -1708,8 +1724,10 @@ class ChatResponder:
         except ValueError as exc:
             return f"(Not run: the chat could not be read: {exc})"
         use = self._look(agent, old["id"]) if going_on else None
-        if use and (self._in_turn(old, use) or self._used(old, use)):
-            return None  # The app was faster: its work comes first.
+        if going_on and (
+            not use or self._unread(old, use) or self._in_turn(old, use) or self._used(old, use)
+        ):
+            return None  # The app was faster, and its work comes first. Or nobody can tell.
         if agent or not _chat_shell(command):
             prompt = chat_prompt(message, *chat_background(background))
         else:
@@ -1760,6 +1778,10 @@ class ChatResponder:
             if not use:
                 self._save(group, old)
                 return False
+            if self._unread(record, use):
+                # It stays under way, until a later round can read how it ended.
+                keep()
+                return True
             read = self._ended(record, use, status == 0)
             keep()
             return read or not going_on

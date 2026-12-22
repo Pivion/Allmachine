@@ -238,7 +238,7 @@ class Queue:
                 }
                 if type(details.get("cpus")) is int and 0 < details["cpus"] < 100000:
                     system["cpus"] = details["cpus"]
-                if details.get("session") in ("wayland", "x11", "headless"):
+                if details.get("session") in ("wayland", "x11", "headless", "windows"):
                     system["session"] = details["session"]
                 if mounted and label(body.get("folder")):
                     system["folder"] = body["folder"]

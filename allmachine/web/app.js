@@ -376,7 +376,7 @@ function draw() {
       shared?"sharing "+shared+(shared===1?" folder":" folders"):"",
     ].filter(Boolean).join(" · ")));
     card.append(line("","usage"));
-    card.append(line(m.system?.version?"Client "+m.system.version+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
+    card.append(line(m.system?.version?"Client "+m.system.version+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless",windows:"Windows"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
     const actions=el("div",undefined,"controls");
     {
       actions.append(m.terminal==="ready"?link("Terminal","/terminal.html?machine="+encodeURIComponent(m.id)):unavailable("Terminal",m.terminal==="busy"?"The terminal is in use.":"Remote terminal is not enabled on this machine."));

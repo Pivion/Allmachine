@@ -1,0 +1,99 @@
+"""The parts of the client that differ on Windows, checked from Linux where possible."""
+
+import subprocess
+import sys
+import unittest
+from collections import deque
+from unittest.mock import patch
+
+from allmachine import worker
+
+
+class PortableWorker(unittest.TestCase):
+    def test_a_command_gets_only_the_systems_own_variables(self):
+        given = dict(PATH="/bin", HOME="/home/a", SECRET_TOKEN="x", DISPLAY=":1", SystemRoot="C:\\Windows")
+        with patch.object(worker, "WINDOWS", False):
+            self.assertEqual(set(worker.command_environment(given)), {"PATH", "HOME", "DISPLAY"})
+        with patch.object(worker, "WINDOWS", True):
+            kept = worker.command_environment(
+                dict(Path="C:\\bin", SystemRoot="C:\\Windows", SECRET_TOKEN="x", UserProfile="C:\\Users\\a", HOME="/x")
+            )
+        # Windows spells its variables in mixed case; the name decides, not the case.
+        self.assertEqual(set(kept), {"Path", "SystemRoot", "UserProfile"})
+
+    def test_windows_starts_scripts_through_the_command_interpreter(self):
+        with patch.object(worker, "WINDOWS", False):
+            self.assertEqual(worker.command_line(["npm", "test"]), ["npm", "test"])
+        found = {"npm": "C:\\node\\npm.CMD", "python": "C:\\Python\\python.exe"}
+        with patch.object(worker, "WINDOWS", True), patch.dict("os.environ", {"COMSPEC": "C:\\Windows\\cmd.exe"}):
+            self.assertEqual(
+                worker.command_line(["npm", "test", "a b"], found.get),
+                ["C:\\Windows\\cmd.exe", "/d", "/c", "C:\\node\\npm.CMD", "test", "a b"],
+            )
+            self.assertEqual(
+                worker.command_line(["python", "-V"], found.get), ["C:\\Python\\python.exe", "-V"]
+            )
+            # Something that is not found is left for Windows to report.
+            self.assertEqual(worker.command_line(["nothere"], found.get), ["nothere"])
+
+    def test_a_windows_client_says_so(self):
+        with patch.object(worker, "WINDOWS", True):
+            self.assertEqual(worker.session_type(), "windows")
+        with patch.object(worker, "WINDOWS", False):
+            self.assertIn(worker.session_type(), ("wayland", "x11", "headless"))
+
+    def test_a_command_and_what_it_started_are_stopped_together(self):
+        proc = worker.start(
+            [sys.executable, "-c", "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); print('up', flush=True); time.sleep(60)"],
+            None,
+        )
+        self.assertEqual(proc.stdout.readline().strip(), b"up")
+        worker.stop_tree(proc, force=True)
+        self.assertNotEqual(proc.wait(10), 0)
+        if not worker.WINDOWS:
+            # Nothing of its process group is left behind.
+            left = subprocess.run(["pgrep", "-g", str(proc.pid)], capture_output=True).stdout
+            self.assertEqual(left, b"")
+        proc.stdout.close()
+
+    def test_windows_is_asked_once_to_fetch_a_missing_root_certificate(self):
+        failed = OSError("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get local issuer certificate")
+        url = "https://work.example.org"
+        worker.primed.clear()
+        # Never on Linux, and never for anything but a failed verification.
+        with patch.object(worker, "WINDOWS", False):
+            self.assertFalse(worker.prime_certificates(url, failed))
+        with patch.object(worker, "WINDOWS", True), patch.object(worker.subprocess, "run") as run, patch.object(
+            worker.subprocess, "CREATE_NO_WINDOW", 0, create=True
+        ):
+            self.assertFalse(worker.prime_certificates(url, OSError("timed out")))
+            self.assertFalse(worker.prime_certificates("http://127.0.0.1:8790", failed))
+            self.assertTrue(worker.prime_certificates(url, failed))
+            # The address is handed over in the environment, never as command text.
+            command = run.call_args.args[0]
+            self.assertFalse(any(url in part for part in command))
+            self.assertEqual(run.call_args.kwargs["env"]["ALLMACHINE_PRIME"], url)
+            self.assertFalse(worker.prime_certificates(url, failed))
+            self.assertEqual(run.call_count, 1)
+        worker.primed.clear()
+
+    def test_usage_figures_are_whole_percentages(self):
+        meter = worker.Resources()
+        first = meter.read()
+        self.assertTrue(0 <= first["memory"] <= 100 and 0 <= first["disk"] <= 100)
+        meter.last = 0
+        second = meter.read()
+        if "cpu" in second:
+            self.assertTrue(0 <= second["cpu"] <= 100)
+
+    def test_a_job_runs_and_reports_its_exit_code(self):
+        output, codes = deque(maxlen=32), []
+        config = dict(work_session="s" * 48, timeout=20)
+        job = dict(work_session="s" * 48, project="", argv=[sys.executable, "-c", "print('hello'); raise SystemExit(3)"])
+        self.assertFalse(worker.run_job(config, job, output, exit_codes=codes))
+        self.assertEqual(codes, [3])
+        self.assertIn(b"hello", b"".join(output))
+
+
+if __name__ == "__main__":
+    unittest.main()

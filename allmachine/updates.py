@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.9.2",
+        (
+            "The part of the client that reports a machine and runs agent commands now also runs on Windows. Nothing changes on Linux.",
+        ),
+    ),
     (
         "0.9.1",
         (

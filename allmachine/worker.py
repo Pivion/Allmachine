@@ -1,4 +1,9 @@
-"""A Linux worker only initiates outbound connections. Commands stay on the worker."""
+"""A worker only initiates outbound connections. Commands stay on the worker.
+
+Runs on Linux and on Windows. What differs between them is kept in the few
+functions below that test WINDOWS: system details, resource figures and how
+a command's whole process tree is started and stopped.
+"""
 
 import json
 import os
@@ -22,14 +27,95 @@ from urllib.request import (
 
 from .common import PROTOCOL, PROTOCOL_HEADER, label, projects, web_url
 
+WINDOWS = os.name == "nt"
+# What a command is given from this program's environment, and no more.
+ENVIRONMENT = (
+    "PATH", "HOME", "LANG", "USER", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DISPLAY",
+    "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+)  # fmt: skip
+# Windows programs fail in odd ways without the variables the system sets.
+WINDOWS_ENVIRONMENT = (
+    "PATH", "PATHEXT", "COMSPEC", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP",
+    "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "APPDATA",
+    "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMPUTERNAME", "OS", "PUBLIC",
+    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "PSMODULEPATH", "ALLUSERSPROFILE",
+)  # fmt: skip
+
+
+def command_environment(source=None):
+    source = os.environ if source is None else source
+    if WINDOWS:
+        return {k: v for k, v in source.items() if k.upper() in WINDOWS_ENVIRONMENT}
+    return {k: v for k, v in source.items() if k in ENVIRONMENT}
+
+
+def command_line(args, which=shutil.which):
+    """The arguments as this system can start them.
+
+    Windows starts programs by file type: a .cmd or .bat file, which is how
+    many developer tools are installed, only runs through the command
+    interpreter, and a bare name has to be looked up first.
+    """
+    if not WINDOWS:
+        return args
+    found = which(args[0]) or args[0]
+    if found.lower().endswith((".cmd", ".bat")):
+        return [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", found, *args[1:]]
+    return [found, *args[1:]]
+
+
+def start(args, cwd):
+    """Start a command so that everything it starts can be stopped with it."""
+    options = (
+        # Its own process group and no console window.
+        dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+        if WINDOWS
+        else dict(start_new_session=True)
+    )
+    return subprocess.Popen(
+        command_line(args),
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=command_environment(),
+        **options,
+    )
+
+
+def stop_tree(proc, *, force):
+    """End a command and its children. force leaves them no time to clean up."""
+    if WINDOWS:
+        # Windows has no signal for "please stop" that a windowless program
+        # receives, so both cases end the tree.
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=20,
+        )
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
 
 def system_details():
     from .updates import VERSION
 
-    try:
-        system = platform.freedesktop_os_release()["PRETTY_NAME"]
-    except (OSError, KeyError):
-        system = platform.system()
+    if WINDOWS:
+        system = " ".join(
+            part for part in ("Windows", platform.release(), platform.win32_edition()) if part
+        )
+    else:
+        try:
+            system = platform.freedesktop_os_release()["PRETTY_NAME"]
+        except (OSError, KeyError):
+            system = platform.system()
     return dict(
         os=system[:120],
         architecture=platform.machine(),
@@ -40,7 +126,9 @@ def system_details():
 
 
 def session_type():
-    """How this client runs: in a Wayland or Xorg session, or with no display."""
+    """How this client runs: on Windows, in a Wayland or Xorg session, or with no display."""
+    if WINDOWS:
+        return "windows"
     if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
         return "wayland"
     if os.environ.get("DISPLAY"):
@@ -61,10 +149,15 @@ class Resources:
             return dict(self.sample)
         data = {}
         try:
-            values = list(
-                map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9])
-            )
-            total, idle = sum(values), sum(values[3:5])
+            if WINDOWS:
+                total, idle, data["memory"] = windows_usage()
+                root = os.environ.get("SYSTEMDRIVE", "C:") + "\\"
+            else:
+                values = list(
+                    map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9])
+                )
+                total, idle = sum(values), sum(values[3:5])
+                root = "/"
             if self.previous and total > self.previous[0]:
                 data["cpu"] = max(
                     0,
@@ -80,19 +173,90 @@ class Resources:
                     ),
                 )
             self.previous = total, idle
-            mem = {
-                line.split(":")[0]: int(line.split()[1])
-                for line in Path("/proc/meminfo").read_text().splitlines()
-                if line.startswith(("MemTotal:", "MemAvailable:"))
-            }
-            data["memory"] = round(100 * (1 - mem["MemAvailable"] / mem["MemTotal"]))
-            disk = shutil.disk_usage("/")
+            if not WINDOWS:
+                mem = {
+                    line.split(":")[0]: int(line.split()[1])
+                    for line in Path("/proc/meminfo").read_text().splitlines()
+                    if line.startswith(("MemTotal:", "MemAvailable:"))
+                }
+                data["memory"] = round(100 * (1 - mem["MemAvailable"] / mem["MemTotal"]))
+            disk = shutil.disk_usage(root)
             data["disk"] = round(100 * disk.used / disk.total)
-        except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError):
+        except (OSError, ValueError, KeyError, IndexError, ZeroDivisionError, AttributeError):
             pass
         self.last = time.monotonic()
         self.sample = data
         return dict(data)
+
+
+primed = set()
+
+
+def prime_certificates(url, error):
+    """Have Windows fetch the root certificate a server's chain ends in.
+
+    Python trusts what is in the Windows certificate store, and Windows only
+    puts a root there the first time the system itself meets it. On a fresh
+    installation a perfectly good certificate therefore fails here until
+    Windows has made one connection of its own. Returns whether it tried.
+    """
+    if (
+        not WINDOWS
+        or url in primed
+        or "CERTIFICATE_VERIFY_FAILED" not in str(error)
+        or not url.startswith("https://")
+    ):
+        return False
+    primed.add(url)
+    try:
+        subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                # The address travels in the environment: PowerShell would
+                # read anything after -Command as more command text.
+                "try { Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 15 -Uri $env:ALLMACHINE_PRIME | Out-Null } catch {}",
+            ],  # fmt: skip
+            env=dict(os.environ, ALLMACHINE_PRIME=url),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            timeout=40,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
+def windows_usage():
+    """Processor time so far, as (total, idle), and memory in use as a percentage."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    idle, system, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+    if not kernel.GetSystemTimes(ctypes.byref(idle), ctypes.byref(system), ctypes.byref(user)):
+        raise OSError("GetSystemTimes failed")
+
+    def count(value):
+        return (value.dwHighDateTime << 32) | value.dwLowDateTime
+
+    class Memory(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            *((name, ctypes.c_ulonglong) for name in (
+                "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+                "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual",
+            )),
+        ]  # fmt: skip
+
+    memory = Memory()
+    memory.dwLength = ctypes.sizeof(Memory)
+    if not kernel.GlobalMemoryStatusEx(ctypes.byref(memory)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    # The system's time already includes the idle time.
+    return count(system) + count(user), count(idle), int(memory.dwMemoryLoad)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,7 +270,7 @@ def tick(url, token, body, certificate=None):
         json.dumps(body, ensure_ascii=False).encode(),
         {
             "Content-Type": "application/json",
-            "User-Agent": "Allmachine-Worker (Linux)",
+            "User-Agent": f"Allmachine-Worker ({'Windows' if WINDOWS else 'Linux'})",
             PROTOCOL_HEADER: str(PROTOCOL),
             "Authorization": "Bearer " + token,
         },
@@ -161,39 +325,12 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
             )
         if cancel and cancel.is_set():
             raise ValueError("Job stopped before launch.")
-        proc = subprocess.Popen(
-            args,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env={
-                k: v
-                for k, v in os.environ.items()
-                if k
-                in (
-                    "PATH",
-                    "HOME",
-                    "LANG",
-                    "USER",
-                    "XDG_CACHE_HOME",
-                    "XDG_RUNTIME_DIR",
-                    "DISPLAY",
-                    "WAYLAND_DISPLAY",
-                    "XAUTHORITY",
-                    "DBUS_SESSION_BUS_ADDRESS",
-                )
-            },
-        )
+        proc = start(args, cwd)
         timed_out = threading.Event()
 
         def kill():
             timed_out.set()
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            stop_tree(proc, force=True)
 
         finished = threading.Event()
         if cancel:
@@ -201,12 +338,9 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
             def watch():
                 while not finished.wait(0.2):
                     if cancel.is_set():
-                        try:
-                            os.killpg(proc.pid, signal.SIGTERM)
-                            if not finished.wait(5):
-                                os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                        stop_tree(proc, force=False)
+                        if not finished.wait(5):
+                            stop_tree(proc, force=True)
                         return
 
             threading.Thread(target=watch, daemon=True).start()
@@ -296,6 +430,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
         try:
             reply = tick(url, config["token"], body, config.get("certificate"))
         except (OSError, ValueError) as exc:
+            if not config.get("certificate") and prime_certificates(url, exc):
+                continue
             publish("Cannot connect · " + str(exc))
             print("Coordinator unavailable:", exc, flush=True)
             if stop.is_set():

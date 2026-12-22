@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from allmachine import agent, worker
+from allmachine.accounts import Accounts
 from allmachine.chat import KEEP, RATE, Chat
 from allmachine.server import create_app
 
@@ -192,6 +193,36 @@ class Store(unittest.TestCase):
         self.now += 31
         for op in ("open", "new"):
             self.refused(409, ask, "website", "claude", "desktop", "main", op)
+
+    def test_asking_again_after_a_miss_starts_over(self):
+        self.clock()
+        self.report()
+        ask = lambda: self.chat.ask_responder("website", "claude", "desktop", "main", "open")  # noqa: E731
+        ask()
+        self.now += 31
+        self.report()
+        self.assertIs(self.chat.responders("website")[0]["missed"], True)
+        ask()
+        self.assertIs(self.chat.responders("website")[0]["missed"], False)
+        # Asked again while it waits: the half minute counts from the last time.
+        self.now += 20
+        ask()
+        self.now += 20
+        self.assertEqual(self.report(), [dict(group="website", op="open")])
+
+    def test_offline_names_give_their_place_to_new_ones(self):
+        self.clock()
+        for n in range(16):
+            self.report(f"a{n}")
+            self.now += 1
+        self.now += 20
+        self.report("new")
+        names = {r["name"] for r in self.chat.responders("website")}
+        # a0 was silent longest; the other offline ones keep their place until it is needed.
+        self.assertEqual(names, {f"a{n}" for n in range(1, 16)} | {"new"})
+        for n in range(1, 16):
+            self.report(f"a{n}")
+        self.refused(409, self.report, "one-more")
 
     def test_a_report_speaks_only_for_its_own_origin(self):
         self.report(origin="main")
@@ -584,20 +615,23 @@ class Doors(unittest.TestCase):
         self.report(origin="main", app=False)
         self.assertEqual(self.ask("open"), command)
         self.assertEqual(self.report(origin="main", app=False), [])
-        self.report(origin="design")
-        self.assertEqual(self.ask("open", origin="design"), command)
-        self.assertEqual(self.report(origin="design"), [])
         self.report(origin="main")
         operator = self.account("operator", "operator")
         self.app.state.queue.sites.general["desktop_access"] = "admin"
         self.assertEqual(self.ask("open", who=operator), command)
         self.assertEqual(self.report(origin="main"), [])
         # Names that mean something to a shell are quoted.
-        self.report("a;b", origin="design")
-        self.assertEqual(
-            self.ask("open", origin="design", name="a;b"),
-            dict(command="allmachine chat open 'a;b' general"),
-        )
+        for name, word in (
+            ("a;b", "'a;b'"),
+            ("Claude Code", '"Claude Code"'),
+            ("claude (pc, 2+=1) · x", '"claude (pc, 2+=1) · x"'),
+            ("Žemė_1.2-b", "Žemė_1.2-b"),
+            ("a $b", "'a $b'"),
+        ):
+            self.report(name, origin="main", app=False)
+            self.assertEqual(
+                self.ask("open", name=name), dict(command=f"allmachine chat open {word} general")
+            )
 
     def test_opening_on_a_computer_needs_its_remote_desktop(self):
         command = dict(command="allmachine chat open claude general")
@@ -613,6 +647,42 @@ class Doors(unittest.TestCase):
         self.app.state.queue.sites.general["remote_access"] = "operator"
         self.assertEqual(self.ask("open", origin="testpc"), dict(url="/remote.html?machine=testpc"))
         self.assertEqual(self.report(), [dict(group="general", op="open")])
+
+    def test_a_desktop_that_does_not_exist_cannot_report(self):
+        for origin in ("design", "d" + "0" * 16):
+            with self.assertRaises(HTTPException) as refused:
+                self.report(origin=origin)
+            self.assertEqual((refused.exception.status_code, refused.exception.detail), (403, "Unknown desktop."))
+        self.assertEqual(self.admin.get("/api/chat?group=general").json()["responders"], [])
+
+    def test_opening_over_plain_http_names_the_command(self):
+        local = "http://127.0.0.1:8790"
+        self.app.state.queue.sites.network["aliases"].append(local)
+        client = self.enterContext(TestClient(self.app, base_url=local))
+        headers = {"Origin": local}
+        self.post("login", OWNER, who=client, headers=headers)
+        self.app.state.queue.screens["testpc"] = types.SimpleNamespace(viewing=False)
+        self.report()
+        body = dict(op="open", group="general", name="claude", kind="machine", origin="testpc")
+        response = client.post("/api/chat", headers=headers, json=body)
+        self.assertEqual(
+            (response.status_code, response.json()),
+            (200, dict(command="allmachine chat open claude general")),
+        )
+        self.assertEqual(self.report(), [])
+
+    def test_the_development_levels_web_session_may_open_and_start_over(self):
+        # Decided: that level has more than ordinary privileges, so it asks like an administrator.
+        self.report(origin="main")
+        sid = Accounts(self.root / "db.sqlite").service_session("desktop:main", 600)
+        cookie, = self.admin.cookies.keys()
+        client = self.enterContext(TestClient(self.app, base_url=URL))
+        client.cookies.set(cookie, sid)
+        self.assertEqual(self.ask("open", who=client), dict(url="/desktop/"))
+        self.assertEqual(self.ask("new", who=client), {})
+        self.assertEqual(
+            self.report(origin="main"), [dict(group="general", op="open"), dict(group="general", op="new")]
+        )
 
     def test_opening_needs_a_session_that_is_free(self):
         self.ask("open", 404)
@@ -674,9 +744,9 @@ class ManagedDoors(unittest.TestCase):
     def test_only_a_desktop_the_account_may_open_is_led_to(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        own, private = "d" + "a" * 16, "d" + "b" * 16
+        own, private, gone = ("d" + c * 16 for c in "abc")
         stub = types.SimpleNamespace(
-            items={own: {}, private: {}},
+            items={own: {}, private: {}, gone: dict(deleted=True)},
             allowed=lambda key, user: key == own,
             default_url=lambda user: f"/desktop-{own}/",
             responders_of=lambda key: [],
@@ -703,6 +773,13 @@ class ManagedDoors(unittest.TestCase):
             self.assertEqual((response.status_code, response.json()), (200, expected))
             queued = app.state.queue.chat.handle(report, "desktop", key)["requests"]
             self.assertEqual(len(queued), 1 if key == own else 0)
+        queue = app.state.queue
+        said = dict(action="chat", op="responder", **{"as": "claude"})
+        self.assertEqual(queue.agents.request(queue, dict(said, desktop_id=private)), dict(requests=[]))
+        for key in (gone, "main", "d" + "f" * 16):
+            with self.assertRaises(HTTPException) as refused:
+                queue.agents.request(queue, dict(said, desktop_id=key))
+            self.assertEqual(refused.exception.status_code, 403)
 
 
 if __name__ == "__main__":

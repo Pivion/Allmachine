@@ -336,6 +336,16 @@ UPDATE_PATHS = frozenset(
 )
 
 
+def command_word(text):
+    """One argument of a command a person pastes into sh, cmd or PowerShell."""
+    if re.fullmatch(r"[\w.-]+", text):
+        return text
+    # cmd does not know single quotes; these mean nothing inside double ones.
+    if re.fullmatch(r"[\w.\- ,()+=·]+", text):
+        return f'"{text}"'
+    return shlex.quote(text)
+
+
 def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=None):
     origin = web_url(
         config["url"], demo=demo or config.get("local", False), origin=True
@@ -399,6 +409,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     if managed:
         managed.start()
         queue.desktop_responders = managed.responders_of
+        queue.desktop_exists = lambda key: (
+            key in managed.items and not managed.items[key].get("deleted")
+        )
     # Filled in once the application exists; the API reaches it through here.
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
@@ -628,7 +641,7 @@ rm -f "$f"
         if url and responder["app"]:
             chat.ask_responder(group, name, kind, origin, op)
             return dict(url=url)
-        return dict(command=f"allmachine chat open {shlex.quote(name)} {shlex.quote(group)}")
+        return dict(command=f"allmachine chat open {command_word(name)} {command_word(group)}")
 
     async def api(request):
         action = request.path_params["action"]
@@ -787,7 +800,9 @@ rm -f "$f"
                 )
                 reply["groups"] = await run_in_threadpool(chat.groups)
                 if query.get("group") is not None:
-                    reply["responders"] = chat.responders(query["group"])
+                    reply["responders"] = await run_in_threadpool(
+                        chat.responders, query["group"]
+                    )
                 return JSONResponse(reply)
             if action == "changes":
                 # What's new for anyone signed in: version notes only.

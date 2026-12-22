@@ -18,7 +18,7 @@ half a minute, and a responder that is there says it again.
 import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 
 from starlette.exceptions import HTTPException
 
@@ -45,6 +45,7 @@ class Chat:
         self.projects = projects  # callable: the project IDs that exist now
         self.sites = sites
         self.recent = {}
+        self.counting = threading.Lock()  # for recent; never held with the other
         self.clock = time.monotonic
         self.reports = {}  # (kind, origin, name): what a responder last said
         self.lock = threading.Lock()  # requests run in threads
@@ -105,13 +106,14 @@ class Chat:
 
     def slow(self, key, refusal):
         """Count one more of what may happen only so often in a minute."""
-        now = self.clock()
-        sent = self.recent.setdefault(key, deque())
-        while sent and now - sent[0] > 60:
-            sent.popleft()
-        if len(sent) >= RATE:
-            raise HTTPException(429, refusal)
-        sent.append(now)
+        with self.counting:
+            now = self.clock()
+            sent = self.recent.setdefault(key, deque())
+            while sent and now - sent[0] > 60:
+                sent.popleft()
+            if len(sent) >= RATE:
+                raise HTTPException(429, refusal)
+            sent.append(now)
 
     @staticmethod
     def named(name):
@@ -217,8 +219,7 @@ class Chat:
             now = self.expire()
             item = self.reports.get(key)
             if item is None:
-                if sum(other[:2] == key[:2] for other in self.reports) >= NAMES:
-                    raise HTTPException(409, "There are too many responders here.")
+                self.make_room(key[:2], now)
                 item = self.reports[key] = dict(requests={}, missed={})
             requests = [dict(group=group, op=op) for group, op in item["requests"]]
             item["requests"].clear()
@@ -240,6 +241,16 @@ class Chat:
                     del item["requests"][request]
                     item["missed"][request[0]] = asked + 2 * WAIT
         return now
+
+    def make_room(self, place, now):
+        """One more name for an origin: a silent one gives way. Call with the lock."""
+        names = [key for key in self.reports if key[:2] == place]
+        if len(names) < NAMES:
+            return
+        oldest = min(names, key=lambda key: self.reports[key]["time"])
+        if now - self.reports[oldest]["time"] <= OFFLINE:
+            raise HTTPException(409, "There are too many responders here.")
+        del self.reports[oldest]
 
     def serving(self, group, now):
         """The responders of a group, by key, with what a person is shown."""
@@ -263,11 +274,13 @@ class Chat:
     def responders(self, group):
         with self.lock:
             found = self.serving(group, self.expire())
-        running = [r["name"].casefold() for r in found.values() if r["state"] != "offline"]
+        running = Counter(
+            r["name"].casefold() for r in found.values() if r["state"] != "offline"
+        )
         for item in found.values():
             # Two running ones of a name would both answer one mention.
             item["double"] = (
-                item["state"] != "offline" and running.count(item["name"].casefold()) > 1
+                item["state"] != "offline" and running[item["name"].casefold()] > 1
             )
         return sorted(found.values(), key=lambda r: (r["name"], r["origin"], r["kind"]))
 
@@ -298,7 +311,9 @@ class Chat:
             now = self.expire()
             key = (kind, origin, name)
             self.free(group, key, op, now)
-            self.reports[key]["requests"].setdefault((group, op), now)
+            # Asked again: an earlier miss is over, and the wait starts anew.
+            self.reports[key]["missed"].pop(group, None)
+            self.reports[key]["requests"][group, op] = now
 
     def handle(self, body, kind, origin, name=None):
         """One request from a participant whose origin the caller established."""

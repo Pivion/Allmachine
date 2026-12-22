@@ -268,6 +268,11 @@ class AgentJobs:
                 # administrator in the desktop's settings, never from here.
                 found = getattr(queue, "desktop_responders", lambda key: [])
                 return dict(responders=found(desktop) if queue.chat.enabled() else [])
+            if body.get("op") == "responder":
+                # A report is kept in memory, so only a desktop that exists makes one.
+                exists = getattr(queue, "desktop_exists", lambda key: key == "main")
+                if not exists(desktop):
+                    raise HTTPException(403, "Unknown desktop.")
             return queue.chat.handle(body, "desktop", desktop)
         if not permitted(queue.sites):
             raise HTTPException(

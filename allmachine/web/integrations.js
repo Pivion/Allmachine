@@ -18,7 +18,7 @@ function integrationControls(){
   if(installKind==="temporary"&&(!admin||!secure||editingDevice))installKind="client";
   const temporary=installKind==="temporary";
   // The Windows client is installed with a PowerShell command and cannot yet
-  // offer the terminal, remote desktop or dashboard configuration.
+  // offer remote desktop or dashboard configuration.
   const windows=installKind==="windows"&&!editingDevice;
   const cli=installKind==="cli", editing=!!editingDevice;
   const setup=admin&&secure&&($("#configureInstall").checked||temporary);
@@ -28,8 +28,7 @@ function integrationControls(){
     tab.disabled=editing;
   }
   $("#integrationDownload").hidden=editing||setup||windows;
-  $("#terminalRow").hidden=windows;
-  if(windows){installField("terminal").checked=false;installField("desktop").checked=false;installField("remote_config").checked=false;installField("remote_updates").checked=false;}
+  if(windows){installField("desktop").checked=false;installField("remote_config").checked=false;installField("remote_updates").checked=false;}
   $("#machineIdRow").hidden=temporary;
   $("#temporaryHours").hidden=!temporary;
   $("#startupRow").hidden=temporary;

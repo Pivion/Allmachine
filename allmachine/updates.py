@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.9.4"
+VERSION = "0.10.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.10.0",
+        (
+            "Remote terminal on Windows: a PowerShell session for authorized dashboard users, switched on under Remote terminal like on Linux.",
+        ),
+    ),
     (
         "0.9.4",
         (

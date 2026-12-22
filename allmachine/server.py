@@ -1148,12 +1148,9 @@ rm -f "$f"
                     )
                 # The Windows client is the graphical client on another system.
                 setup = devices.options("client" if kind == "windows" else kind, body["setup"])
-                if kind == "windows" and any(
-                    setup["settings"][name] for name in ("terminal", "desktop")
-                ):
+                if kind == "windows" and setup["settings"]["desktop"]:
                     raise HTTPException(
-                        400,
-                        "The remote terminal and remote desktop are not available on Windows yet.",
+                        400, "Remote desktop is not available on Windows yet."
                     )
             # A temporary command is often sent to someone else to run.
             valid = TEMPORARY_COMMAND if kind == "temporary" else 600

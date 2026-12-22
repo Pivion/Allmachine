@@ -212,7 +212,6 @@ test("the Windows option gives a PowerShell command and leaves out what Windows 
   const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
   web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
   web.run('installKind="windows";integrationControls()');
-  assert.equal(web.$("#terminalRow").hidden, true);
   assert.equal(web.$("#guiOnly").hidden, true);
   assert.equal(web.$("#permissionsInstall").hidden, true);
   assert.equal(web.$("#integrationDownload").hidden, true);

@@ -663,6 +663,22 @@ def packages(missing, exists=os.path.isfile):
 
 
 def setup_tools(missing, terminal=False, screen=False, headless=False):
+    if WINDOWS:
+        # The Windows client has an environment of its own: the packages go there.
+        pins = dict(websockets="websockets==15.0.1", terminado="terminado==0.19.0")
+        wanted = [pin for name, pin in pins.items() if name in missing]
+        if wanted:
+            subprocess.run(
+                [str(own_python()), "-m", "pip", "install", "--disable-pip-version-check", "--quiet", *wanted],
+                check=True,
+                timeout=300,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )  # fmt: skip
+            importlib.invalidate_caches()
+        if "terminado" in missing and not terminal_python():
+            raise ValueError("The terminal tools are unavailable.")
+        return
+
     def install(command):
         if not command:
             return
@@ -764,7 +780,7 @@ def share_socket(portal, profile, identity, mode):
 
 def helper_python(module):
     """Probe the isolated interpreter that will run the requested helper."""
-    for python in (tools_dir() / "bin/python", Path(sys.executable)):
+    for python in (tools_dir() / "bin/python", own_python()):
         if (
             python.is_file()
             and subprocess.run(
@@ -777,6 +793,16 @@ def helper_python(module):
         ):
             return str(python)
     return None
+
+
+def own_python():
+    """The interpreter this client runs under, as one that can run a helper."""
+    here = Path(sys.executable)
+    if WINDOWS and here.name.lower() == "pythonw.exe":
+        # The windowless one has no standard streams for a helper to use.
+        plain = here.with_name("python.exe")
+        return plain if plain.is_file() else here
+    return here
 
 
 def publisher_python():
@@ -1909,7 +1935,7 @@ class TerminalShare:
         python = terminal_python()
         if not python or not websocket_client():
             raise ValueError("Install the terminal tools first.")
-        if os.geteuid() == 0:
+        if not WINDOWS and os.geteuid() == 0:
             raise ValueError("Use a non-root account for remote terminal access.")
         while not self.stop_event.is_set():
             try:
@@ -1943,6 +1969,8 @@ class TerminalShare:
             self.stop_event.wait(2)
 
     def session(self, ws, python):
+        if WINDOWS:
+            return self.windows_session(ws, python)
         from websockets.sync.client import unix_connect
 
         parent, child = socket.socketpair()
@@ -1990,6 +2018,58 @@ class TerminalShare:
             finally:
                 try:
                     process.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+    def windows_session(self, ws, python):
+        """The same session where a socket cannot be inherited by number.
+
+        The helper is started first, then given its end of a connected pair
+        through Windows' own way of sharing a socket with one process.
+        """
+        from websockets.sync.client import connect
+
+        from .worker import command_environment
+
+        parent, child = socket.socketpair()
+        with parent, child:
+            process = subprocess.Popen(
+                [python, "-I", str(helper_path("terminal_host.py")), "share", "terminal"],
+                cwd=Path.home(),
+                env=command_environment(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            try:
+                process.stdin.write(child.share(process.pid))
+                process.stdin.close()
+                child.close()
+                with connect(
+                    "ws://localhost/terminal",
+                    sock=parent,
+                    origin="http://localhost",
+                    compression=None,
+                    open_timeout=15,
+                    close_timeout=1,
+                    proxy=None,
+                ) as local:
+                    self.relay(ws, local)
+            finally:
+                # The shell and what it started end with the session. Windows
+                # does not close them when the helper goes, so the whole tree
+                # is ended while the helper still names it.
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                try:
+                    process.wait(timeout=6)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()

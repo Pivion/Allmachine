@@ -155,6 +155,48 @@ class PortableClient(unittest.TestCase):
             self.assertEqual(client.data_dir(), Path(local) / "Allmachine")
             self.assertEqual(client.tools_dir(), Path(local) / "Allmachine" / "transport")
 
+    def test_a_windowless_client_runs_helpers_with_the_plain_interpreter(self):
+        import tempfile
+        from pathlib import Path
+
+        from allmachine import client
+
+        with tempfile.TemporaryDirectory() as folder:
+            windowed = Path(folder) / "pythonw.exe"
+            windowed.touch()
+            with patch.object(client, "WINDOWS", True), patch.object(client.sys, "executable", str(windowed)):
+                # Without the plain one beside it there is nothing better to use.
+                self.assertEqual(client.own_python(), windowed)
+                windowed.with_name("python.exe").touch()
+                self.assertEqual(client.own_python().name, "python.exe")
+            with patch.object(client, "WINDOWS", False), patch.object(client.sys, "executable", str(windowed)):
+                self.assertEqual(client.own_python(), windowed)
+
+    def test_the_terminal_host_takes_its_socket_the_way_the_system_allows(self):
+        import socket
+
+        from allmachine import terminal_host
+
+        with patch.object(terminal_host, "WINDOWS", True):
+            self.assertEqual(terminal_host.shell()[0], "powershell.exe")
+            shared = object()
+            with patch.object(terminal_host.socket, "fromshare", create=True, return_value=shared) as take, patch.object(
+                terminal_host.sys, "stdin"
+            ) as stdin:
+                stdin.buffer.read.return_value = b"handle"
+                self.assertIs(terminal_host.inherited("share"), shared)
+                take.assert_called_once_with(b"handle")
+        if not terminal_host.WINDOWS:
+            with patch.object(terminal_host, "WINDOWS", False):
+                # On Linux only a local socket is served, never a network one.
+                other = socket.socket(socket.AF_INET)
+                try:
+                    with self.assertRaises(ValueError):
+                        terminal_host.inherited(str(other.detach()))
+                except OSError:
+                    pass
+                self.assertTrue(terminal_host.shell()[0].startswith("/"))
+
     def test_there_is_no_keyring_on_windows(self):
         from allmachine import client
 

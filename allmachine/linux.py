@@ -93,7 +93,6 @@ QCheckBox:disabled{color:#91aba3}
 WINDOWS_LATER = {
     "Folders": "Connecting and sharing project folders is being built for Windows. Agent commands on this PC work without it.",
     "Remote desktop": "Viewing and controlling this PC's screen from the dashboard is being built for Windows.",
-    "Remote terminal": "A browser terminal into this PC is being built for Windows.",
 }
 
 

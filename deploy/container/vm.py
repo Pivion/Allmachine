@@ -242,6 +242,8 @@ def main():
             ],
             (("storage", "STORAGE"), ("node", "NODE"), ("use", "USED"), ("content", "HOLDS"), ("state", "STATE")),
         )
+        if data.get("note"):
+            print("\n" + data["note"])
         limits = data["limits"]
         print(
             f"\nLimits for guests created here: {limits['guests']} guests, each up to "

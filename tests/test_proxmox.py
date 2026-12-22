@@ -69,6 +69,10 @@ class Stand:
         self.calls.append((method, path, params))
         if path == "/version":
             return dict(version="8.2.4")
+        if path == "/access/permissions":
+            return {} if getattr(self, "blind", False) else {"/": {"VM.Audit": 1}}
+        if getattr(self, "blind", False) and path == "/nodes":
+            return [dict(node="pve1", status="online")]
         if path == "/nodes":
             return [dict(node="pve1", status="online", cpu=0.25, maxcpu=16, mem=8 << 30, maxmem=64 << 30, disk=50 << 30, maxdisk=500 << 30, uptime=90000)]  # fmt: skip
         if path == "/cluster/resources":
@@ -345,6 +349,15 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(status["version"], "8.2.4")
         self.assertEqual((status["nodes"][0]["cpu"], status["nodes"][0]["memory"]), (25, 65536))
         self.assertEqual(status["storage"][0]["size"], 400.0)
+        self.assertNotIn("note", status)
+        # A token without permissions gets empty lists from Proxmox, not a refusal.
+        self.stand.blind = True
+        real = self.stand.request
+        self.stand.request = lambda m, p, q=None, timeout=30: (
+            [] if p == "/cluster/resources" else real(m, p, q, timeout)
+        )
+        self.assertIn("no permissions in Proxmox", self.do(["view"], op="status")["note"])
+        self.stand.blind, self.stand.request = False, real
         guests = {g["id"]: g for g in self.do(["view"], op="list")["guests"]}
         self.assertEqual((guests[100]["kind"], guests[100]["managed"]), ("vm", False))
         self.assertTrue(guests[9001]["template"])

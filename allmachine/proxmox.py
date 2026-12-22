@@ -424,12 +424,27 @@ class Proxmox:
                     )
                 )
         version = api.request("GET", "/version") or {}
-        return dict(
+        result = dict(
             version=str(version.get("version", ""))[:32],
             nodes=nodes,
             storage=storage,
             limits={k: self.limit(k) for k in LIMITS},
         )
+        if not storage and not any(n["memory"] for n in nodes):
+            # Proxmox answers a token without permissions with empty lists,
+            # not with a refusal, so say what an empty answer means.
+            try:
+                held = api.request("GET", "/access/permissions")
+            except (ValueError, Refused):
+                held = None
+            if not held:
+                result["note"] = (
+                    "The API token has no permissions in Proxmox, so it sees no hosts, storage or guests. "
+                    "With privilege separation a token starts with none of its user's rights: in Proxmox, "
+                    "under Datacenter → Permissions → Add → API Token Permission, give this token a role "
+                    "on the paths it should reach."
+                )
+        return result
 
     def templates(self, api):
         result = [g for g in self.guests(api) if g["template"]]

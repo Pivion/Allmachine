@@ -742,7 +742,7 @@ class Continuing(unittest.TestCase):
             self.assertEqual(self.answers(), [said, "turn 2"])
 
     def test_a_responder_that_is_ended_takes_its_agent_along(self):
-        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
             self.prepare()
             self.wrap()
             os.environ["FAKE"] = "hang"
@@ -760,6 +760,52 @@ class Continuing(unittest.TestCase):
             # Sooner than the desktop's service, which waits five seconds.
             self.assertNotEqual(responder.wait(4), 0)
             self.assertTrue(eventually(lambda pid=pid: not alive(pid), 1), number)
+
+    def test_on_windows_the_agent_stays_in_the_responders_console(self):
+        # So Ctrl+C and closing the window reach it too.
+        for windows, group in ((True, {}), (False, dict(start_new_session=True))):
+            self.prepare()
+            with (
+                mock.patch.object(worker, "WINDOWS", windows),
+                mock.patch.object(subprocess, "Popen", side_effect=OSError("seen enough")) as popen,
+            ):
+                self.run_responder(self.says("@claude a"))
+            options = popen.call_args.kwargs
+            self.assertEqual(
+                {k: v for k, v in options.items() if k in ("creationflags", "start_new_session", "process_group")}, group
+            )  # fmt: skip
+
+    def test_an_interrupt_ends_a_silent_run_soon(self):
+        class Deaf:
+            """Waits as on Windows, where a signal does not end the wait."""
+
+            def __init__(self):
+                self.queue = real()
+                self.put = self.queue.put
+
+            def get(self, timeout):
+                before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+                try:
+                    return self.queue.get(timeout=timeout)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+        real = worker.queue.SimpleQueue
+        os.environ["FAKE"] = "hang"
+        sent = []
+
+        def interrupt():
+            if eventually(self.calls):
+                sent.append(time.monotonic())
+                os.kill(os.getpid(), signal.SIGINT)
+
+        thread = threading.Thread(target=interrupt)
+        with mock.patch.object(worker.queue, "SimpleQueue", Deaf), self.assertRaises(KeyboardInterrupt):
+            thread.start()
+            self.run_responder(self.says("@claude a"), more=("--run-timeout", "4"))
+        self.assertLess(time.monotonic() - sent[0], 1.5)
+        thread.join()
+        self.assertTrue(eventually(lambda: not alive(self.calls()[0]["pid"]), 1))
 
     def test_signals_are_only_caught_during_a_run(self):
         def mine(*_):
@@ -946,8 +992,7 @@ class Continuing(unittest.TestCase):
         self.program("other.cmd", "")
         self.program("cmd.exe", "import sys\nprint(*sys.argv[1:4], file=open(sys.argv[0] + '.log', 'a'))\nprint(sys.argv[-1])")
         os.environ["COMSPEC"] = str(self.root / "bin/cmd.exe")
-        # What only exists on Windows is left out: the process group's flags.
-        with mock.patch.multiple(worker, WINDOWS=True, own_group=dict):
+        with mock.patch.object(worker, "WINDOWS", True):
             for command in ("other.cmd -p", "other.cmd {prompt}"):
                 self.run_responder(self.agent_says("a & whoami", "x"), self.says("@claude a"), command=command)
         self.assertEqual((self.root / "bin/cmd.exe.log").read_text().count(f"/d /c {shutil.which('other.cmd')}"), 2)

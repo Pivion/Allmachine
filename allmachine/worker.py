@@ -989,7 +989,8 @@ def _chat_ending():
     """While a command runs, a signal to end raises, so that the command is ended too.
 
     It is in a process group of its own, which such a signal does not reach.
-    Ctrl+C raises by itself.
+    Ctrl+C raises by itself. On Windows the command shares the console and is
+    told as well.
     """
 
     def end(number, frame):
@@ -997,7 +998,7 @@ def _chat_ending():
 
     before = {}
     if threading.current_thread() is threading.main_thread():
-        for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        for name in ("SIGTERM", "SIGHUP", "SIGQUIT", "SIGBREAK"):
             number = getattr(signal, name, None)
             # One that is ignored, as under nohup, stays so.
             if number is not None and signal.getsignal(number) != signal.SIG_IGN:
@@ -1032,6 +1033,16 @@ def _chat_output(argv, text, limit, started, seen, **options):
     lines, found, until = queue.SimpleQueue(), [], time.monotonic() + limit
     proc = status = None
 
+    def patiently(wait, empty):
+        # In short slices: on Windows a signal is only acted on between them.
+        while True:
+            left = until - time.monotonic()
+            try:
+                return wait(timeout=max(0, min(0.5, left)))
+            except empty:
+                if left <= 0.5:
+                    raise
+
     def write():
         # One that reads none of it, or not all, is no error.
         with suppress(OSError), proc.stdin:
@@ -1052,7 +1063,8 @@ def _chat_output(argv, text, limit, started, seen, **options):
                 stderr=subprocess.DEVNULL,
                 text=True,
                 errors="replace",
-                **own_group(),
+                # On Windows it stays in our console, whose Ctrl+C and closing end it.
+                **({} if WINDOWS else own_group()),
                 **options,
             )
             started()
@@ -1060,14 +1072,13 @@ def _chat_output(argv, text, limit, started, seen, **options):
                 threading.Thread(target=work, daemon=True).start()
             line = ""
             while line is not None:
-                left = until - time.monotonic()
-                if left <= 0:
+                if time.monotonic() >= until:
                     raise queue.Empty
-                line = lines.get(timeout=left)
+                line = patiently(lines.get, queue.Empty)
                 if line is not None:
                     found.append(line)
                     seen(line)
-            status = proc.wait(max(0, until - time.monotonic()))
+            status = patiently(proc.wait, subprocess.TimeoutExpired)
         except (queue.Empty, subprocess.TimeoutExpired):
             pass
         finally:

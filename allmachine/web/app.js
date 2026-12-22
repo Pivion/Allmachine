@@ -443,15 +443,23 @@ function newsList(entries,mark){
 $("#news").onclick=async()=>{
   try{
     const news=await request("changes");
-    $("#newsBody").replaceChildren(
-      el("h3","Server · "+news.server_version),
-      ...newsList(news.server,v=>v===news.server_version?"running now":""),
-      el("h3","Client · "+news.client_version),
-      el("p","Each registered PC shows its own client version on its card. Clients older than "+news.client_version+" can update to get these."),
-      ...newsList(news.client));
+    const show=client=>{
+      $("#newsServerTab").setAttribute("aria-selected",String(!client));
+      $("#newsClientTab").setAttribute("aria-selected",String(client));
+      $("#newsBody").setAttribute("aria-labelledby",client?"newsClientTab":"newsServerTab");
+      $("#newsBody").replaceChildren(...(client
+        ?[el("p","Each registered PC shows its own client version on its card. Clients older than "+news.client_version+" can update to get these."),
+          ...newsList(news.client,v=>v===news.client_version?"latest":"")]
+        :newsList(news.server,v=>v===news.server_version?"running now":"")));
+      $("#newsBody").scrollTop=0;
+    };
+    $("#newsServerTab").textContent="Server · "+news.server_version;
+    $("#newsClientTab").textContent="Client · "+news.client_version;
+    $("#newsServerTab").onclick=()=>show(false);
+    $("#newsClientTab").onclick=()=>show(true);
     $("#newsSource").href=news.source;
     $("#newsDialog").showModal();
-    $("#newsBody").scrollTop=0;
+    show(false);
     try{localStorage.setItem("allmachine.news",news.server_version);}catch{}
     $("#news").classList.remove("fresh");
   }catch(error){showError(error.message);}

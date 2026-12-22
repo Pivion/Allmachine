@@ -219,9 +219,13 @@
 </dialog>
 <dialog id="newsDialog" aria-labelledby="newsTitle">
   <h2 id="newsTitle">What’s new</h2>
-  <div id="newsBody"></div>
-  <p id="newsLicense">Allmachine is free software under the GNU Affero General Public License, version 3. <a id="newsSource" target="_blank" rel="noopener noreferrer">Source code</a></p>
-  <div class="controls"><button type="button" id="newsClose" class="primary">Close</button></div>
+  <div id="newsTabs" role="tablist" aria-label="What’s new">
+    <button type="button" role="tab" id="newsServerTab" aria-controls="newsBody" aria-selected="true">Server</button>
+    <button type="button" role="tab" id="newsClientTab" aria-controls="newsBody" aria-selected="false">Client</button>
+  </div>
+  <div id="newsBody" role="tabpanel" tabindex="0"></div>
+  <p id="newsLicense">Allmachine is free software under the GNU Affero General Public License, version 3.</p>
+  <div class="controls"><button type="button" id="newsClose" class="primary">Close</button><a id="newsSource" target="_blank" rel="noopener noreferrer">Source code</a></div>
 </dialog>
 <dialog id="folderBrowser">
   <h2>Select a project folder</h2>

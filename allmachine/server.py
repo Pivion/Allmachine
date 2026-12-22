@@ -948,6 +948,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None):
                 initialize,
                 lifetime,
                 launcher=site.secure and body.get("launcher") is True,
+                source=request.client.host if request.client else "",
             )
             return session_response(site, token, lifetime)
         if not user:

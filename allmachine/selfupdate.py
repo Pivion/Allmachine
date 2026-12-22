@@ -159,6 +159,21 @@ class Updates:
         with self.lock:
             self.channel, self.found, self.raw, self.error = channel, None, None, ""
 
+    def seen(self, channel):
+        """The newest release this channel's feed has announced here."""
+        with self.transaction(self.path) as db:
+            row = db.execute(
+                "SELECT value FROM preferences WHERE name=?", ("update_seen_" + channel,)
+            ).fetchone()
+        return row[0] if row and VERSION.fullmatch(row[0]) else None
+
+    def remember(self, channel, version):
+        with self.transaction(self.path) as db:
+            db.execute(
+                "INSERT OR REPLACE INTO preferences VALUES(?,?)",
+                ("update_seen_" + channel, version),
+            )
+
     def check(self):
         """Look for a release newer than the running one on the chosen channel."""
         channel = self.channel
@@ -167,6 +182,14 @@ class Updates:
             release = verify(manifest, signature, self.keys)
             if release["channel"] != channel:
                 raise ValueError("The release belongs to another channel.")
+            # A signature never expires, so someone who controls the feed
+            # could offer an older signed release that still has a flaw a
+            # later one fixed. Never accept less than was once announced.
+            if rank(release["version"]) < rank(self.seen(channel) or release["version"]):
+                raise ValueError(
+                    "The release feed offered an older release than it announced before."
+                )
+            self.remember(channel, release["version"])
             found = release if newer(release["version"]) else None
             error = ""
         except ValueError as exc:

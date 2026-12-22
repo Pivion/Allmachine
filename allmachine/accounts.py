@@ -29,6 +29,11 @@ def transaction(path):
             yield db
 
 
+# Unsuccessful sign-ins allowed in a minute: for one account from one address,
+# and for the whole server.
+ATTEMPTS = 10
+ATTEMPTS_OVERALL = 300
+
 def digest(value):
     return hashlib.sha256(value.encode()).digest()
 
@@ -66,7 +71,9 @@ class Accounts:
     def __init__(self, path, setup_token=None, demo=False):
         self.path = path
         self.lock = threading.Lock()
+        # Recent sign-in attempts, per account and address, plus all of them.
         self.failures = deque()
+        self.attempts = {}
         self.token = None
         with transaction(path) as db:
             db.execute(
@@ -318,16 +325,31 @@ class Accounts:
         lifetime=SESSION_SECONDS,
         *,
         launcher=False,
+        source="",
     ):
         with self.lock:
             now = time.monotonic()
             while self.failures and now - self.failures[0] > 60:
                 self.failures.popleft()
+            tried = None
             if action in ("login", "setup", "password"):
-                if len(self.failures) >= 15:
+                # Counted per account and per address the attempt came from,
+                # so guessing at one account, or from one address, does not
+                # lock everyone else out. The overall ceiling only bounds
+                # the work a flood can cause.
+                who = body.get("name") if action != "password" else (actor or {}).get("name")
+                key = (str(who or "")[:64].casefold(), str(source)[:64])
+                self.attempts = {
+                    k: v for k, v in self.attempts.items() if v and now - v[-1] <= 60
+                }
+                tried = self.attempts.setdefault(key, deque())
+                while tried and now - tried[0] > 60:
+                    tried.popleft()
+                if len(tried) >= ATTEMPTS or len(self.failures) >= ATTEMPTS_OVERALL:
                     raise HTTPException(
                         429, "Too many unsuccessful attempts. Wait a minute."
                     )
+                tried.append(now)
                 self.failures.append(now)
             with transaction(self.path) as db:
                 if action == "manage" and (not actor or actor["role"] != "admin"):
@@ -395,6 +417,8 @@ class Accounts:
                     "INSERT INTO sessions VALUES (?,?,?)",
                     (digest(sid), name, time.time() + lifetime),
                 )
+            if tried:
+                tried.pop()
             self.failures.pop()
             if action == "setup":
                 self.token = None

@@ -363,7 +363,7 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 [data-theme=dark] .menu-toggle{background:transparent;border-color:transparent}
 [data-theme=dark] .menu-toggle:hover,[data-theme=dark] .menu-toggle[aria-expanded=true]{background:var(--field);border-color:#3c5851}
 #newsDialog{width:min(620px,94vw)}
-#newsBody{max-height:60vh;overflow:auto;margin:12px 0;padding-right:6px}
+#newsBody{max-height:50vh;overflow:auto;margin:12px 0;padding-right:6px}
 #newsBody h3{font-size:15px;margin:18px 0 2px}
 #newsBody h3:first-child{margin-top:0}
 #newsBody h4{font-size:13px;margin:12px 0 4px;font-weight:600}
@@ -381,8 +381,12 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #updateNotes{margin:6px 0 10px;padding-left:20px;font-size:14px;line-height:1.4}
 #updateNotes:empty{display:none}
 #updateState{font-weight:550;margin:10px 0 4px}
-#newsLicense{font-size:12px;opacity:.75;margin:0 0 10px;display:flex;gap:16px;justify-content:space-between;align-items:baseline}
-#newsSource{white-space:nowrap;margin-left:auto}
+#newsLicense{font-size:12px;opacity:.75;margin:0 0 10px}
+#newsTabs{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}
+#newsTabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:8px 12px;font-weight:600;opacity:.7}
+#newsTabs button[aria-selected=true]{border-bottom-color:#1f9d78;opacity:1}
+#newsDialog .controls{display:flex;align-items:center;gap:10px}
+#newsSource{margin-left:auto}
 .hero #serverWarnings{color:#9a3412;font-weight:550}
 [data-theme=dark] .hero #serverWarnings{color:#fdba74}
 #nfsPane{margin-top:22px}

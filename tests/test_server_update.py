@@ -106,6 +106,24 @@ class Checking(unittest.TestCase):
         self.assertIsNone(self.updates.check())
         self.assertIn("another channel", self.updates.error)
 
+    def test_a_feed_that_goes_backwards_is_refused(self):
+        # Signatures do not expire: an older signed release, still newer than
+        # the running one, must not be accepted once a later one was announced.
+        self.feed["stable"] = signed(version="99.2.0")
+        self.assertEqual(self.updates.check()["version"], "99.2.0")
+        self.feed["stable"] = signed(version="99.1.0")
+        self.assertIsNone(self.updates.check())
+        self.assertIn("older release", self.updates.error)
+        with self.assertRaises(ValueError):
+            self.updates.request("99.1.0")
+        # It is remembered across restarts, and a later release is fine.
+        again = selfupdate.Updates(
+            self.path, fetch=lambda channel: self.feed[channel], keys=(PUBLIC,)
+        )
+        self.assertIsNone(again.check())
+        self.feed["stable"] = signed(version="99.3.0")
+        self.assertEqual(again.check()["version"], "99.3.0")
+
     def test_channel_choice_is_remembered(self):
         self.feed["edge"] = signed(version="99.0.0-edge.7", channel="edge")
         with self.assertRaises(ValueError):

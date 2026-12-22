@@ -224,6 +224,22 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(storage.write_marker(folder), made)
         self.assertEqual(storage.read_marker(folder), made)
 
+    def test_guessing_at_one_account_does_not_lock_the_others_out(self):
+        self.setup()
+        self.send("manage", dict(**USER, op="create", role="viewer"))
+        guesser = self.client
+        wrong = dict(USER, password="not the password at all")
+        codes = [
+            guesser.post("/api/login", json=wrong, headers={"origin": URL}).status_code
+            for _ in range(12)
+        ]
+        self.assertNotIn(429, codes[:10])
+        self.assertEqual(codes[10:], [429, 429])
+        # That account is held for a minute, even with the right password...
+        self.send("login", USER, 429)
+        # ...while everyone else signs in as usual.
+        self.send("login", OWNER)
+
     def test_users_and_session_revocation(self):
         self.setup()
         self.send("manage", dict(op="role", name="owner", role="viewer"), 409)

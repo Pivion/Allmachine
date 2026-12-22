@@ -419,10 +419,16 @@ def app_server():
         turn = f"t{path.read_text().count('task_started') + 1}"
         text = item["input"][0]["text"]
         said = [] if "unfinished" in does else [event("task_complete", turn, last_agent_message=f"from the app {turn}")]
+        if "interrupted" in does:
+            said = [event("turn_aborted", turn)]
         shown = [] if "untold" in does else [
             dict(type="response_item", payload=dict(type="message", role="user", content=[dict(type="input_text", text=text)]))]
-        write(path, event("task_started", turn), *shown,
-              event("item_completed", turn, item=dict(type="UserMessage", id="i", client_id=item["clientUserMessageId"])), *said)
+        write(path, event("task_started", turn))
+        if "compacts" in does:  # the session is long, so that comes first, and takes its time
+            time.sleep(0.6)
+        if "stops" in does:
+            return
+        write(path, *shown, event("item_completed", turn, item=dict(type="UserMessage", id="i", client_id=item["clientUserMessageId"])), *said)
 
     def busy():  # the app is in a turn of its own, and goes on with the message after it
         time.sleep(0.5)
@@ -430,8 +436,14 @@ def app_server():
         time.sleep(0.1)
         take()
 
+    def leaves():  # the person removes the message while the app is at work
+        time.sleep(0.25)
+        queue([])
+
     for line in sys.stdin:
         ask = json.loads(line)
+        if "slow" in does and ask["method"] == "thread/queue/delete":
+            time.sleep(1.2)
         write(home / "asked.jsonl", ask)
         method, params, reply = ask["method"], ask.get("params"), dict(error=dict(code=-32601, message="unknown"))
         if method == "initialized":
@@ -469,7 +481,9 @@ def app_server():
                 queue([])
             elif "busy" in does:
                 write(path, event("task_started", "own"))
-                threading.Thread(target=busy, daemon=True).start()
+                threading.Thread(target=leaves if "leaves" in does else busy, daemon=True).start()
+            elif "compacts" in does:
+                threading.Thread(target=take, daemon=True).start()
             elif not {"ignores", "late", "later", "vanishes"} & set(does):
                 take()
 
@@ -2236,6 +2250,39 @@ class Records(unittest.TestCase):
         self.assertEqual(self.sessions.get("website"), self.good)
         self.assertIsNone(self.sessions.get("general"))
 
+    def test_a_message_handed_over_is_kept_whatever_becomes_of_the_groups(self):
+        one, two = (dict(client=c, session=ID, folder="/w", group="website", program="codex", since=1.5, after=3) for c in "ab")
+        self.sessions.put("website", self.good)
+        for entry in (one, two):
+            self.sessions.hand(entry)
+        self.sessions.put("website", dict(self.good, id="other"))
+        self.sessions.drop("website")
+        self.assertEqual((self.sessions.all(), self.sessions.get("website")), ({}, None))
+        for text in ("{", "[]"):
+            # Damaged while it is in use: what is known is written again.
+            self.sessions.path.write_text(text)
+            self.sessions.put("general", self.good)
+            self.assertEqual(worker.ChatSessions(self.state, "claude").handed(), [one, two])
+        again = worker.ChatSessions(self.state, "claude")
+        self.assertEqual(len(again.handed()), 2)
+        with mock.patch.object(again, "_write", side_effect=OSError("disk full")):
+            self.assertRaises(OSError, again.hand, dict(one, client="c"))
+            self.assertEqual(len(again.handed()), 2)
+            self.assertRaises(OSError, again.forget, "a")
+        # It is gone for this one, and for all once something can be saved.
+        self.assertEqual(again.handed(), [two])
+        again.put("website", self.good)
+        self.assertEqual(worker.ChatSessions(self.state, "claude").handed(), [two])
+        again.forget("b")
+        self.assertEqual(set(json.loads(self.sessions.path.read_text())), {"website", "general"})
+        # One that makes no sense costs only itself.
+        bad = [7, dict(one, client=1), dict(one, since="x"), dict(one, after=None), dict(one, text=5), {}]
+        self.sessions.path.write_text(json.dumps({"website": self.good, "/handed": [*bad, two]}))
+        again = worker.ChatSessions(self.state, "claude")
+        self.assertEqual((again.handed(), again.get("website")), ([two], self.good))
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("not now")):
+            self.assertRaises(PermissionError, worker.ChatSessions(self.state, "claude").handed)
+
     def test_names_do_not_share_a_file_nor_leave_the_folder(self):
         worker.ChatSessions(self.state, "a.b").put("website", self.good)
         self.assertIsNone(worker.ChatSessions(self.state, "a-b").get("website"))
@@ -2251,7 +2298,7 @@ class Records(unittest.TestCase):
         for change in (dict(id=7), dict(agent=None), dict(folder=[]), dict(given="4"), dict(given=True), dict(given=-1),
                        dict(mark=1), dict(running=3), dict(running={}),
                        dict(running=dict(RUNNING, undo={})), dict(running=dict(RUNNING, ends="1")),
-                       *(dict(running=dict(RUNNING, **{key: []})) for key in ("client", "queued", "since", "gone", "over")),
+                       *(dict(running=dict(RUNNING, **{key: []})) for key in ("over",)),
                        dict(broken=[1]), dict(noted=2),
                        dict(note=["x"]), dict(ahead=[None]), dict(left="x"), dict(quiet=1), dict(turns=None), dict(turns=[["a"]]), dict(turns=[[1, 2]]), dict(turns=[7])):  # fmt: skip
             path.write_text(json.dumps(dict(website=dict(self.good, **change), general=self.good)))

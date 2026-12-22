@@ -8,6 +8,7 @@ a command's whole process tree is started and stopped.
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -16,9 +17,11 @@ import ssl
 import subprocess
 import threading
 import time
+import uuid
 from collections import deque
 from contextlib import suppress
 from pathlib import Path
+from typing import NamedTuple
 from urllib.error import HTTPError
 from urllib.request import (
     HTTPRedirectHandler,
@@ -360,6 +363,298 @@ def chat_prompt(message):
         "group as your reply, so keep it short and say plainly what you did or could not do.\n"
         "-----\n" + message["text"] + "\n-----"
     )
+
+
+CHAT_STALE = 600  # seconds after which an unfinished turn no longer counts as running
+
+
+class ChatUse(NamedTuple):
+    """How far a session has come, as its own file tells."""
+
+    mark: str | None  # ID of the last finished turn
+    busy: bool  # a turn is running
+    marks: frozenset  # every finished turn the current state descends from
+    changed: float  # st_mtime
+
+
+def _chat_words(words, values, many=()):
+    """A command's words as (option, value) pairs; a bare word has option None.
+
+    values are the options that take the next word, many those that take all up
+    to the next option. None where short options are run together: what is a
+    flag there and what a value cannot be told.
+    """
+    found, at = [], 0
+    while at < len(words):
+        word, at = words[at], at + 1
+        if word == "--" or not word.startswith("-") or word == "-":
+            found.append((None, word))
+            continue
+        if len(word) > 2 and word[1] != "-":
+            return None
+        option, equals, value = word.partition("=")
+        if not equals:
+            value = None
+            if option in values and at < len(words):
+                value, at = words[at], at + 1
+            elif option in many:
+                while at < len(words) and not words[at].startswith("-"):
+                    value, at = words[at], at + 1
+        found.append((option, value))
+    return found
+
+
+def _chat_records(path):
+    """The records of a session file, one at a time. A cut or damaged line is left out."""
+    with suppress(OSError), open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                yield record
+
+
+class _ChatSessions:
+    """What the two agents have in common: a command and a folder of session files."""
+
+    def __init__(self, command, model, root):
+        self.command, self.model, self.root = list(command), model, root
+
+    def file(self, session):
+        # Only an ID: it goes into a file pattern.
+        if not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session):
+            return None
+        with suppress(OSError):
+            found = list(self.root.glob(self.pattern.format(session)))
+            return max(found, key=lambda path: path.stat().st_mtime, default=None)
+        return None
+
+    def state(self, path, now):
+        try:
+            changed = path.stat().st_mtime
+        except OSError:
+            return ChatUse(None, False, frozenset(), 0.0)
+        mark, busy, marks = self._turns(path)
+        return ChatUse(mark, busy and now - changed <= CHAT_STALE, frozenset(marks), changed)
+
+
+class ClaudeSessions(_ChatSessions):
+    """Claude Code: we choose the ID, and the file is a tree of records."""
+
+    kind = "claude"
+    pattern = "*/{}.jsonl"
+    # Options whose next word is theirs, so it is not taken for a flag or a prompt.
+    values = frozenset(
+        "--model --fallback-model --system-prompt --system-prompt-file --append-system-prompt "
+        "--append-system-prompt-file --permission-mode --permission-prompt-tool "
+        "--permission-prompts --settings --setting-sources --agent --agents --effort "
+        "--max-turns --max-budget-usd --json-schema --name -n --debug-file --plugin-dir".split()
+    )
+    many = frozenset(
+        "--add-dir --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
+        "--tools --mcp-config --betas --file".split()
+    )
+    # These pick a session themselves, keep none, or change what is printed.
+    excluded = frozenset(
+        "--resume -r --continue -c --session-id --fork-session --no-session-persistence "
+        "--output-format".split()
+    )
+
+    @classmethod
+    def match(cls, words, home):
+        found = _chat_words(words, cls.values, cls.many)
+        if found is None:
+            return None
+        options = [option for option, _ in found]
+        if None in options or cls.excluded & set(options) or not {"-p", "--print"} & set(options):
+            return None
+        model = next((v for o, v in reversed(found) if o == "--model"), None)
+        root = os.environ.get("CLAUDE_CONFIG_DIR") if home is None else None
+        root = Path(root) if root else Path(home or Path.home()) / ".claude"
+        return model, root / "projects"
+
+    def turn(self, prompt, session):
+        known = session or str(uuid.uuid4())
+        which = "--resume" if session else "--session-id"
+        return [*self.command, "--output-format", "json", which, known, prompt], known
+
+    def read(self, output):
+        try:
+            data = json.loads(output)
+        except (ValueError, RecursionError):
+            return None, output
+        items = [i for i in (data if isinstance(data, list) else [data]) if isinstance(i, dict)]
+        results = [i for i in items if i.get("type") == "result"] or items
+        if not results or not {"result", "session_id"} & set(results[-1]):
+            return None, output
+        session, answer = results[-1].get("session_id"), results[-1].get("result")
+        return session, answer if isinstance(answer, str) else ""
+
+    def note(self, session, prompt):
+        model = ["--model", self.model] if self.model else []
+        return [
+            self.command[0], "-p", "--resume", session, "--fork-session",
+            "--no-session-persistence", "--tools", "", "--strict-mcp-config",
+            "--permission-prompts", "none", *model, "--output-format", "json", prompt,
+        ]  # fmt: skip
+
+    def open(self, session, app):
+        if app:
+            return [self.command[0], "--desktop", "--resume", session]
+        model = ["--model", self.model] if self.model else []
+        return [self.command[0], "--resume", session, *model]
+
+    def _turns(self, path):
+        records = {}  # uuid: (parent, "end", "open" or None for a mere link)
+        head = None
+        for record in _chat_records(path):
+            key = record.get("uuid")
+            if not isinstance(key, str) or record.get("isSidechain"):
+                continue
+            # A compaction starts over and names what it came from separately.
+            parent = record.get("parentUuid") or record.get("logicalParentUuid")
+            records[key] = (parent if isinstance(parent, str) else None, self._turn(record))
+            head = key
+        mark, busy, marks, seen = None, None, [], set()
+        while head in records and head not in seen:
+            seen.add(head)
+            parent, turn = records[head]
+            if busy is None and turn:
+                busy = turn == "open"
+            if turn == "end":
+                mark = mark or head
+                marks.append(head)
+            head = parent
+        return mark, bool(busy), marks
+
+    @staticmethod
+    def _turn(record):
+        """Whether a record ends a turn, leaves one running, or says neither."""
+        message = record.get("message")
+        if not isinstance(message, dict):
+            return None
+        if record.get("type") == "assistant":
+            return "open" if message.get("stop_reason") in (None, "tool_use") else "end"
+        if record.get("type") != "user" or record.get("isMeta") or record.get("isCompactSummary"):
+            return None
+        content = message.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        else:
+            blocks = content if isinstance(content, list) else []
+            texts = [str(b.get("text", "")) for b in blocks if isinstance(b, dict)]
+        if any(text.startswith("[Request interrupted by user") for text in texts):
+            return "end"
+        # What a command of the app itself writes: nobody is asked anything.
+        if texts and texts[0].startswith(("<command-name>", "<local-command")):
+            return None
+        return "open"
+
+
+class CodexSessions(_ChatSessions):
+    """Codex: it chooses the ID, and the file says when a task starts and ends."""
+
+    kind = "codex"
+    pattern = "**/*{}.jsonl"
+    values = frozenset(
+        "-m --model -c --config -s --sandbox -p --profile -C --cd --add-dir -a "
+        "--ask-for-approval --enable --disable -o --output-last-message --output-schema "
+        "--color --local-provider --remote --remote-auth-token-env".split()
+    )
+    # An image option takes every word after it, so it would swallow "resume".
+    excluded = frozenset("--ephemeral --last --json -i --image".split())
+
+    @classmethod
+    def match(cls, words, home):
+        found = _chat_words(words, cls.values)
+        if found is None:
+            return None
+        bare = [word for option, word in found if option is None]
+        if bare not in (["exec"], ["e"]) or cls.excluded & {option for option, _ in found}:
+            return None
+        model = next((v for o, v in reversed(found) if o in ("-m", "--model")), None)
+        root = os.environ.get("CODEX_HOME") if home is None else None
+        root = Path(root) if root else Path(home or Path.home()) / ".codex"
+        return model, root / "sessions"
+
+    def turn(self, prompt, session):
+        if session:
+            return [*self.command, "resume", "--json", session, prompt], session
+        return [*self.command, "--json", prompt], None
+
+    def read(self, output):
+        session, answer, events = None, "", False
+        for line in output.splitlines():
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or "type" not in event:
+                continue
+            events = True
+            item = event.get("item")
+            if event["type"] == "thread.started":
+                session = event.get("thread_id")
+            elif event["type"] == "item.completed" and isinstance(item, dict):
+                if item.get("type") == "agent_message":
+                    answer = str(item.get("text", ""))
+        return (session, answer) if events else (None, output)
+
+    def note(self, session, prompt):
+        model = self.model or self._last_model(session)
+        return [
+            self.command[0], "exec", "fork", "--json", "--ephemeral", "--ignore-user-config",
+            "--skip-git-repo-check", *(["-m", model] if model else []),
+            "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"', session, prompt,
+        ]  # fmt: skip
+
+    def open(self, session, app):
+        if app:
+            return ["xdg-open", f"codex://threads/{session}"]
+        model = ["-m", self.model] if self.model else []
+        return [self.command[0], "resume", session, *model]
+
+    def _last_model(self, session):
+        path, model = self.file(session), None
+        for record in _chat_records(path) if path else ():
+            payload = record.get("payload")
+            if record.get("type") == "turn_context" and isinstance(payload, dict):
+                model = payload.get("model") or model
+        return model
+
+    def _turns(self, path):
+        running, marks = None, []
+        for record in _chat_records(path):
+            payload = record.get("payload")
+            if record.get("type") != "event_msg" or not isinstance(payload, dict):
+                continue
+            turn = payload.get("turn_id")
+            if payload.get("type") == "task_started":
+                running = turn
+            elif payload.get("type") in ("task_complete", "turn_aborted"):
+                if turn in (None, running):
+                    turn, running = turn or running, None
+                if turn:
+                    marks.append(turn)
+        return marks[-1] if marks else None, running is not None, marks
+
+
+def chat_agent(command, home=None):
+    """The agent whose one session this command can go on with, or None.
+
+    Only commands that are certainly safe to add to: where a word could be a
+    prompt, a subcommand or a choice of session, the command runs as it is.
+    """
+    if not command or any("{prompt}" in part for part in command):
+        return None
+    name = Path(command[0]).name
+    if name.lower().endswith(".exe"):
+        name = name[:-4]
+    agent = {"claude": ClaudeSessions, "codex": CodexSessions}.get(name)
+    matched = agent.match(command[1:], home) if agent else None
+    return agent(command, *matched) if matched else None
 
 
 def chat_cli(argv, ask, state, out=print, sleep=time.sleep):

@@ -16,7 +16,7 @@
 - Standard library only in `worker.py`; it also runs on Windows.
 - `PROTOCOL` stays 1. Requests and fields are only added.
 - Server 0.29.0, client 0.19.0, one entry each, in the last task.
-- At most the newest 30 messages and 12,000 characters are given to an agent. Notes: at most 100 words, after two minutes of quiet. A waiting mention is given up after ten minutes. Reports every 10 seconds, offline after 30, requests dropped after 30.
+- At most the newest 30 messages and 12,000 characters are given to an agent. Notes: at most 100 words, after two minutes of quiet. A waiting mention is given up after ten minutes. Reports every 3 seconds (10 at first; too slow for a button), offline after 30, requests dropped after 30.
 - The session ID never leaves the computer. A request to a responder names a responder and a group and nothing else.
 - Only a dashboard session can ask to open or start over, that of a Development-level desktop included; the desktop tool and a computer's key cannot. Who may trigger a run does not change.
 - A chat turn runs with exactly the flags of the responder's command. A note runs without the ability to change anything. The app opens with its own permissions.

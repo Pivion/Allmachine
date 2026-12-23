@@ -1,28 +1,98 @@
 """Start one cloud app inside its own container.
 
-Runs as root and does four things: it gives the app its data folder, opens the
-one socket the dashboard reaches it by, starts the app as an ordinary user and
-ends when the app ends. It reads nothing the app says beyond its manifest and
-decides nothing.
+Runs as root and does five things: it gives the app its data folder, opens the
+one socket the dashboard reaches it by, passes on what the app asks of
+Allmachine, starts the app as an ordinary user and ends when the app ends. It
+decides nothing: the dashboard checks every call.
 """
 
 import asyncio
+import http.server
+import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from allmachine import app_spec
 
+from .control_relay import Relay
+
+BODY = 65536
+
+
+class Channel(Relay):
+    """http://127.0.0.1:8099/v1/FUNCTION for the app, and a socket for the dashboard.
+
+    Nothing asks who is calling: only the app is in this container. The
+    dashboard knows the app by the folder this socket is in.
+    """
+
+    def __init__(self, path, dashboard, port=app_spec.API_PORT):
+        super().__init__(path, dashboard=dashboard)
+        self.port = port
+
+    def ask(self, function, body):
+        line = json.dumps(dict(function=function, body=body)).encode() + b"\n"
+        reply = self.forward(line)
+        if reply is None:
+            return 503, dict(error="Allmachine is not connected. Try again in a few seconds.")
+        reply = json.loads(reply)
+        return reply["status"], reply["data"]
+
+    def start(self):
+        self.listen()
+        channel = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 30
+
+            def answer(self, status, data):
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                found = re.fullmatch(r"/v1/([a-z.]{1,40})", self.path)
+                size = self.headers.get("Content-Length", "0")
+                if not found:
+                    return self.answer(404, dict(error="Call /v1/ and the name of a function."))
+                if not size.isdigit() or int(size) > BODY:
+                    self.close_connection = True
+                    return self.answer(413, dict(error="Send at most 64 KB."))
+                try:
+                    body = json.loads(self.rfile.read(int(size)) or b"{}")
+                except (ValueError, RecursionError):
+                    return self.answer(400, dict(error="Send JSON."))
+                self.answer(*channel.ask(found[1], body))
+
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass  # The output is the app's.
+
+        class Server(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+        server = Server(("127.0.0.1", self.port), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
 
 class Host:
     def __init__(
-        self, app="/app", data="/data", bridge="/run/allmachine-app", dashboard=19001, user=1000
-    ):
+        self, app="/app", data="/data", bridge="/run/allmachine-app", dashboard=19001, user=1000,
+        api=app_spec.API_PORT,
+    ):  # fmt: skip
         self.app, self.data, self.bridge = Path(app), Path(data), Path(bridge)
-        self.dashboard, self.user = dashboard, user
+        self.dashboard, self.user, self.api = dashboard, user, api
 
     def manifest(self):
         with (self.app / app_spec.MANIFEST).open(encoding="utf-8") as source:
@@ -50,6 +120,7 @@ class Host:
                 HOME=str(self.data),
                 DATA_DIR=str(self.data),
                 PORT=str(manifest["port"]),
+                ALLMACHINE_API=f"http://127.0.0.1:{app_spec.API_PORT}",
                 LANG="C.UTF-8",
                 PYTHONUNBUFFERED="1",
                 PYTHONDONTWRITEBYTECODE="1",
@@ -99,6 +170,7 @@ class Host:
         )
         path.chmod(0o600)
         os.chown(path, self.dashboard, -1)
+        Channel(self.bridge / "api.sock", self.dashboard, self.api).start()
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)

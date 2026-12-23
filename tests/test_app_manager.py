@@ -339,7 +339,7 @@ class Host(unittest.TestCase):
         code = (
             "import sys; from pathlib import Path; from deploy.container.app_host import Host;"
             "b=Path(sys.argv[1]); u=int(sys.argv[2]);"
-            "sys.exit(Host(b/'app', b/'data', b/'bridge', dashboard=u, user=None).run())"
+            "sys.exit(Host(b/'app', b/'data', b/'bridge', dashboard=u, user=None, api=0).run())"
         )
         process = subprocess.Popen(
             [sys.executable, "-c", code, str(self.base), str(os.getuid())],
@@ -380,6 +380,54 @@ class Host(unittest.TestCase):
         self.assertNotIn("do-not-pass", said)
         given = json.loads(said.split("env ", 1)[1])
         self.assertEqual(given["DATA_DIR"], str(self.base / "data"))
+
+    def test_the_app_calls_allmachine_on_its_own_channel(self):
+        import http.client
+        import socket
+        import threading
+
+        from deploy.container.app_host import Channel
+
+        channel = Channel(self.base / "bridge/api.sock", os.getuid(), port=0)
+        server = channel.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertEqual((self.base / "bridge/api.sock").stat().st_mode & 0o777, 0o600)
+
+        def call(method, path, body=None):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+            conn.request(method, path, body)
+            reply = conn.getresponse()
+            said = json.loads(reply.read())
+            conn.close()
+            return reply.status, said
+
+        self.assertEqual(call("GET", "/v1/settings")[0], 503)
+        seen = []
+
+        def dashboard():
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.connect(str(self.base / "bridge/api.sock"))
+                for line in conn.makefile("rb"):
+                    seen.append(json.loads(line))
+                    conn.sendall(json.dumps(dict(status=200, data=dict(ok=1))).encode() + b"\n")
+
+        threading.Thread(target=dashboard, daemon=True).start()
+        for _ in range(100):
+            if channel.upstream:
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(call("GET", "/v1/settings"), (200, dict(ok=1)))
+        self.assertEqual(call("POST", "/v1/card", '{"status": "x"}'), (200, dict(ok=1)))
+        self.assertEqual(
+            seen, [dict(function="settings", body={}), dict(function="card", body=dict(status="x"))]
+        )
+        for method, path, body in (
+            ("POST", "/v1/card", "{"), ("POST", "/v1/card", "x" * 70000), ("GET", "/v2/card", None),
+            ("GET", "/v1/../x", None), ("GET", "/", None),
+        ):  # fmt: skip
+            self.assertGreaterEqual(call(method, path, body)[0], 400)
+        self.assertEqual(len(seen), 2)
 
     def test_the_container_ends_with_the_app(self):
         process = self.start()

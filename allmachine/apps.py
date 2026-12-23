@@ -8,6 +8,7 @@ it once. Nothing a desktop sends, through its channel or a web session, can do
 that for the person.
 """
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -18,13 +19,16 @@ import secrets
 import socket
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .accounts import transaction
-from .app_spec import LIMIT, PACKED, arguments, repack, slug, valid_app
+from .app_spec import LIMIT, PACKED, arguments, fits, repack, slug, text, valid_app
 from .chat import image_type
+from .control import converse
 from .desktop_spec import BUS
 
 PIECE = 2 * 1024 * 1024  # bytes of an archive in one request
@@ -47,13 +51,14 @@ class Line(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
-def tell(key, path, body, caller):
+def tell(key, path, body, caller, patience=PATIENCE):
     """Send an app something from Allmachine itself. Returns the status and the answer.
 
     Paths below /_allmachine/ are what an app can trust to come from here.
     """
     conn = Line(BUS / key / "web.sock")
-    until = time.monotonic() + PATIENCE
+    conn.timeout = patience
+    until = time.monotonic() + patience
     try:
         conn.request(
             "POST",
@@ -71,7 +76,7 @@ def tell(key, path, body, caller):
                 raise TimeoutError()
         return response.status, answer
     except TimeoutError:
-        raise ValueError(f"The app did not answer within {PATIENCE} seconds.") from None
+        raise ValueError(f"The app did not answer within {patience} seconds.") from None
     except (OSError, http.client.HTTPException):
         raise ValueError("The app did not answer.") from None
     finally:
@@ -83,11 +88,44 @@ def plain(data):
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", data.decode("utf-8", "replace"))
 
 
+def one_line(data):
+    return " ".join(plain(data).split())[:300]
+
+
+def checked_card(body):
+    """What an app may show on its card: a few short lines of plain text."""
+    if not isinstance(body, dict) or not set(body) <= {"info", "status", "progress"}:
+        raise ValueError("A card takes info, status and progress.")
+    info, status, progress = body.get("info", []), body.get("status", ""), body.get("progress")
+    if (
+        not isinstance(info, list)
+        or len(info) > 6
+        or not all(
+            isinstance(row, dict)
+            and set(row) == {"label", "value"}
+            and text(row["label"], 40)
+            and text(row["value"], 80)
+            for row in info
+        )
+    ):
+        raise ValueError(
+            "info is a list of up to 6 rows with a label of 40 and a value of 80 characters."
+        )
+    if not text(status, 120):
+        raise ValueError("status is one line of up to 120 characters.")
+    if progress is not None and (
+        type(progress) not in (int, float) or not 0 <= progress <= 100
+    ):
+        raise ValueError("progress is a number from 0 to 100.")
+    return dict(info=info, status=status, progress=progress)
+
+
 class Apps:
     def __init__(self, path, desktops, supported):
         self.path = path
         self.desktops = desktops
         self.supported = supported  # callable: whether the manager can run apps
+        self.address = lambda: False  # callable: whether apps have addresses
         self.folder = Path(path).with_name("apps")
         self.lock = threading.RLock()  # for everything below
         self.working = threading.Lock()  # one change at the manager at a time
@@ -95,6 +133,9 @@ class Apps:
         self.uploads = {}  # desktop: (upload, bytes so far, when)
         self.status = {}
         self.online = False
+        self.cards = {}  # app: what it shows, and since when
+        self.said = {}  # app: its answer to the last button
+        self.tasks = {}  # app: the connection to its channel
         with transaction(path) as db:
             row = db.execute("SELECT value FROM preferences WHERE name='apps'").fetchone()
         saved = json.loads(row[0]) if row else {}
@@ -152,6 +193,14 @@ class Apps:
     def sees(self, user):
         return bool(self.enabled and user and user["role"] == "admin")
 
+    def exists(self, key):
+        """Whether there is an app a person let run. Says nothing about whom."""
+        with self.lock:
+            return self.enabled and self.items.get(key, {}).get("approved", False)
+
+    def opens(self, key, user):
+        return self.sees(user) and self.exists(key)
+
     # What is shown
 
     def refresh(self):
@@ -169,6 +218,81 @@ class Apps:
 
     def start(self):
         threading.Thread(target=self.watch, daemon=True).start()
+
+    async def run_channels(self):
+        """Keep connected to every app that is meant to run."""
+        while True:
+            with self.lock:
+                wanted = {
+                    key
+                    for key, item in self.items.items()
+                    if self.enabled and item["approved"] and not item["stopped"]
+                }
+            for key in [key for key in self.tasks if key not in wanted]:
+                self.tasks.pop(key).cancel()
+            for key in wanted - set(self.tasks):
+                self.tasks[key] = asyncio.create_task(self.serve(key))
+            await asyncio.sleep(2)
+
+    async def serve(self, key):
+        async def handle(request):
+            # An app that asks without pause does not get to keep the dashboard busy.
+            await asyncio.sleep(0.02)
+            return await run_in_threadpool(self.from_app, key, request)
+
+        await converse(BUS / key / "api.sock", handle)
+
+    # What an app says and asks
+
+    def from_app(self, key, request):
+        """One call of an app over its own channel, which says which app it is."""
+        function = request.get("function") if isinstance(request, dict) else None
+        if function not in ("card", "settings") or not self.exists(key):
+            return dict(
+                status=403,
+                data=dict(error="permission_needed", detail="This app may not use that."),
+            )
+        if function == "settings":
+            return dict(status=200, data=self.settings_of(key))
+        try:
+            card = checked_card(request.get("body"))
+        except ValueError as exc:
+            return dict(status=400, data=dict(error=str(exc)))
+        self.cards[key] = dict(card, since=time.monotonic())
+        return dict(status=200, data={})
+
+    def settings_of(self, key):
+        """The values of an app's settings, secrets included. For the app only."""
+        with self.lock:
+            item = self.items[key]
+            kept, result = item.get("values", {}), {}
+            for field in item.get("settings", []):
+                kind, value = kept.get(field["key"], (None, None))
+                # A value stays with the type it was given for, so a later
+                # version cannot have a secret shown by calling it a text.
+                good = kind == field["type"] and fits(field, value)
+                result[field["key"]] = value if good else field["default"]
+            return result
+
+    def shown_settings(self, key):
+        values = self.settings_of(key)
+        return [
+            dict(field, value="", stored=bool(values[field["key"]]))
+            if field["type"] == "secret"
+            else dict(field, value=values[field["key"]])
+            for field in self.items[key].get("settings", [])
+        ]
+
+    def shown_card(self, key):
+        card = self.cards.get(key)
+        if not card:
+            return None
+        shown = {k: v for k, v in card.items() if k != "since"}
+        return dict(shown, age=int(time.monotonic() - card["since"]))
+
+    def clear(self, key):
+        self.cards.pop(key, None)
+        self.said.pop(key, None)
 
     def describe_app(self, key):
         item = self.items[key]
@@ -195,6 +319,11 @@ class Apps:
             error=item["error"],
             outdated=bool(state and state["outdated"]),
             icon=f"/api/app-icon?id={key}&v={item['icon']}" if item["icon"] else "",
+            url=f"/api/app-open?id={key}" if item["approved"] and self.address() else "",
+            card=self.shown_card(key),
+            said=self.said.get(key),
+            actions=item.get("actions", []),
+            settings=self.shown_settings(key),
             apis=item.get("apis", []),
             callers=item.get("callers", []),
             publisher=item["desktop"],
@@ -210,6 +339,7 @@ class Apps:
         return dict(
             enabled=self.enabled,
             supported=self.supported(),
+            address=self.address(),
             publishers=[key for key in list(self.publishers) if self.publishes(key)]
             if self.enabled
             else self.publishers,
@@ -264,6 +394,7 @@ class Apps:
             raise ValueError("No version of this app was installed yet.")
 
         def action():
+            self.clear(key)
             self.desktops.call(dict(op="app-start", id=key, version=item["version"]))
             self.update(key, stopped=False)
 
@@ -272,6 +403,7 @@ class Apps:
     def halt(self, key):
         def action():
             self.desktops.call(dict(op="app-stop", id=key))
+            self.clear(key)
             self.update(key, stopped=True)
 
         self.background(key, "Stopping", action)
@@ -279,9 +411,60 @@ class Apps:
     def logs(self, key):
         return self.desktops.call(dict(op="app-logs", id=key))
 
-    def person(self, body):
+    def change_settings(self, key, values):
+        """Keep the settings an administrator filled in, and tell the app."""
+        with self.lock:
+            declared = {field["key"]: field for field in self.items[key].get("settings", [])}
+            if not isinstance(values, dict) or set(values) != set(declared):
+                raise ValueError("Fill in all settings of this app.")
+            now, kept = self.settings_of(key), {}
+            for name, field in declared.items():
+                value = values[name]
+                if field["type"] == "secret":
+                    # Nobody sees the old one, so an empty field leaves it.
+                    value = "" if value is None else value or now[name]
+                if not fits(field, value):
+                    raise ValueError(f"{field['label']}: that value does not fit.")
+                kept[name] = [field["type"], value]
+            self.update(key, values=kept)
+        if self.running(key):
+            with suppress(ValueError):
+                # It reads them when it likes. One that does not listen gets
+                # them at its next start.
+                tell(key, "settings", {}, "allmachine", patience=5)
+        return dict(id=key)
+
+    def press(self, key, action, name):
+        with self.lock:
+            button = next(
+                (b for b in self.items[key].get("actions", []) if b["id"] == action), None
+            )
+        if not button:
+            raise ValueError("The app has no such button any more.")
+        if not self.running(key):
+            raise ValueError("The app is not running.")
+        code, answer = tell(key, "action", dict(action=action), "person:" + name)
+        if code != 200:
+            raise ValueError(f"The app answered {code}: {one_line(answer)}")
+        said = one_line(answer)
+        self.said[key] = dict(label=button["label"], text=said)
+        return dict(said=said)
+
+    def running(self, key):
+        with self.lock:
+            return self.describe_app(key)["status"] in ("healthy", "starting", "updating")
+
+    def person(self, body, name=""):
         """A change by an administrator who is signed in, never by a desktop."""
         op = body.get("op")
+        if op in ("action", "settings"):
+            key = body.get("id")
+            if not valid_app(key) or key not in self.items:
+                raise ValueError("Choose an existing app.")
+            # Not with the lock: the app takes its time to answer.
+            if op == "action":
+                return self.press(key, body.get("action"), name)
+            return self.change_settings(key, body.get("values"))
         with self.lock:
             if op == "configure":
                 return self.configure(body)
@@ -413,12 +596,11 @@ class Apps:
             raise ValueError("No app of that name for this desktop. There are: " + ", ".join(sorted(usable)) + ".")
         with self.lock:
             offered = {item["name"]: item for item in self.items[key]["apis"]}
-            status = self.describe_app(key)["status"]
         function = offered.get(str(body.get("function")))
         if not function:
             raise ValueError("The app has no function of that name. It has: " + ", ".join(offered) + ".")
         values = arguments(function, body.get("parameters", {}))
-        if status not in ("healthy", "starting", "updating"):
+        if not self.running(key):
             raise ValueError("The app is not running.")
         code, answer = tell(key, "api/" + function["name"], values, "desktop:" + desktop)
         if code != 200:
@@ -516,6 +698,7 @@ class Apps:
             self.update(
                 key, name=name, description=manifest["description"], version=version,
                 versions=versions, updated=int(time.time()), apis=manifest["apis"],
+                actions=manifest["actions"], settings=manifest["settings"],
                 icon=hashlib.sha256(icon).hexdigest()[:12] if icon else "",
             )  # fmt: skip
             self.desktops.call(dict(op="app-prune", id=key, keep=versions))

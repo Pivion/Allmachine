@@ -31,6 +31,29 @@ def valid_app(key):
     return isinstance(key, str) and bool(re.fullmatch(r"a[a-f0-9]{16}", key))
 
 
+def app_pattern(value):
+    """APP_URL, such as https://app-*.example.com, where * becomes an app's ID.
+
+    Every app gets a hostname of its own that way, which is what keeps its
+    pages apart from the dashboard, the desktops and each other.
+    """
+    found = re.fullmatch(
+        r"https://([a-z0-9-]*)\*([a-z0-9-]*)((?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(:[0-9]{1,5})?/?",
+        value if isinstance(value, str) else "",
+    )
+    if (
+        not found
+        or found[1].startswith("-")
+        or found[2].endswith("-")
+        # An ID has 17 characters, and one name in an address at most 63.
+        or len(found[1] + found[2]) > 63 - 17
+    ):
+        raise ValueError(
+            "APP_URL must look like https://app-*.example.com, with one * in the first part of the name."
+        )
+    return value.rstrip("/")
+
+
 def text(value, limit):
     return isinstance(value, str) and len(value) <= limit and value.isprintable()
 
@@ -52,30 +75,105 @@ def slug(name):
     return re.sub(r"[\W_]+", "-", name.casefold()).strip("-")
 
 
+def wrong(text):
+    raise ValueError(f"{MANIFEST}: {text}")
+
+
+def fields(item, known, what):
+    if not isinstance(item, dict):
+        wrong(f"{what} has to be an object.")
+    for key in item:
+        if key not in known:
+            wrong(f"{what}: {key[:40]!r} is not known here.")
+
+
+def options(about, what):
+    """A choice has a list of options, and nothing else has one."""
+    value = about.get("options")
+    if (about["type"] == "choice") != ("options" in about) or "options" in about and (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= 50
+        or not all(text(option, 80) for option in value)
+    ):
+        wrong(f"{what}: a choice, and nothing else, has a list of options.")
+
+
+def word(value, what, seen):
+    """A name that code uses, once in its list."""
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", value):
+        wrong(f"write {what} {str(value)[:40]!r} with lowercase letters, digits and _.")
+    if value in seen:
+        wrong(f"{what} {value} is there twice.")
+    seen.add(value)
+    return value
+
+
+def buttons(value):
+    """The checked action buttons on an app's card."""
+    if not isinstance(value, list) or len(value) > 4:
+        wrong("actions is a list of up to 4 buttons.")
+    result, seen = [], set()
+    for item in value:
+        fields(item, ("id", "label", "confirm"), "a button in actions")
+        key = word(item.get("id"), "the button", seen)
+        if not text(item.get("label"), 30) or not item["label"].strip():
+            wrong(f"give the button {key} a label of up to 30 characters.")
+        if not text(item.get("confirm", ""), 200):
+            wrong(f"the button {key}: confirm is a question in one line.")
+        result.append(dict(id=key, label=item["label"], confirm=item.get("confirm", "")))
+    return result
+
+
+EMPTY = dict(text="", number=0, switch=False, secret="")
+
+
+def fits(field, value):
+    """Whether a setting can have this value."""
+    kind = field["type"]
+    if kind == "switch":
+        return type(value) is bool
+    if kind == "number":
+        return type(value) in (int, float) and abs(value) < 10**15
+    if kind == "choice":
+        return value in field["options"]
+    return isinstance(value, str) and len(value) <= 4000 and "\0" not in value
+
+
+def preferences(value):
+    """The checked settings an app asks an administrator for."""
+    if not isinstance(value, list) or len(value) > 20:
+        wrong("settings is a list of up to 20 fields.")
+    result, seen = [], set()
+    for item in value:
+        fields(
+            item, ("key", "label", "type", "description", "default", "options"), "a field in settings"
+        )
+        key = word(item.get("key"), "the setting", seen)
+        what = f"the setting {key}"
+        if item.get("type") not in ("text", "number", "switch", "choice", "secret"):
+            wrong(f"{what} needs the type text, number, switch, choice or secret.")
+        if not text(item.get("label"), 60) or not item["label"].strip():
+            wrong(f"{what} needs a label of up to 60 characters.")
+        if not text(item.get("description", ""), 200):
+            wrong(f"{what}: description is one line.")
+        options(item, what)
+        first = item["options"][0] if item["type"] == "choice" else EMPTY[item["type"]]
+        item = {"description": "", "default": first, **item}
+        if not fits(item, item["default"]) or item["type"] == "secret" and item["default"]:
+            wrong(f"{what}: that default does not fit. A secret has none.")
+        result.append(item)
+    return result
+
+
 def functions(value):
     """The checked functions an app offers to agents."""
-
-    def wrong(text):
-        raise ValueError(f"{MANIFEST}: {text}")
-
-    def fields(item, known, what):
-        if not isinstance(item, dict):
-            wrong(f"{what} has to be an object.")
-        for key in item:
-            if key not in known:
-                wrong(f"{what}: {key[:40]!r} is not known here.")
 
     if not isinstance(value, list) or len(value) > 30:
         wrong("apis is a list of up to 30 functions.")
     result, names = [], set()
     for item in value:
         fields(item, ("name", "description", "parameters"), "a function in apis")
-        name = item.get("name")
-        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name):
-            wrong(f"name the function {str(name)[:40]!r} with lowercase letters, digits and _.")
-        if name in names:
-            wrong(f"the function {name} is there twice.")
-        names.add(name)
+        name = word(item.get("name"), "the function", names)
         if not text(item.get("description"), 300) or not item["description"].strip():
             wrong(f"give {name} a description in one line, for the agents that choose it.")
         given = item.get("parameters", {})
@@ -84,21 +182,14 @@ def functions(value):
         parameters = {}
         for key, about in given.items():
             what = f"the parameter {key[:40]!r} of {name}"
-            if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", key):
-                wrong(f"write {what} with lowercase letters, digits and _.")
+            word(key, "the parameter", set())
             fields(about, ("type", "description", "required", "options"), what)
             about = {"description": "", "required": False, **about}
             if about.get("type") not in ("text", "number", "switch", "choice"):
                 wrong(f"{what} needs the type text, number, switch or choice.")
             if not text(about["description"], 200) or type(about["required"]) is not bool:
                 wrong(f"{what}: description is one line, required is true or false.")
-            options = about.get("options")
-            if (about["type"] == "choice") != ("options" in about) or "options" in about and (
-                not isinstance(options, list)
-                or not 1 <= len(options) <= 50
-                or not all(text(option, 80) for option in options)
-            ):
-                wrong(f"{what}: a choice, and nothing else, has a list of options.")
+            options(about, what)
             parameters[key] = about
         result.append(dict(name=name, description=item["description"], parameters=parameters))
     return result
@@ -146,9 +237,11 @@ def manifest(source):
         raise ValueError(f"{MANIFEST} is not valid JSON.") from None
     if not isinstance(data, dict):
         raise ValueError(f"{MANIFEST} has to hold an object.")
-    data = {"description": "", "icon": "", "apis": [], **data}
+    data = {"description": "", "icon": "", "apis": [], "actions": [], "settings": [], **data}
     for key in data:
-        if key not in ("name", "description", "icon", "run", "port", "apis"):
+        if key not in (
+            "name", "description", "icon", "run", "port", "apis", "actions", "settings"
+        ):
             raise ValueError(f"{MANIFEST}: {key[:40]!r} is not known here.")
     if not text(data.get("name"), 48) or not slug(data["name"]):
         raise ValueError(f"{MANIFEST}: give a name of up to 48 characters.")
@@ -167,6 +260,8 @@ def manifest(source):
     if type(port) is not int or not 1024 <= port <= 65535 or port == API_PORT:
         raise ValueError(f"{MANIFEST}: choose a port from 1024 to 65535, except {API_PORT}.")
     data["apis"] = functions(data["apis"])
+    data["actions"] = buttons(data["actions"])
+    data["settings"] = preferences(data["settings"])
     if data["icon"] != "":
         try:
             inside(data["icon"])

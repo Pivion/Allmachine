@@ -14,8 +14,72 @@ async function cloudAppRequest(body,message){
   if(message!==undefined)await settings(message);
   return reply;
 }
-// One dialog for three things: the switch, a choice of desktops and deletion.
-function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,save}){
+// One field of an app's settings. A stored secret is never sent here, so an
+// empty field leaves it and a box beside it forgets it (null).
+function cloudAppField(field){
+  const input=el(field.type==="choice"?"select":"input");
+  const label=el("label",undefined,field.type==="switch"?"check":"");
+  const node=el("div");
+  let read=()=>input.value;
+  if(field.type==="switch"){
+    input.type="checkbox";input.checked=field.value;read=()=>input.checked;
+    label.append(input,field.label);
+  }else{
+    if(field.type==="choice")for(const option of field.options)input.add(new Option(option,option));
+    else input.type={number:"number",secret:"password"}[field.type]||"text";
+    if(field.type==="number"){input.step="any";input.required=true;read=()=>Number(input.value);}
+    input.value=field.value;
+    label.append(field.label,input);
+  }
+  node.append(label);
+  if(field.type==="secret"){
+    input.autocomplete="new-password";
+    if(field.stored){
+      input.placeholder="Stored. Leave empty to keep it";
+      const forget=el("label",undefined,"check"),box=el("input");
+      box.type="checkbox";
+      forget.append(box,"Forget the stored one");
+      node.append(forget);
+      read=()=>box.checked?null:input.value;
+    }
+  }
+  if(field.description)node.append(el("small",field.description));
+  return {key:field.key,node,read};
+}
+function cloudAppAge(seconds){
+  return seconds<60?"just now":seconds<3600?Math.floor(seconds/60)+" min ago":seconds<86400?Math.floor(seconds/3600)+" h ago":Math.floor(seconds/86400)+" d ago";
+}
+// The part of a card that is the app's own. It is set apart, so that nothing
+// in it can pass for a button or a notice of Allmachine.
+function cloudAppOwn(app){
+  const box=el("div",undefined,"app-own");
+  const card=app.card;
+  if(card?.info.length){
+    const list=el("dl");
+    for(const row of card.info)list.append(el("dt",row.label),el("dd",row.value));
+    box.append(list);
+  }
+  if(card?.status)box.append(el("span",card.status));
+  if(typeof card?.progress==="number"){
+    const bar=el("progress");
+    bar.max=100;bar.value=card.progress;
+    bar.setAttribute("aria-label","Progress of "+app.name);
+    box.append(bar);
+  }
+  if(box.children.length)box.append(el("small",cloudAppAge(card.age)));
+  if(app.status==="healthy"&&app.actions.length){
+    const row=el("div",undefined,"app-actions");
+    for(const action of app.actions)row.append(actionButton(action.label,async()=>{
+      if(action.confirm&&!await ask(app.name+" asks: "+action.confirm,action.label))return;
+      await cloudAppRequest({op:"action",id:app.id,action:action.id});
+    }));
+    box.append(row);
+  }
+  if(app.said)box.append(el("small",app.said.label+": "+(app.said.text||"done")));
+  return box.children.length?box:null;
+}
+// One dialog for the switch, a choice of desktops, an app's settings and deletion.
+function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,fields,save}){
   $("#cloudAppTitle").textContent=title;
   $("#cloudAppNote").textContent=note;
   $("#cloudAppConfirm").textContent=confirm;
@@ -36,7 +100,10 @@ function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,save
   $("#cloudAppDesktopsLabel").hidden=!boxes.length;
   $("#cloudAppDesktopsLabel").textContent=label||"";
   $("#cloudAppDesktops").replaceChildren(...boxes.map(item=>item.label));
-  cloudAppSave=()=>save({enabled:$("#cloudAppEnabled").checked,desktops:boxes.filter(item=>item.box.checked).map(item=>item.box.value),name:$("#cloudAppName").value});
+  const inputs=(fields||[]).map(cloudAppField);
+  $("#cloudAppFields").hidden=!inputs.length;
+  $("#cloudAppFields").replaceChildren(...inputs.map(item=>item.node));
+  cloudAppSave=()=>save({values:Object.fromEntries(inputs.map(item=>[item.key,item.read()])),enabled:$("#cloudAppEnabled").checked,desktops:boxes.filter(item=>item.box.checked).map(item=>item.box.value),name:$("#cloudAppName").value});
   cloudAppDialog.showModal();
 }
 $("#cloudAppCancel").onclick=()=>cloudAppDialog.close();
@@ -70,6 +137,11 @@ function cloudAppCard(app,desktops){
     confirm:"Save",label:"Desktops that may call them",desktops:desktops.filter(desktop=>desktop.id!==app.publisher),chosen:app.callers,
     save:({desktops})=>cloudAppRequest({op:"callers",id:app.id,desktops})
   })));
+  if(app.settings.length)menu.push(act("Settings",()=>cloudAppAsk({
+    title:"Settings of "+app.name,
+    note:"The app asks for these. It gets what you type here, secrets included.",
+    confirm:"Save",fields:app.settings,save:({values})=>cloudAppRequest({op:"settings",id:app.id,values})
+  })));
   menu.push(act("Delete",()=>cloudAppAsk({
     title:"Delete "+app.name+"?",note:"This removes the app, all its versions and the data it has saved. It cannot be undone.",
     confirm:"Delete permanently",name:app.name,save:({name})=>cloudAppRequest({op:"delete",id:app.id,confirm:name})
@@ -84,6 +156,8 @@ function cloudAppCard(app,desktops){
   if(app.description)card.append(line(app.description));
   card.append(line("Version "+app.version+(app.desktop?" · published by "+app.desktop:"")));
   if(app.apis.length)card.append(line("For agents: "+app.apis.map(item=>item.name).join(", ")));
+  const own=cloudAppOwn(app);
+  if(own)card.append(own);
   if(app.step)card.append(line(app.step));
   if(app.error)card.append(el("small",app.error,"app-error"));
   const actions=el("div",undefined,"controls");
@@ -91,14 +165,17 @@ function cloudAppCard(app,desktops){
     if(await ask(app.name+" was written by an agent in "+(app.desktop||"a cloud desktop")+", and nobody has checked its code. It runs in a container of its own, without network access and without your files. Later versions from that desktop install themselves. Start it?","Start"))await start();
   },"primary"));
   else if(idle)actions.append(act("Start",start,"primary"));
+  else if(app.url)actions.append(link("Open ↗",app.url,"primary"));
+  else if(!busy)actions.append(unavailable("Open","Apps need an address of their own. Set APP_URL on the Allmachine container."));
   if(actions.children.length)card.append(actions);
-  for(const node of card.querySelectorAll("button"))node.dataset.key="cloudapp:"+app.id+":"+(node.getAttribute("aria-label")||node.textContent);
+  for(const node of card.querySelectorAll("a,button"))node.dataset.key="cloudapp:"+app.id+":"+(node.getAttribute("aria-label")||node.textContent);
   return card;
 }
 function drawCloudApps(apps,model,desktops){
   $("#cloudAppsSetup").disabled=!model.supported&&!model.enabled;
   $("#cloudAppsHint").textContent=!model.supported?"The Allmachine manager on this host is older and cannot run apps. Update the server to use them.":
-    !model.enabled?"Agents can build small web apps that run here, each in a container of its own. This is off until you set it up.":"";
+    !model.enabled?"Agents can build small web apps that run here, each in a container of its own. This is off until you set it up.":
+    !model.address?"Apps cannot be opened in the browser yet: set APP_URL on the Allmachine container, such as https://allmachine-app-*.example.com. Agents can already use their functions.":"";
   $("#cloudAppsHint").hidden=!$("#cloudAppsHint").textContent;
   sync($("#cloudApps"),model.enabled?apps:[],app=>app.id,app=>JSON.stringify([app,desktops.map(d=>[d.id,d.name])]),app=>cloudAppCard(app,desktops),
     model.enabled?model.publishers.length?"No apps yet. Ask an agent in a desktop that may publish to build one with allmachine app.":"No desktop may publish yet. Choose some under Set up.":"");

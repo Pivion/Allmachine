@@ -200,6 +200,32 @@ async def call(app, origin, sid, method, action, body):
     return dict(status=result["status"], data=data)
 
 
+async def converse(path, handle):
+    """Stay connected to a relay inside a container and answer what it passes on."""
+    while True:
+        writer = None
+        try:
+            reader, writer = await asyncio.open_unix_connection(str(path), limit=LIMIT)
+            while line := await reader.readline():
+                try:
+                    request = json.loads(line)
+                except (ValueError, RecursionError):
+                    request = None
+                try:
+                    reply = await handle(request)
+                except Exception as exc:
+                    print("Control request failed", type(exc).__name__, flush=True)
+                    reply = dict(status=500, data=dict(error="Request failed."))
+                writer.write(json.dumps(reply).encode() + b"\n")
+                await writer.drain()
+        except (OSError, ValueError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            if writer:
+                writer.close()
+        await asyncio.sleep(3)
+
+
 class Control:
     def __init__(self, app, accounts, sites, desktops):
         self.app = app
@@ -408,31 +434,7 @@ class Control:
 
     async def serve(self, key):
         """Stay connected to one desktop's relay and answer its requests."""
-        path = BUS / key / "control.sock"
-        while True:
-            writer = None
-            try:
-                reader, writer = await asyncio.open_unix_connection(
-                    str(path), limit=LIMIT
-                )
-                while line := await reader.readline():
-                    try:
-                        request = json.loads(line)
-                    except ValueError:
-                        request = None
-                    try:
-                        reply = await self.handle(key, request)
-                    except Exception as exc:
-                        print("Control request failed", type(exc).__name__, flush=True)
-                        reply = dict(status=500, data=dict(error="Request failed."))
-                    writer.write(json.dumps(reply).encode() + b"\n")
-                    await writer.drain()
-            except (OSError, ValueError, asyncio.IncompleteReadError):
-                pass
-            finally:
-                if writer:
-                    writer.close()
-            await asyncio.sleep(3)
+        await converse(BUS / key / "control.sock", lambda request: self.handle(key, request))
 
     def changed(self):
         """Desktops whose control level differs from the last look."""

@@ -51,6 +51,26 @@ An app can offer functions to agents, who call them with allmachine apis. Add:
                              "required": true, "description": "Which room"}}}
   ]
 
+It can also shape its own card in the dashboard. In the manifest, up to 4
+buttons and 20 settings:
+
+  "actions": [{"id": "measure", "label": "Measure now", "confirm": "Now?"}],
+  "settings": [{"key": "unit", "label": "Unit", "type": "choice",
+                "options": ["C", "F"], "default": "C"},
+               {"key": "token", "label": "Sensor token", "type": "secret"}]
+
+A button arrives as POST /_allmachine/action with {"action": "measure"}; answer
+200 with one line of text. Changed settings are announced with POST
+/_allmachine/settings. The app calls Allmachine at the address in
+ALLMACHINE_API: GET /v1/settings returns the values, and POST /v1/card shows
+{"info": [{"label": "Hall", "value": "21.5 C"}], "status": "Two sensors",
+"progress": 40} on the card. All three are optional, all is plain text.
+
+Requests from Allmachine carry the header X-Allmachine-Caller, which a browser
+cannot send. In the browser the app has an address of its own and is served
+from the root of it. Its pages can load and call only that address, so bundle
+scripts, fonts and styles with the app instead of using a CDN.
+
 A parameter's type is text, number, switch or choice. A call arrives as
 POST /_allmachine/api/check_temperature with the values as a JSON object.
 Answer 200 with JSON or text, or another code with the reason.

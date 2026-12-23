@@ -26,10 +26,54 @@ TICKET_SECONDS = 60
 ENTERED = "_am"
 
 
-class Desktop:
-    def __init__(self, accounts, sites, password, managed=None):
-        self.managed = managed
+class Handover:
+    """Single-use tickets that take a signed-in browser to another address.
+
+    place says what a ticket and the session it becomes are good for.
+    """
+
+    def __init__(self, accounts):
         self.accounts = accounts
+        # Tickets and sessions live in memory: a dashboard restart ends them
+        # and the browser is sent through the dashboard again.
+        self.lock = threading.Lock()
+        self.tickets = {}
+        self.sessions = {}
+
+    def issue(self, session, place=""):
+        """A single-use ticket for the browser that holds this dashboard session."""
+        now = time.monotonic()
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
+            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
+            self.tickets[digest(token)] = (now + TICKET_SECONDS, digest(session), place)
+        return token
+
+    def redeem(self, token, lifetime, place=""):
+        """Exchange a ticket for a session at the other address. Returns its cookie value."""
+        with self.lock:
+            entry = self.tickets.pop(digest(token), None) if token else None
+            if not entry or entry[0] <= time.monotonic() or entry[2] != place:
+                return None
+            value = secrets.token_urlsafe(32)
+            # Tied to the dashboard session: signing out there ends it here.
+            self.sessions[digest(value)] = (entry[1], time.monotonic() + lifetime, place)
+        return value
+
+    def holder(self, cookie, place=""):
+        """Whose dashboard session this cookie stands for, if it still does."""
+        with self.lock:
+            entry = self.sessions.get(digest(cookie)) if cookie else None
+        if not entry or entry[1] <= time.monotonic() or entry[2] != place:
+            return None
+        return self.accounts.session_user(entry[0])
+
+
+class Desktop(Handover):
+    def __init__(self, accounts, sites, password, managed=None):
+        super().__init__(accounts)
+        self.managed = managed
         self.sites = sites
         # The internal Selkies listener always expects the primary origin.
         auth = base64.b64encode(("ubuntu:" + password).encode()).decode()
@@ -39,43 +83,13 @@ class Desktop:
             "Origin": sites.public.origin,
         }
         self.base = "http://127.0.0.1:8080"
-        # Tickets and desktop-address sessions live in memory: a dashboard
-        # restart ends them and the browser is sent through the dashboard again.
-        self.lock = threading.Lock()
-        self.tickets = {}
-        self.sessions = {}
-
-    def issue(self, session):
-        """A single-use ticket for the browser that holds this dashboard session."""
-        now = time.monotonic()
-        token = secrets.token_urlsafe(32)
-        with self.lock:
-            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
-            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
-            self.tickets[digest(token)] = (now + TICKET_SECONDS, digest(session))
-        return token
-
-    def redeem(self, token, lifetime):
-        """Exchange a ticket for a desktop-address session. Returns its cookie value."""
-        with self.lock:
-            entry = self.tickets.pop(digest(token), None) if token else None
-            if not entry or entry[0] <= time.monotonic():
-                return None
-            value = secrets.token_urlsafe(32)
-            # Tied to the dashboard session: signing out there ends it here.
-            self.sessions[digest(value)] = (entry[1], time.monotonic() + lifetime)
-        return value
 
     def user(self, conn):
         site = conn.state.site
         cookie = conn.cookies.get(site.cookie, "")
         if not site.desktop:
             return self.accounts.user(cookie)
-        with self.lock:
-            entry = self.sessions.get(digest(cookie)) if cookie else None
-        if not entry or entry[1] <= time.monotonic():
-            return None
-        return self.accounts.session_user(entry[0])
+        return self.holder(cookie)
 
     def target(self, conn):
         return conn.path_params.get("desk", "main")

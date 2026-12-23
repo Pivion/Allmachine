@@ -63,6 +63,7 @@ class Layout(unittest.TestCase):
             "HTTPS_PORT=9443",
             "DESKTOP_PORT=9444",
             "DESKTOP_URL=https://work.example.com:8443",
+            "APP_URL=https://app-*.example.com",
             "GPU_DEVICES=/dev/dri/renderD128",
             "PROXY_NETWORK=proxy_default",
             "TZ=Europe/Vilnius",
@@ -94,6 +95,7 @@ class Layout(unittest.TestCase):
             "DESKTOP_HTTPS_PORT=9444",
             "LAN_HTTP_PORT=9000",
             "DESKTOP_URL=https://work.example.com:8443",
+            "APP_URL=https://app-*.example.com",
             "TZ=Europe/Vilnius",
         ):
             self.assertIn(item, payload["Env"])
@@ -132,6 +134,8 @@ class Layout(unittest.TestCase):
             "DESKTOP_PORT=8791",
             "DESKTOP_URL=http://work.example.com:8443",
             "DESKTOP_URL=https://work.example.com/path",
+            "APP_URL=http://app-*.example.com",
+            "APP_URL=https://apps.example.com",
             "HTTP_PORT=80 --privileged",
             "PGID=0",
             "PGID=abc",

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from starlette.exceptions import HTTPException
 
 from .accounts import SESSION_SECONDS, transaction
+from .app_spec import app_pattern, valid_app
 from .common import label, private_ipv4, web_url
 
 
@@ -18,6 +19,8 @@ class Site:
     # The address cloud desktops are streamed from. It serves nothing else,
     # so a page from inside a desktop never runs with the dashboard's origin.
     desktop: bool = False
+    # The ID of the cloud app this address belongs to. All of it is the app's.
+    app: str = ""
 
     @property
     def secure(self):
@@ -25,6 +28,8 @@ class Site:
 
     @property
     def cookie(self):
+        if self.app:
+            return "__Host-allmachine-app" if self.secure else "allmachine-app"
         if self.desktop:
             return "__Host-allmachine-desktop" if self.secure else "allmachine-desktop"
         return "__Host-allmachine" if self.secure else "allmachine-session"
@@ -146,6 +151,7 @@ class Sites:
         desktop_url=None,
         desktop_tls_port=None,
         http_port=8790,
+        app_url=None,
     ):
         self.path = path
         self.lock = threading.Lock()
@@ -153,6 +159,7 @@ class Sites:
         self.public_host = urlsplit(public_url).netloc
         self.lan = self.direct = None
         self.desk = self.desk_direct = None
+        self.apps = app_pattern(app_url) if app_url else None
         if desktop_url:
             if urlsplit(desktop_url).netloc == self.public_host:
                 raise ValueError("DESKTOP_URL must differ from PUBLIC_URL in host or port.")
@@ -342,8 +349,23 @@ class Sites:
         """The dashboard address that belongs to a desktop address."""
         return self.direct if site == self.desk_direct else Site(self.network["primary"])
 
+    def app_site(self, key):
+        """The address of one cloud app, where this installation has any."""
+        return Site(self.apps.replace("*", key), app=key) if self.apps else None
+
+    def app_of(self, hosts):
+        """The cloud app that is asked for by this host name."""
+        if not self.apps or len(hosts) != 1:
+            return None
+        before, after = self.apps.removeprefix("https://").split("*")
+        host = hosts[0].lower()
+        key = host[len(before) : len(host) - len(after)]
+        return self.app_site(key) if valid_app(key) and host == before + key + after else None
+
     def resolve(self, conn):
         hosts = conn.headers.getlist("host")
+        if app := self.app_of(hosts):
+            return app
         network = self.network
         tls = conn.scope["scheme"] in ("https", "wss")
         if self.desk and hosts == [urlsplit(self.desk.origin).netloc]:

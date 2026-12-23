@@ -437,7 +437,8 @@ test("the Hermes responder preset keeps the command and hides app notes", () => 
 });
 
 const APP = {id: "a1", name: "<b>Board</b>", description: "<img src=x>", desktop: "Dev", publisher: "main", version: 2,
-  status: "healthy", step: "", error: "", outdated: false, icon: "", apis: [{name: "check"}], callers: []};
+  status: "healthy", step: "", error: "", outdated: false, icon: "", url: "/api/app-open?id=a1",
+  apis: [{name: "check"}], callers: [], card: null, said: null, actions: [], settings: []};
 const DESKTOPS = [{id: "main", name: "Dev"}, {id: "d1", name: "Other"}];
 const appPage = () => page("app.js", "admin.js", "desktops.js", "apps.js");
 const button = (node, label) => node.querySelectorAll("button").find(item => item.textContent === label);
@@ -481,4 +482,63 @@ test("deleting an app sends the name that was typed", async () => {
   web.$("#cloudAppForm").onsubmit({preventDefault() {}});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(web.sent[0].body.confirm, "wrong");
+});
+
+test("an app's own part of its card is text, and set apart from Allmachine's", () => {
+  const card = appPage().run("cloudAppCard")({...APP, actions: [{id: "go", label: "Delete", confirm: ""}], said: {label: "Go", text: "<i>ok</i>"},
+    card: {info: [{label: "Hall", value: "<a href=x>21</a>"}], status: "Fine", progress: 40, age: 130}}, DESKTOPS);
+  const own = card.querySelector(".app-own");
+  assert.match(own.textContent, /Hall<a href=x>21<\/a>Fine2 min ago/);
+  assert.equal(own.querySelectorAll("a").length + own.querySelectorAll("i").length, 0);
+  assert.equal(own.querySelector("progress").value, 40);
+  // A button the app calls Delete is in its own part, not among the real ones.
+  assert.ok(button(own, "Delete"));
+  assert.equal(card.querySelector(".menu").querySelectorAll("button").filter(item => item.textContent === "Delete").length, 1);
+});
+
+test("a button of an app asks its question first", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")({...APP, actions: [{id: "go", label: "Measure", confirm: "Now?"}]}, DESKTOPS);
+  web.run("ask=async message=>{globalThis.asked=message;return false;}");
+  await button(card, "Measure").onclick();
+  assert.equal(web.run("asked"), "<b>Board</b> asks: Now?");
+  assert.equal(web.sent.length, 0);
+  web.run("ask=async()=>true");
+  web.reply(200, {said: "ok"});
+  await button(card, "Measure").onclick();
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "action", id: "a1", action: "go"}));
+});
+
+test("settings are sent with their types, and a stored secret stays unless forgotten", async () => {
+  const web = appPage();
+  const settings = [
+    {key: "every", label: "Minutes", type: "number", value: 5, description: ""},
+    {key: "loud", label: "Loud", type: "switch", value: true, description: ""},
+    {key: "token", label: "Token", type: "secret", value: "", stored: true, description: "From the sensor"},
+  ];
+  const open = () => button(web.run("cloudAppCard")({...APP, settings}, DESKTOPS), "Settings").onclick();
+  const send = async () => {
+    web.reply(200, {id: "a1"});
+    web.$("#cloudAppForm").onsubmit({preventDefault() {}});
+    await new Promise(resolve => setImmediate(resolve));
+    return web.sent.filter(item => item.body?.op === "settings").at(-1).body.values;
+  };
+  await open();
+  const inputs = web.$("#cloudAppFields").querySelectorAll("input");
+  assert.equal(inputs[2].type, "password");
+  inputs[0].value = "7";
+  assert.equal(JSON.stringify(await send()), JSON.stringify({every: 7, loud: true, token: ""}));
+  await open();
+  web.$("#cloudAppFields").querySelectorAll("input")[3].checked = true;
+  assert.equal((await send()).token, null);
+});
+
+test("an app is opened at its address, or the card says what is missing", () => {
+  const web = appPage();
+  const link = web.run("cloudAppCard")(APP, DESKTOPS).querySelector("a");
+  assert.equal(link.href, "/api/app-open?id=a1");
+  assert.equal(link.rel, "noopener noreferrer");
+  const without = button(web.run("cloudAppCard")({...APP, url: ""}, DESKTOPS), "Open");
+  assert.equal(without.disabled, true);
+  assert.match(without.title, /APP_URL/);
 });

@@ -12,6 +12,8 @@ import hashlib
 import json
 import re
 
+from allmachine.app_spec import app_pattern
+
 CONFIG = "/config"
 ROLE = "lt.allmachine.role"
 SPEC = "lt.allmachine.spec"
@@ -141,6 +143,9 @@ def settings(me):
         raise ValueError(
             "DESKTOP_URL must be an https address without a path that differs from PUBLIC_URL in host or port."
         )
+    apps = env.get("APP_URL", "")
+    if apps:
+        apps = app_pattern(apps)
     account = env.get("DEV_ACCOUNT", "")
     if account and not re.fullmatch(
         r"[a-zA-Z0-9][a-zA-Z0-9_.-]{1,39}:[^\x00-\x1f]{12,256}", account
@@ -150,6 +155,7 @@ def settings(me):
         )
     return dict(
         account=account,
+        apps=apps,
         desktop=desktop,
         desktops=desktops,
         public=public,
@@ -287,6 +293,8 @@ def dashboard(project, image, me, name, shares=()):
         PROJECT_GID=values["gid"],
         MACHINE_FOLDERS="1" if values["folders"] else "0",
     )
+    if values["apps"]:
+        env["APP_URL"] = values["apps"]
     if values["zone"]:
         env["TZ"] = values["zone"]
     if values["account"]:

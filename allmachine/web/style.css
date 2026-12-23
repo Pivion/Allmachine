@@ -347,6 +347,16 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 [data-theme=dark] .card .app-error{color:#ffb4a8}
 #cloudAppForm{margin:0;padding:0;border:0;background:none;max-width:none}
 #cloudAppDesktops{display:grid;gap:8px}
+#cloudAppFields{display:grid;gap:14px}
+#cloudAppFields>div{display:grid;gap:6px}
+.app-own{display:grid;gap:7px;margin-top:4px;padding:10px 12px;border-radius:9px;background:#f2f6f4;font-size:13px}
+[data-theme=dark] .app-own{background:var(--field)}
+.app-own dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0}
+.app-own dt{color:var(--quiet)}
+.app-own dd{margin:0;text-align:right;font-weight:550}
+.app-own progress{width:100%;height:7px;accent-color:var(--accent)}
+.app-actions{display:flex;flex-wrap:wrap;gap:7px}
+.app-actions button{font-size:13px;padding:6px 11px}
 .folder{flex:none;width:17px;height:13px;border-radius:3px;clip-path:polygon(0 0,40% 0,55% 22%,100% 22%,100% 100%,0 100%);background:var(--accent);opacity:.75}
 .job .job-place{display:block;margin-top:3px}
 [data-theme=dark] .card{background:var(--panel);border-color:#3c5851}

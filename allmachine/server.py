@@ -35,6 +35,7 @@ from .accounts import (
     digest,
     transaction,
 )
+from .app_proxy import AppProxy
 from .apps import Apps
 from .chat import IMAGE, Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
@@ -376,6 +377,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         config.get("desktop_url") or None,
         config.get("desktop_port", 8792) if cert else None,
         http_port=config.get("http_port", 8790),
+        app_url=config.get("app_url") or None,
     )
     # Plain HTTP is accepted for administration only from the host itself.
     local_origins = tuple(
@@ -540,6 +542,9 @@ rm -f "$f"
         if managed and not demo
         else None
     )
+    app_proxy = AppProxy(accounts, sites, apps) if apps else None
+    if apps:
+        apps.address = lambda: bool(sites.apps)
 
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
@@ -788,6 +793,14 @@ rm -f "$f"
             and sites.permits("desktop_access", user)
         )
         if request.method == "GET":
+            if action == "app-open" and apps:
+                key = request.query_params.get("id", "")
+                if not sites.apps:
+                    raise HTTPException(404)
+                if not apps.opens(key, user):
+                    # Signed out, or not for this account: the dashboard says so.
+                    return RedirectResponse("/", 303)
+                return RedirectResponse(app_proxy.link(sid, key), 303)
             if not user:
                 raise HTTPException(401)
             if action == "chat" and not demo:
@@ -1493,7 +1506,7 @@ rm -f "$f"
                 # whatever control level the desktop that asks was given.
                 raise HTTPException(403, "A person has to do this on the dashboard.")
             try:
-                return JSONResponse(await run_in_threadpool(apps.person, body))
+                return JSONResponse(await run_in_threadpool(apps.person, body, user["name"]))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
         if action == "graphics" and graphics:
@@ -1656,6 +1669,7 @@ rm -f "$f"
         control["channel"].proxmox = proxmox
         control["channel"].apps = app.state.apps = apps
         app.state.abilities = abilities
+        app.state.sites = sites
         control["channel"].registration = guest_registration
         app.state.proxmox = proxmox
 
@@ -1728,6 +1742,15 @@ rm -f "$f"
                 conn = HTTPConnection(scope)
                 site = sites.resolve(conn)
                 path = scope["path"]
+                if site and site.app:
+                    # All of this address is the app's, whatever the path.
+                    if app_proxy:
+                        await app_proxy(scope, receive, send, site)
+                    elif scope["type"] == "websocket":
+                        await send({"type": "websocket.close", "code": 1008})
+                    else:
+                        await Response(status_code=404)(scope, receive, send)
+                    return
                 problem = protocol_problem(conn.headers.get(PROTOCOL_HEADER), path)
                 if problem:
                     if scope["type"] == "websocket":

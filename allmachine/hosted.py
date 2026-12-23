@@ -38,6 +38,7 @@ async def serve(app, tls):
         # Keep a reference: the loop holds tasks only weakly.
         app.state.control_task = asyncio.create_task(app.state.control.run())
         app.state.apps.start()
+        app.state.apps_task = asyncio.create_task(app.state.apps.run_channels())
     servers = [Listener(uvicorn.Config(app, port=8790, **options))]
     if tls:
         servers.append(Listener(uvicorn.Config(app, port=8791, **options, **tls)))
@@ -81,6 +82,7 @@ def main():
         desktop_port=int(os.environ.get("DESKTOP_HTTPS_PORT", "8792")),
         http_port=int(os.environ.get("LAN_HTTP_PORT", "8790")),
         desktop_url=os.environ.get("DESKTOP_URL", ""),
+        app_url=os.environ.get("APP_URL", ""),
         project_gid=int(os.environ.get("PROJECT_GID", "1000")),
         bind_address=os.environ.get("BIND_ADDRESS", "127.0.0.1"),
         machines=machines,

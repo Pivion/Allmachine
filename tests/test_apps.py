@@ -68,13 +68,15 @@ class Manifest(unittest.TestCase):
 
     def test_a_complete_manifest_is_kept_as_written(self):
         room = dict(type="choice", options=["hall", "attic"], required=True, description="Where")
-        full = dict(MANIFEST, icon="art/icon.png", apis=[api(room=room)])
+        full = dict(MANIFEST, icon="art/icon.png", apis=[api(room=room)], actions=[
+            dict(id="go", label="Go", confirm="Really?")], settings=[
+            dict(key="unit", label="Unit", type="choice", options=["C", "F"], default="C", description="")])
         self.assertEqual(app_spec.manifest(json.dumps(full)), full)
 
     def test_what_can_be_left_out_gets_a_value(self):
         short = dict(name="A", run=["./app"], port=8000)
         self.assertEqual(
-            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="", apis=[])
+            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="", apis=[], actions=[], settings=[])
         )
 
     def test_a_manifest_says_what_is_wrong(self):
@@ -98,6 +100,16 @@ class Manifest(unittest.TestCase):
             (dict(icon="/icon.png"), "icon"),
             (dict(privileged=True), "privileged"),
             (dict(name="- -"), "name"),
+            (dict(actions=[dict(id="go", label="Go")] * 2), "twice"),
+            (dict(actions=[dict(id=f"a{i}", label="Go") for i in range(5)]), "actions"),
+            (dict(actions=[dict(id="Go", label="Go")]), "Go"),
+            (dict(actions=[dict(id="go", label="x" * 31)]), "label"),
+            (dict(actions=[dict(id="go", label="Go", confirm=1)]), "confirm"),
+            (dict(settings=[dict(key="a", label="A", type="file")]), "type"),
+            (dict(settings=[dict(key="a", label="A", type="number", default="1")]), "default"),
+            (dict(settings=[dict(key="a", label="A", type="secret", default="x")]), "default"),
+            (dict(settings=[dict(key="a", label="A", type="choice")]), "options"),
+            (dict(settings=[dict(key=f"a{i}", label="A", type="text") for i in range(21)]), "settings"),
             (dict(apis={}), "apis"),
             (dict(apis=[dict(name="Check", description="x")]), "Check"),
             (dict(apis=[dict(name="a", description="")]), "description"),
@@ -200,6 +212,8 @@ class Bundle(unittest.TestCase):
 
 
 class Dashboard(unittest.TestCase):
+    CONFIG = {}
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -243,7 +257,10 @@ class Dashboard(unittest.TestCase):
             patch.object(self.d, "start"),
         ):
             self.app = create_app(
-                dict(url=URL, managed_desktops=True, graphics=gpu, storage={"local": str(base)}),
+                dict(
+                    url=URL, managed_desktops=True, graphics=gpu,
+                    storage={"local": str(base)}, **self.CONFIG,
+                ),
                 self.path,
                 setup_token="example-token",
             )
@@ -672,12 +689,123 @@ class Functions(Dashboard):
         self.assertEqual(self.publish(manifest=dict(self.WEATHER, name="weather  station"))["id"], self.key)
 
 
+class Card(Functions):
+    """What an app puts on its own card, over its own channel."""
+
+    WEATHER = dict(
+        Functions.WEATHER,
+        actions=[dict(id="measure", label="Measure now", confirm="Now?")],
+        settings=[
+            dict(key="unit", label="Unit", type="choice", options=["C", "F"], default="C"),
+            dict(key="every", label="Minutes", type="number", default=5),
+            dict(key="loud", label="Loud", type="switch"),
+            dict(key="token", label="Sensor token", type="secret"),
+        ],
+    )
+
+    def say(self, function, body=None, status=200, key=None):
+        """What the app sends to http://127.0.0.1:8099/v1/FUNCTION."""
+        reply = self.apps.from_app(key or self.key, dict(function=function, body=body))
+        self.assertEqual(reply["status"], status, reply)
+        return reply["data"]
+
+    def app_card(self):
+        return next(a for a in self.shown() if a["id"] == self.key)
+
+    def test_an_app_shows_information_on_its_card(self):
+        info = [dict(label="Hall", value="21.5 °C"), dict(label="Attic", value="17 °C")]
+        self.say("card", dict(info=info, status="Two sensors", progress=40))
+        card = self.app_card()["card"]
+        self.assertEqual((card["info"], card["status"], card["progress"]), (info, "Two sensors", 40))
+        self.assertLess(card["age"], 5)
+        self.say("card", {})
+        self.assertEqual(self.app_card()["card"]["info"], [])
+
+    def test_a_card_takes_only_short_plain_lines(self):
+        for bad in (
+            [], None, dict(html="<b>"), dict(info="x"), dict(info=[dict(label="a")]),
+            dict(info=[dict(label="a", value=1)]), dict(info=[dict(label="a", value="b")] * 7),
+            dict(info=[dict(label="a\nb", value="c")]), dict(status="x" * 121),
+            dict(progress=101), dict(progress=True), dict(info=[dict(label="a", value="b", link="c")]),
+        ):  # fmt: skip
+            self.say("card", bad, 400)
+        self.assertIsNone(self.app_card()["card"])
+
+    def test_the_card_is_cleared_when_the_app_stops(self):
+        self.say("card", dict(status="here"))
+        self.post("apps", dict(op="stop", id=self.key))
+        self.settle()
+        self.assertIsNone(self.app_card()["card"])
+
+    def test_anything_else_is_refused(self):
+        for function in ("machines.read", "commands.run", "state", "", None, 5):
+            self.say(function, {}, 403)
+        self.say("card", dict(status="x"), 403, key="a" + "9" * 16)
+        for request in (None, [], "x"):
+            self.assertEqual(self.apps.from_app(self.key, request)["status"], 403)
+
+    def test_a_button_reaches_the_app_and_its_answer_comes_back(self):
+        self.answer = (200, b"Measured.\x1b[2J\nSecond line")
+        press = dict(op="action", id=self.key, action="measure")
+        self.assertEqual(self.post("apps", press).json()["said"], "Measured.[2J Second line")
+        path, body, headers = self.seen[0]
+        self.assertEqual((path, body), ("/_allmachine/action", dict(action="measure")))
+        self.assertEqual(headers["X-Allmachine-Caller"], "person:owner")
+        self.answer = (500, b"Sensor unplugged")
+        self.assertIn("Sensor unplugged", self.post("apps", press, 400).text)
+        self.post("apps", dict(press, action="erase"), 400)
+        self.assertEqual(len(self.seen), 2)
+
+    def test_settings_are_checked_kept_and_told_to_the_app(self):
+        self.assertEqual(self.say("settings"), dict(unit="C", every=5, loud=False, token=""))
+        change = dict(op="settings", id=self.key)
+        values = dict(unit="F", every=10, loud=True, token="s3cret-value")
+        self.post("apps", dict(change, values=values))
+        self.assertEqual(self.say("settings"), values)
+        self.assertEqual(self.seen[-1][:2], ("/_allmachine/settings", {}))
+        # A secret goes to the app and to nobody else.
+        for reply in (self.c.get("/api/state"), self.c.get("/api/settings")):
+            self.assertNotIn("s3cret-value", reply.text)
+        self.assertNotIn("s3cret-value", json.dumps(self.desk("status")))
+        token = self.app_card()["settings"][3]
+        self.assertEqual((token["value"], token["stored"]), ("", True))
+        # Left empty it stays; null forgets it.
+        self.post("apps", dict(change, values=dict(values, token="")))
+        self.assertEqual(self.say("settings")["token"], "s3cret-value")
+        self.post("apps", dict(change, values=dict(values, token=None)))
+        self.assertEqual(self.say("settings")["token"], "")
+        for bad in (
+            dict(values, unit="K"), dict(values, every="10"), dict(values, every=float(10**40)),
+            dict(values, loud="yes"), dict(values, extra=1), dict(unit="C"), None,
+            dict(values, token="x" * 5000),
+        ):  # fmt: skip
+            self.post("apps", dict(change, values=bad), 400)
+
+    def test_settings_of_a_new_version_keep_what_still_fits(self):
+        values = dict(unit="F", every=10, loud=True, token="s3cret-value")
+        self.post("apps", dict(op="settings", id=self.key, values=values))
+        fields = [
+            dict(key="unit", label="Unit", type="choice", options=["C", "K"], default="K"),
+            dict(key="every", label="Minutes", type="number", default=5),
+            # A secret is not shown because a later version calls it a text.
+            dict(key="token", label="Token", type="text"),
+        ]
+        self.publish(manifest=dict(self.WEATHER, settings=fields))
+        self.assertEqual(self.say("settings"), dict(unit="K", every=10, token=""))
+        self.assertNotIn("s3cret-value", self.c.get("/api/state").text)
+
+    def test_a_desktop_changes_no_settings_and_presses_no_button(self):
+        for op in ("settings", "action"):
+            self.desk(op, code=400, id=self.key, name="Weather Station", action="measure", values={})
+        self.assertEqual(self.seen, [])
+
+
 def load_tests(loader, standard, pattern):
     """Functions inherits the fixture of Dashboard, not its tests."""
     suite = unittest.TestSuite()
-    for case in (Manifest, Bundle, Dashboard, Functions):
+    for case in (Manifest, Bundle, Dashboard, Functions, Card):
         for name in loader.getTestCaseNames(case):
-            if case is not Functions or name not in dir(Dashboard):
+            if not any(name in dir(base) for base in case.__mro__[1:]):
                 suite.addTest(case(name))
     return suite
 

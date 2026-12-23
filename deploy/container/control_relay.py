@@ -63,7 +63,8 @@ class Relay:
             if old:
                 old.close()
 
-    def start(self):
+    def listen(self):
+        """Open the socket the dashboard connects to."""
         self.upstream_path.unlink(missing_ok=True)
         upstream = socket.socket(socket.AF_UNIX)
         upstream.bind(str(self.upstream_path))
@@ -73,6 +74,9 @@ class Relay:
         threading.Thread(
             target=self.accept_dashboard, args=(upstream,), daemon=True
         ).start()
+
+    def start(self):
+        self.listen()
         relay = self
 
         class Client(socketserver.StreamRequestHandler):

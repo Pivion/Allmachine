@@ -6,6 +6,7 @@ services:
     environment:
       - PUBLIC_URL=https://allmachine.example.com #optional
       - DESKTOP_URL=https://allmachine.example.com:8443 #optional
+      - APP_URL=https://allmachine-app-*.example.com #optional
       - LAN_IP=192.168.1.20 #optional
       - PGID=1000 #optional
       - TZ=Etc/UTC #optional

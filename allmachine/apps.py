@@ -343,7 +343,7 @@ class Apps:
             raise Refused(403, error="chat_off", detail=CHAT_OFF)
         if function == "internet":
             # The address says it, so that an app does not have to twice.
-            body = dict(body, host=asked_host(body.get("url")))
+            body = dict(body, host=asked_host(body.get("url")) or body.get("host"))
         item = self.held(key, function, body)
         if function == "chat.post" and re.search(r"@[\w.-]", str(body.get("text"))):
             # Stricter than what a responder takes for a mention, so that it

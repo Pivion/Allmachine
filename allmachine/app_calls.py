@@ -188,13 +188,11 @@ def reach(host):
 
 
 def asked_host(url):
+    """The host an address names, or None. What else is wrong with it, fetch says."""
     try:
-        host = urlsplit(url).hostname if isinstance(url, str) else None
+        return urlsplit(url).hostname if isinstance(url, str) else None
     except ValueError:
-        host = None
-    if not host:
-        raise ValueError("Send the address as url, such as https://api.example.com/.")
-    return host
+        return None
 
 
 def fetch(host, body):

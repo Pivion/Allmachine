@@ -25,6 +25,7 @@ from allmachine.desktop_spec import (
 )
 
 from . import single
+from .app_control import AppControl
 
 PROJECT = "com.docker.compose.project"
 SERVICE = "com.docker.compose.service"
@@ -72,6 +73,43 @@ def engine(method, path, body=None, *, missing=False):
         return json.loads(raw) if raw else {}
     finally:
         conn.close()
+
+
+def transfer(method, path, body=None, size=0):
+    """What is not JSON: an app's archive on its way in, its output on the way out."""
+    conn = LocalEngine("localhost")
+    try:
+        headers = {}
+        if body is not None:
+            headers = {"Content-Type": "application/x-tar", "Content-Length": str(size)}
+            conn.connect()
+            # Docker answers once everything is unpacked.
+            conn.sock.settimeout(300)
+        conn.request(method, API + path, body and Portion(body, size), headers)
+        response = conn.getresponse()
+        raw = response.read(4 * 1024 * 1024)
+        if response.status != 200:
+            print("Docker", method, path.split("?")[0], response.status, raw[:320], flush=True)
+            raise RuntimeError(
+                f"Docker returned {response.status}. Check the manager logs."
+            )
+        return raw
+    finally:
+        conn.close()
+
+
+class Portion:
+    """The next size bytes of a stream, for a request that sends them on."""
+
+    def __init__(self, stream, size):
+        self.stream, self.left = stream, size
+
+    def read(self, limit=65536):
+        data = self.stream.read(min(limit, self.left)) if self.left else b""
+        if self.left and not data:
+            raise RuntimeError("The app did not arrive whole. Publish it again.")
+        self.left -= len(data)
+        return data
 
 
 def series(labels):
@@ -386,6 +424,9 @@ class Controller:
             self.warnings = []
         self.profile = json.dumps(
             json.loads(PROFILE.read_text()), separators=(",", ":")
+        )
+        self.apps = AppControl(
+            self.project, self.image, self.bus, BUS, engine, transfer
         )
 
     def dashboard(self):
@@ -766,9 +807,11 @@ class Controller:
         print("Update started", flush=True)
         return result
 
-    def perform(self, request):
+    def perform(self, request, stream=None):
         if not isinstance(request, dict):
             raise ValueError("Invalid desktop request.")
+        if str(request.get("op")).startswith("app-"):
+            return self.apps.perform(request, stream)
         if request.get("op") == "deploy" and set(request) == {"op", "commit"}:
             return self.deploy(request["commit"])
         if request.get("op") == "update" and set(request) == {
@@ -784,6 +827,8 @@ class Controller:
                 deploy=bool(os.environ.get("SELF_DEPLOY_SOURCE", "")),
                 # This manager changes CPU and memory limits of a desktop in place.
                 limits=True,
+                # It runs cloud apps.
+                apps=True,
                 single=self.single,
                 warnings=self.warnings,
                 nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",
@@ -963,10 +1008,13 @@ def serve():
                     continue
                 try:
                     peer.settimeout(5)
-                    raw = peer.makefile("rb").readline(8193)
+                    stream = peer.makefile("rb")
+                    raw = stream.readline(8193)
                     if len(raw) > 8192:
                         continue
-                    result = {"result": controller.perform(json.loads(raw))}
+                    # An app's archive follows its request on the same connection.
+                    peer.settimeout(60)
+                    result = {"result": controller.perform(json.loads(raw), stream)}
                 except (ValueError, RuntimeError) as exc:
                     result = {"error": str(exc)[:155]}
                 except Exception as exc:

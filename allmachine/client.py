@@ -3518,7 +3518,8 @@ class WindowsScreen:
         self.held = set()
         # Where the viewer last put the pointer. Anywhere else it was moved here.
         self.at, self.moving = None, threading.Lock()
-        self.shape = None  # the pointer whose shape was last told
+        self.shape = 0  # the pointer whose shape was last told, None when hidden
+        self.asleep = False  # Windows hides it until a mouse moves, as after a touch
         self.canvas = None  # what the screen is copied into, kept between pictures
 
     def size(self):
@@ -3577,7 +3578,9 @@ class WindowsScreen:
         info = Info()
         info.size = c.sizeof(Info)
         # Flag 1: the pointer is showing. Programs hide it while typing or in video.
-        if not self.user.GetCursorInfo(c.byref(info)) or not info.flags & 1 or not info.cursor:
+        known = self.user.GetCursorInfo(c.byref(info))
+        self.asleep = bool(known and info.flags & 2)
+        if not known or not info.flags & 1 or not info.cursor:
             return None
         shape = Icon()
         spot, size = (0, 0), (32, 32)
@@ -3690,6 +3693,10 @@ class WindowsScreen:
 
     def pointer(self, mask, x, y):
         with self.moving:
+            if self.asleep:
+                # Being placed does not wake it, a movement does.
+                self.user.mouse_event(0x0001, 1, 1, 0, 0)
+                self.asleep = False
             self.user.SetCursorPos(x, y)
             self.at = (x, y)
         for bit, press, lift in ((1, 0x0002, 0x0004), (2, 0x0020, 0x0040), (4, 0x0008, 0x0010)):

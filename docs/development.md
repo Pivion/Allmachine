@@ -75,6 +75,7 @@ What the suite covers:
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
 | `tests/test_base_image.py` | The base image: what is taken out of it, and the comparison with what it was made from |
 | `tests/test_release_review.py` | The security review a stable release needs, the release notes and the release workflow |
+| `tests/test_windows_setup.py` | The Windows `.exe` as the dashboard joins it, what gets into the image, and temporary machines on Windows |
 | `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
@@ -117,7 +118,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/notify.py`, `deploy/container/notify.py` | Messages through Gotify and `allmachine notify` |
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
 | `deploy/base/` | The base of the image, without what may not be passed on |
-| `deploy/windows/` | A Windows virtual machine for testing, and the Windows runtime |
+| `deploy/windows/`, `allmachine/windows_setup.py` | A Windows virtual machine for testing, the Windows runtime and the setup program |
 | `deploy/container/` | Scripts that run inside the containers |
 
 ## Dashboard conventions
@@ -179,17 +180,30 @@ To change the base, such as for a newer Selkies image: edit the digest in `deplo
 
 ## The Windows runtime
 
-The Windows installer normally sets up Python for the user and installs the client's packages from PyPI. Where a runtime is recorded in `WINDOWS_RUNTIME` in `allmachine/download.py`, it downloads one zip instead and needs neither: `deploy/windows/runtime/` builds, with PyInstaller, a `python.exe` and a `pythonw.exe` that carry Python, Qt and the other packages and behave like the interpreter's own for what the client uses (a script, `-c`, `-m`). They are unpacked to where the private environment would be, so the client, its helpers and its updates work unchanged.
+A Windows PC gets the client without setting up Python. Two published files make that possible:
 
-The client's own files are deliberately not in the runtime. They stay ordinary files from the server that issued the install command, and client updates keep replacing them; the runtime changes only when a dependency does.
+| File | Built from | What it is |
+| --- | --- | --- |
+| Runtime, a zip | `deploy/windows/runtime/` | A `python.exe` and a `pythonw.exe`, made with PyInstaller, that carry Python, Qt and the other packages and behave like the interpreter's own for what the client uses (a script, `-c`, `-m`) |
+| Setup program | `deploy/windows/setup/` | A window that installs and removes the client, written in C# for the .NET Framework that Windows has |
 
-To publish one, start the `windows-runtime` workflow by hand with the next number. It builds on a Windows runner, checks that the result imports the packages and the client, and publishes a release `windows-runtime-<number>` with the zip. Its summary shows the two lines to record in `WINDOWS_RUNTIME`: the address and the SHA-256. The installer accepts no file with another SHA-256, so a published runtime is never replaced; a change gets the next number. If the file cannot be fetched, the installer falls back to Python. An installation made from Python earlier stays that way; one made from a runtime moves to a newer recorded runtime when the install command is run again.
+The client's own files are deliberately in neither. They come from the server that hands out the client, and client updates keep replacing them; the two files change only when a dependency or the setup program does.
 
-To build one locally on Windows, from the repository:
+`allmachine/windows.json` records the address and SHA-256 of both. While it says `null`, the dashboard offers no `.exe`, and the PowerShell commands use a Python on the computer. With a record:
+
+- the image build fetches both files (`deploy/container/windows_files.py`), and `allmachine/windows_setup.py` joins them with this server's client into `Allmachine-Setup.exe` when somebody downloads it,
+- the install command and the temporary machine's command fetch the runtime from its published address.
+
+Nothing with another SHA-256 is accepted, so a published file is never replaced; a change gets the next number. An installation made from Python earlier stays that way with the command, and moves to the runtime with the `.exe`.
+
+To publish, start the `windows-runtime` workflow by hand with the next number. It builds on a Windows runner, checks both, and publishes a release `windows-runtime-<number>`. Its summary shows what to put into `windows.json`. The files are not signed.
+
+To build locally on Windows, from the repository:
 
 ```powershell
 pip install -r deploy/windows/runtime/requirements.txt
 python -m PyInstaller --noconfirm --distpath build/runtime --workpath build/work deploy/windows/runtime/allmachine.spec
+powershell -ExecutionPolicy Bypass -File deploy/windows/setup/build.ps1 build/setup.exe
 ```
 
 ## Versions and the protocol

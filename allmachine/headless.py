@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import fcntl
 import getpass
 import hashlib
 import importlib.resources
@@ -23,6 +22,12 @@ from zipfile import BadZipFile, ZipFile
 from . import client, updates
 from .common import DEVICE_SWITCHES, device_settings, label, load
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Windows, where only temporary() is used of this file.
+
+WINDOWS = client.WINDOWS
 HOME = Path.home()
 CONFIG = HOME / ".config/allmachine/cli"
 KEY = CONFIG / "machine.json"
@@ -51,6 +56,9 @@ SERVICE = OLD_SERVICE.replace("NoNewPrivileges=yes\n", "")
 
 
 def restricted(func, *args):
+    if WINDOWS:
+        # An ordinary account there gets more only through a prompt on the screen.
+        return func(*args)
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
@@ -1135,8 +1143,9 @@ class TemporaryRuntime(Runtime):
                 os._exit(130)
             self.stop.set()
 
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, leave)
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), leave)
         self.apply()
         next_poll = time.monotonic() + 12
         while not self.stop.wait(1):
@@ -1181,6 +1190,13 @@ def temporary_tools(use, server):
     service whose tools cannot be had this way is left out, with the reason.
     """
     left_out = {}
+    if WINDOWS:
+        # The command brought a Python that has everything, into the same folder.
+        if use["terminal"] and client.terminal_requirements():
+            left_out["terminal"] = "Its packages could not be fetched."
+        if use["desktop"] and client.screen_requirements():
+            left_out["desktop"] = "Its packages could not be fetched."
+        return left_out
     need = set()
     if use["terminal"]:
         need.update(client.terminal_requirements())
@@ -1235,10 +1251,77 @@ def temporary_tools(use, server):
     return left_out
 
 
+@contextlib.contextmanager
+def windows_session(goodbye):
+    """What a temporary session needs of Windows, for as long as it runs.
+
+    Closing the window ends this process within seconds and without a signal,
+    so goodbye is called from there. All that was started here ends with it.
+    And a click into the window must not hold it up, as it otherwise does.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]  # fmt: skip
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    job = kernel.CreateJobObjectW(None, None)
+    # Extended limits, 144 bytes, with the flags at 16: end all when the last
+    # handle closes. This process holds the only one and never closes it.
+    limits = ctypes.create_string_buffer(144)
+    limits[16:20] = (0x2000).to_bytes(4, "little")
+    if not (
+        job
+        and kernel.SetInformationJobObject(job, 9, limits, len(limits))
+        and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+    ):
+        raise OSError(ctypes.get_last_error(), "This session cannot be set up to end cleanly.")
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def closing(event):
+        # The window was closed, or the person signs out or shuts down.
+        if event in (2, 5, 6):
+            goodbye()
+            os._exit(130)
+        return False
+
+    window, mode = kernel.GetStdHandle(wintypes.DWORD(-10 & 0xFFFFFFFF)), wintypes.DWORD()
+    known = kernel.GetConsoleMode(window, ctypes.byref(mode))
+    if known:
+        # 0x40 marks text on a click and stops all output meanwhile.
+        kernel.SetConsoleMode(window, mode.value & ~0x40 | 0x80)
+    kernel.SetConsoleCtrlHandler(closing, True)
+    try:
+        yield
+    finally:
+        kernel.SetConsoleCtrlHandler(closing, False)
+        if known:
+            kernel.SetConsoleMode(window, mode.value)
+
+
+def administrator():
+    """Whether this process can change the whole system."""
+    if WINDOWS:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    return os.getuid() == 0
+
+
 def temporary(profile):
     """Register this computer for a while, from a folder that is removed after."""
-    if os.getuid() == 0:
-        raise ValueError("Run this as the Linux user whose account is to be used, not as root.")
+    if administrator():
+        raise ValueError(
+            "Run this in a PowerShell window without administrator rights."
+            if WINDOWS
+            else "Run this as the Linux user whose account is to be used, not as root."
+        )
     if not profile:
         raise ValueError("Copy a temporary machine command from the dashboard.")
     data = json.loads(Path(profile).read_text())
@@ -1256,8 +1339,8 @@ def temporary(profile):
     client.STATE = Path.cwd() / "session"
     client.STATE.mkdir(mode=0o700)
     names = dict(
-        commands="agent commands (any command as your Linux user)",
-        terminal="a remote terminal (a shell as your Linux user)",
+        commands=f"agent commands (any command as your {client.SYSTEM} user)",
+        terminal=f"a remote terminal (a shell as your {client.SYSTEM} user)",
         desktop="remote desktop (seeing and controlling this screen)",
     )
     asked = [names[k] for k in names if use[k]]
@@ -1267,16 +1350,14 @@ def temporary(profile):
     for line in asked or ["presence only: it shows as online, nothing else"]:
         print("  - " + line, flush=True)
     print(
-        "Whoever runs that server can then act as your Linux account on this computer,\n"
+        f"Whoever runs that server can then act as your {client.SYSTEM} account on this computer,\n"
         "including files outside any project. Nothing is installed. It ends when you\n"
-        "press Ctrl+C or close this terminal, when the time is up, or when they end it.",
+        "press Ctrl+C or close this window, when the time is up, or when they end it.",
         flush=True,
     )
     try:
-        with (
-            open("/dev/tty", "w", encoding="utf-8") as tty,
-            open("/dev/tty", "r", encoding="utf-8") as reply,
-        ):
+        out, answer = client.console()
+        with out as tty, answer as reply:
             tty.write("Allow this? Type yes to continue: ")
             tty.flush()
             if reply.readline().strip().lower() != "yes":
@@ -1303,11 +1384,22 @@ def temporary(profile):
     )
     runtime = TemporaryRuntime(machine, int(result["expires"]))
     try:
+        with windows_session(runtime.goodbye) if WINDOWS else contextlib.nullcontext():
+            return temporary_run(runtime, use, names, server)
+    except OSError:
+        # Before the session could begin: it must not stay registered.
+        runtime.goodbye()
+        raise
+
+
+def temporary_run(runtime, use, names, server):
+    machine = runtime.machine
+    try:
         for service, reason in temporary_tools(use, server).items():
             use[service] = machine["managed"]["settings"][service] = False
             print(f"Left out: {names[service].split(' (')[0]}. {reason}", flush=True)
         print(
-            f"Connected as “{data['name']}”. Ends in "
+            f"Connected as “{machine['name']}”. Ends in "
             f"{duration(runtime.expires - time.time())} or when you press Ctrl+C.",
             flush=True,
         )

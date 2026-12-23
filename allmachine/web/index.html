@@ -438,11 +438,14 @@
     <button type="button" role="tab" data-platform="windows" aria-controls="integrationForm" aria-selected="false">Windows</button>
   </div>
   <div class="launcher-choice" id="linuxClients" role="group" aria-label="Client type">
-    <button data-kind="client"><strong>Wayland or Xorg</strong><small>Graphical client, terminal and desktop sharing</small></button>
-    <button data-kind="cli"><strong>Headless</strong><small>Terminal, folders and agent commands · No graphical desktop</small></button>
-    <button data-kind="temporary" id="temporaryKind"><strong>Temporary</strong><small>One command, nothing installed · Ends by itself · No dashboard access</small></button>
+    <button data-kind="client"><strong>Desktop</strong><small>Window and tray · Folders, agent commands, terminal, remote desktop, port tunnels</small></button>
+    <button data-kind="cli"><strong>Headless</strong><small>For servers, without a window · Folders, agent commands, terminal, port tunnels</small></button>
+    <button data-kind="temporary" id="temporaryKind"><strong>Temporary</strong><small>For an hour or a few days · Nothing is installed · No folders or port tunnels</small></button>
   </div>
-  <p id="windowsClient" hidden>Window and tray, with folders, agent commands, terminal and desktop sharing.</p>
+  <div class="launcher-choice" id="windowsClients" role="group" aria-label="Client type" hidden>
+    <button data-kind="windows"><strong>Desktop</strong><small>Window and tray · Folders, agent commands, terminal, remote desktop, port tunnels</small></button>
+    <button data-kind="temporary-windows" id="temporaryWindowsKind"><strong>Temporary</strong><small>For an hour or a few days · Nothing is installed · No folders or port tunnels</small></button>
+  </div>
   <form id="integrationForm">
     <div class="settingHead" id="integrationDownload">
       <small id="installSummary"></small>
@@ -485,19 +488,19 @@
           <label class="check" id="remoteConfigRow"><input name="remote_config" type="checkbox">Remote configuration</label>
           <label class="check"><input name="remote_updates" type="checkbox">Remote updates</label>
         </div>
-        <p>Remote configuration lets admins enable services including commands and terminal access. They can connect shared folders and share subfolders of locally approved parents. Updates are separate. Login and server settings stay local.</p>
+        <p>With remote configuration, administrators can later switch services on and off from here, also those that are off now, including agent commands and the terminal. They can connect shared folders, and share folders inside those approved on that computer. With remote updates they can install newer clients. Signing in and the server address are set only on the computer.</p>
       </div>
-      <small id="installConsent">Approve remote access on the destination machine. Use one command per machine.</small>
+      <small id="installConsent"></small>
     </div>
     <small id="installHelp"></small>
     <div id="integrationNotice" role="status" hidden></div>
     <div class="controls">
       <button class="primary" id="copyInstall">Copy install command</button>
-      <button type="button" id="machineSettings">Manage installed clients</button>
+      <button type="button" id="machineSettings">Go to Machines</button>
     </div>
     <div id="installResult" hidden>
       <code id="installCommand"></code>
-      <small id="installValidity">Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.</small>
+      <small id="installValidity"></small>
     </div>
   </form>
 </dialog>
@@ -505,7 +508,7 @@
   <h2>Private machine registration</h2>
   <p>Save this file once and transfer it privately to the registered computer. If lost, rotate its key here.</p>
   <form id="workerConfig">
-    <small>On the Linux client, choose Preferences → Registration → Import file. Enable remote desktop or agent commands separately on that PC.</small>
+    <small>In the client on that computer, choose Preferences → Registration → Import file. Switch on remote desktop or agent commands there, each on its own.</small>
     <div class="controls"><button type="button" id="closeWorker">Close</button><button class="primary">Download registration file</button></div>
   </form>
 </dialog>

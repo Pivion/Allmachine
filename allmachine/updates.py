@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.4"
+VERSION = "0.26.5"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.5",
+        (
+            "Fixed: remote desktop on Windows showed no mouse pointer where nobody had moved the mouse at the PC since it started, or where it was used by touch.",
+        ),
+    ),
     (
         "0.26.4",
         (

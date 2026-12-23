@@ -1,12 +1,12 @@
 # Builds the Windows runtime: a Python with everything the Windows client
-# needs, so a PC installs the client without Python and without PyPI.
+# needs, so a PC installs the client without Python and without PyPI. And the
+# setup program, which the dashboard joins with it into one .exe.
 #
 # Started by hand, and only when the client's dependencies change: the
 # client's own files are not in the runtime and keep coming from the server.
-# It publishes a release "windows-runtime-<number>" holding one zip and prints
-# its address and SHA-256. Record both in WINDOWS_RUNTIME in
-# allmachine/download.py; installers then fetch that file and accept nothing
-# with another SHA-256. See "The Windows runtime" in docs/development.md.
+# It publishes a release "windows-runtime-<number>" holding both files and
+# prints what to record in allmachine/windows.json. The image and the
+# installers then take these files and nothing with another SHA-256. See "The Windows runtime" in docs/development.md.
 name: windows-runtime
 on:
   workflow_dispatch:
@@ -31,6 +31,15 @@ jobs:
         run: |
           build/runtime/Scripts/python.exe -I -c "import PySide6.QtWidgets, websockets.sync.client, terminado, paramiko, winpty"
           build/runtime/Scripts/python.exe -c "from allmachine import client, linux, updates; print('client', updates.VERSION)"
+      - name: Build the setup program
+        run: deploy/windows/setup/build.ps1 setup.exe
+      - name: Check that it runs, and installs nothing by itself
+        shell: pwsh
+        run: |
+          $p = Start-Process ./setup.exe -ArgumentList /quiet -Wait -PassThru -RedirectStandardError said.txt
+          Get-Content said.txt
+          if ($p.ExitCode -ne 2) { throw "It ended with $($p.ExitCode)." }
+          exit 0
       - name: Pack
         id: pack
         shell: pwsh
@@ -40,6 +49,10 @@ jobs:
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "zip=$zip" >> $env:GITHUB_OUTPUT
           "sha=$sha" >> $env:GITHUB_OUTPUT
+          $setup = "allmachine-windows-setup-${{ inputs.number }}.exe"
+          Move-Item setup.exe $setup
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+          "setup_sha=$((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_OUTPUT
       - name: Refuse to replace a published runtime
         shell: bash
         env:
@@ -55,15 +68,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="windows-runtime-${{ inputs.number }}"
-          gh release create "$tag" "${{ steps.pack.outputs.zip }}" --latest=false --target "$GITHUB_SHA" \
+          gh release create "$tag" "${{ steps.pack.outputs.zip }}" "${{ steps.pack.outputs.setup }}" --latest=false --target "$GITHUB_SHA" \
             --title "Windows runtime ${{ inputs.number }}" \
-            --notes "Python and the packages the Windows client needs. Fetched by the installer, which checks its SHA-256: ${{ steps.pack.outputs.sha }}"
+            --notes "Parts of the Windows installer: Python with the packages the client needs, and the setup program. Neither is for downloading by hand: your dashboard puts them together with its own client under Clients, Windows."
           {
-            echo "Record in allmachine/download.py:"
-            echo '```python'
-            echo "WINDOWS_RUNTIME = dict("
-            echo "    url=\"https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/${{ steps.pack.outputs.zip }}\","
-            echo "    sha256=\"${{ steps.pack.outputs.sha }}\","
-            echo ")"
+            echo "Record in allmachine/windows.json:"
+            echo '```json'
+            echo "{"
+            echo "  \"runtime\": {"
+            echo "    \"url\": \"https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/${{ steps.pack.outputs.zip }}\","
+            echo "    \"sha256\": \"${{ steps.pack.outputs.sha }}\""
+            echo "  },"
+            echo "  \"setup\": {"
+            echo "    \"url\": \"https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/${{ steps.pack.outputs.setup }}\","
+            echo "    \"sha256\": \"${{ steps.pack.outputs.setup_sha }}\""
+            echo "  }"
+            echo "}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

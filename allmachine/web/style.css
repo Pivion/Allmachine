@@ -492,3 +492,4 @@ header a.button{display:inline-block}
 .note-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .note-head code{display:inline;margin:0;padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
 .note-head button{padding:5px 11px;font-size:13px}
+.launcher-choice button{align-content:start}

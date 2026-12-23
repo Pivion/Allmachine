@@ -1,8 +1,8 @@
 "use strict";
 const integrationDialog=$("#integrationsDialog"), integrationForm=$("#integrationForm");
-// installKind is client, cli or temporary on Linux, and windows. linuxKind is the
-// one to come back to from the Windows tab.
-let installKind="client",linuxKind="client",editingDevice=null,installSerial=0;
+// installKind is client, cli or temporary on Linux, and windows or temporary-windows.
+// linuxKind and windowsKind are the ones to come back to from the other tab.
+let installKind="client",linuxKind="client",windowsKind="windows",editingDevice=null,installSerial=0;
 function installField(key){return integrationForm.elements.namedItem(key);}
 function clearInstaller(){
   installSerial++;
@@ -16,12 +16,10 @@ function integrationControls(){
   const admin=current.me.role==="admin"&&!current.demo;
   const secure=location.protocol==="https:"&&!current.demo;
   // A temporary machine is always set up here, by an administrator, over HTTPS.
-  $("#temporaryKind").hidden=!admin||!secure;
-  if(installKind==="temporary"&&(!admin||!secure||editingDevice))installKind="client";
-  const temporary=installKind==="temporary";
-  // The Windows client is installed with a PowerShell command and has
-  // its own help text.
-  const windows=installKind==="windows"&&!editingDevice;
+  $("#temporaryKind").hidden=$("#temporaryWindowsKind").hidden=!admin||!secure;
+  if(installKind.startsWith("temporary")&&(!admin||!secure||editingDevice))installKind=installKind==="temporary"?"client":"windows";
+  const temporary=installKind.startsWith("temporary");
+  const windows=installKind.endsWith("windows")&&!editingDevice;
   const cli=installKind==="cli", editing=!!editingDevice;
   const setup=admin&&secure&&($("#configureInstall").checked||temporary);
   $("#integrationsTitle").textContent=editing?"Configure "+editingDevice.name:"Clients";
@@ -29,19 +27,22 @@ function integrationControls(){
     tab.setAttribute("aria-pressed",tab.dataset.kind===installKind);
   }
   for(const tab of integrationDialog.querySelectorAll("[data-platform]"))
-    tab.setAttribute("aria-selected",String((tab.dataset.platform==="windows")===(installKind==="windows")));
+    tab.setAttribute("aria-selected",String((tab.dataset.platform==="windows")===installKind.endsWith("windows")));
   // A computer that is installed already has its platform and type.
   $("#clientPlatforms").hidden=editing;
   $("#linuxClients").hidden=editing||windows;
-  $("#windowsClient").hidden=!windows;
-  $("#integrationDownload").hidden=editing||setup||windows;
+  $("#windowsClients").hidden=!windows;
+  // The .exe installs without registering: with settings to apply it is the command.
+  $("#integrationDownload").hidden=editing||setup||(windows&&!current.windows_setup);
 
   $("#machineIdRow").hidden=temporary;
   $("#temporaryHours").hidden=!temporary;
   $("#startupRow").hidden=temporary;
-  $("#download").href=cli?"/api/cli":"/api/client";
-  $("#download").textContent=cli?"Download CLI":"Download Linux client";
-  $("#installSummary").textContent="Linux · Python 3.11+ · "+current.client_version;
+  $("#download").href=windows?"/api/windows-setup":cli?"/api/cli":"/api/client";
+  $("#download").textContent=windows?"Download installer (.exe)":cli?"Download program":"Download ZIP";
+  $("#installSummary").textContent=windows?
+    "Windows 10 and 11 · "+Math.round(current.windows_setup/1e6)+" MB, needs nothing else · Client "+current.client_version:
+    "Needs Python 3.11 or newer · Client "+current.client_version;
   $("#personalize").hidden=!secure||!admin||editing||temporary;
   $("#deviceIdentity").hidden=editing;
   $("#permissionsInstall").hidden=editing||temporary;
@@ -51,28 +52,32 @@ function integrationControls(){
     installField(key).required=setup&&!editing&&!(temporary&&key==="id");
     installField(key).disabled=!setup||editing||(temporary&&key==="id");
   }
-  $("#installConsent").textContent=temporary?
-    "The person at that computer is shown what you chose and has to type yes. One command per computer.":
-    "Approve remote access on the destination machine. Use one command per machine.";
-  $("#installValidity").textContent=temporary?
-    "Single use · Run it within 60 minutes while you stay signed in. Send it privately: whoever runs it registers that computer.":
-    "Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.";
+  $("#installConsent").textContent="Whoever runs the command is shown these settings, and has to type yes where they give access. One command per computer.";
+  $("#installValidity").textContent="Works once, within "+(temporary?"60":"10")+" minutes, while you stay signed in. "+
+    (temporary?"Send it privately: whoever runs it registers that computer.":"Keep it private.");
   if(cli)installField("desktop").checked=false;
   $("#guiOnly").hidden=cli;
   // A headless client has no switch for folders, and a temporary one neither has nor
   // may have the later services.
   $("#foldersRow").hidden=cli||temporary;
   $("#tunnelsRow").hidden=temporary;
-  $("#startupLabel").textContent=cli?"Start with systemd user services":windows?"Start when signing in to Windows":"Start at desktop login";
+  $("#startupLabel").textContent=cli?"Start with the computer":windows?"Start when signing in to Windows":"Start when signing in";
   $("#machineSettings").hidden=editing||!admin;
   $("#copyInstall").hidden=!secure;
   $("#copyInstall").textContent=editing?"Save configuration":temporary?"Copy temporary command":"Copy install command";
-  $("#installHelp").textContent=!secure?"Open the HTTPS dashboard to create a one-line installer.":
-    windows?"Run the command in PowerShell on the Windows PC, as the person who will use it. It installs for that user only, without administrator rights, and needs Python 3.11 or newer, which it can fetch with winget. Find Allmachine in the Start menu.":temporary?
-    "Run in a terminal on the computer, as the Linux user to work as. It needs Python 3.11+, installs nothing and leaves nothing behind. The computer appears under Machines until it ends: Ctrl+C there, the time above, or End now on its card. It gets no access to the dashboard or to cloud desktops.":editing?
-    "The client applies changes on its next check. Disabling access can close an active session.":
-    (cli?(setup?"Starts a systemd user service where available. ":"")+"Use allmachine config-menu over SSH to manage this server.":
-    "Run the command in a terminal on the Linux desktop. Find Allmachine in the application menu.");
+  $("#installHelp").textContent=!secure&&!editing?"Open the dashboard at its HTTPS address to get an install command.":installerHelp(windows,cli,temporary,editing,setup);
+}
+// What to do with the download or the command, for the person at that computer.
+function installerHelp(windows,cli,temporary,editing,setup){
+  if(editing)return "The client applies changes at its next check, within about 15 seconds. Switching a service off can end a session that uses it.";
+  if(temporary)return "Run the command "+(windows?"in a PowerShell window without administrator rights, as the Windows user to work as."+(current.windows_setup?"":" It needs Python 3.11 or newer."):"in a terminal, as the Linux user to work as. It needs Python 3.11 or newer.")
+    +" It installs nothing and leaves nothing behind. The computer appears under Machines until the time is up, somebody presses Ctrl+C or closes the window there, or you choose End now on its card. It cannot open the dashboard or cloud desktops.";
+  if(windows){
+    const own=current.windows_setup,where="It installs for that Windows user only, without administrator rights, and puts Allmachine in the Start menu.";
+    if(own&&!setup)return "Download the installer and open it, or paste the command into PowerShell. "+where+" Windows may say that it does not know the publisher: choose More info, then Run anyway.";
+    return "Paste the command into PowerShell, as the person who will use the computer. "+where+(own?"":" It needs Python 3.11 or newer and fetches it if there is none.");
+  }
+  return "Run the command in a terminal, as the Linux user "+(cli?"to work as, not as root. Change settings later with allmachine config-menu.":"who will use it. Allmachine is then in the application menu.");
 }
 let deviceTunnels=null;
 function integrationEditor(machine,device){
@@ -80,6 +85,7 @@ function integrationEditor(machine,device){
   integrationForm.reset();
   installKind=device?.kind||"client";
   linuxKind="client";
+  windowsKind="windows";
   if(device)loadValues("#integrationForm",device.desired);
   // Port tunnels sit with the machine's other services. They are the
   // computer's own settings, changed by asking it while it is connected.
@@ -121,10 +127,14 @@ $("#closeIntegration").onclick=()=>integrationDialog.close();
 integrationDialog.onclose=clearInstaller;
 $("#machineSettings").onclick=()=>{integrationDialog.close();if($(".shell").hidden)$("#back").click();$("#machines").scrollIntoView({block:"start"});};
 for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
-  tab.onclick=()=>{installKind=linuxKind=tab.dataset.kind;integrationControls();};
+  tab.onclick=()=>{
+    installKind=tab.dataset.kind;
+    if(installKind.endsWith("windows"))windowsKind=installKind;else linuxKind=installKind;
+    integrationControls();
+  };
 }
 for(const tab of integrationDialog.querySelectorAll("[data-platform]")){
-  tab.onclick=()=>{installKind=tab.dataset.platform==="windows"?"windows":linuxKind;integrationControls();};
+  tab.onclick=()=>{installKind=tab.dataset.platform==="windows"?windowsKind:linuxKind;integrationControls();};
 }
 $("#configureInstall").onchange=integrationControls;
 integrationForm.oninput=clearInstaller;
@@ -144,19 +154,20 @@ integrationForm.onsubmit=async event=>{
       return;
     }
     const {metrics,commands,terminal,desktop,timeout}=services;
-    const setup=installKind==="temporary"?{name,hours:Number(hours),settings:{metrics,commands,terminal,desktop,timeout}}:
+    const windows=installKind.endsWith("windows"),temporary=installKind.startsWith("temporary");
+    const setup=temporary?{name,hours:Number(hours),settings:{metrics,commands,terminal,desktop,timeout}}:
       $("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates},services:installKind==="cli"?{tunnels}:{folders,tunnels}}:undefined;
     const link=await request("install-link",{kind:installKind,setup});
     if(serial!==installSerial||!integrationDialog.open)return;
     const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
     // PowerShell doubles a quote inside quotes; the token and address have none.
     const single=s=>"'"+s.replaceAll("'","''")+"'";
-    const cmd=installKind==="windows"?
+    const cmd=windows?
       "irm "+single(link.url)+" -Headers @{Authorization="+single("Allmachine-Install "+link.token)+"} | iex":
       "curl -fsS --proto '=https' -H "+quote("Authorization: Allmachine-Install "+link.token)+" "+quote(link.url)+" | sh";
     $("#installCommand").textContent=cmd;
     $("#installResult").hidden=false;
-    try{await navigator.clipboard.writeText(cmd);note.textContent=installKind==="temporary"?"Copied. Run it in a terminal on the computer to use.":installKind==="windows"?"Copied. Paste into PowerShell on the Windows PC.":"Copied. Paste into the target machine’s terminal.";}
+    try{await navigator.clipboard.writeText(cmd);note.textContent=windows?"Copied. Paste into PowerShell on the Windows PC.":temporary?"Copied. Run it in a terminal on the computer to use.":"Copied. Paste into the target machine’s terminal.";}
     catch{note.textContent="Select and copy the command below.";}
     if(serial===installSerial){note.hidden=false;$("#installCommand").scrollIntoView({block:"nearest"});}
   }catch(error){note.textContent=error.message;note.hidden=false;}

@@ -326,7 +326,7 @@ test("Clients has a tab for each platform and comes back to the Linux type that 
   web.load("integrations.js");
   web.run("integrationEditor")();
   assert.equal(web.$("#integrationsTitle").textContent, "Clients");
-  const state = () => [web.run("installKind"), web.$("#linuxClients").hidden, web.$("#windowsClient").hidden, ...platforms.map(tab => tab.getAttribute("aria-selected"))];
+  const state = () => [web.run("installKind"), web.$("#linuxClients").hidden, web.$("#windowsClients").hidden, ...platforms.map(tab => tab.getAttribute("aria-selected"))];
   assert.deepEqual(state(), ["client", false, true, "true", "false"]);
   kinds[1].onclick();
   platforms[1].onclick();

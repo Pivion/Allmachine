@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from . import windows_setup
 from .updates import COSMIC_HELPER, MODULES, VERSION
 
 
@@ -336,6 +337,8 @@ def install_script(kind, payload, config=None, approved=False):
     """
     if kind == "windows":
         return windows_install_script(payload, config, WINDOWS_RUNTIME)
+    if kind == "temporary-windows":
+        return windows_temporary_script(payload, config, WINDOWS_RUNTIME)
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     stage = (
@@ -403,11 +406,21 @@ install_allmachine
 
 # The published Windows runtime: a Python with everything the client needs,
 # built by .github/workflows/windows-runtime.yml from deploy/windows/runtime/.
-# With one recorded here, a Windows PC needs no Python and installs nothing
+# With one recorded in windows.json, a Windows PC needs no Python and installs nothing
 # from PyPI; the client's own files still come from this server. None means
 # the installer sets up Python and the packages itself, which it also does
 # where the runtime cannot be fetched.
-WINDOWS_RUNTIME = None
+WINDOWS_RUNTIME = windows_setup.published()["runtime"]
+
+
+def checked_runtime(runtime):
+    runtime = runtime or dict(url="", sha256="")
+    if runtime["url"] and (
+        not re.fullmatch(r"https://[A-Za-z0-9._~/-]+", runtime["url"])
+        or not re.fullmatch(r"[0-9a-f]{64}", runtime["sha256"])
+    ):
+        raise ValueError("The Windows runtime needs an HTTPS address and a SHA-256.")
+    return runtime
 
 
 def windows_install_script(payload, config=None, runtime=None):
@@ -417,12 +430,7 @@ def windows_install_script(payload, config=None, runtime=None):
     %LOCALAPPDATA%\\Allmachine with a Python environment of its own. All
     bytes are verified before anything is unpacked.
     """
-    runtime = runtime or dict(url="", sha256="")
-    if runtime["url"] and (
-        not re.fullmatch(r"https://[A-Za-z0-9._~/-]+", runtime["url"])
-        or not re.fullmatch(r"[0-9a-f]{64}", runtime["sha256"])
-    ):
-        raise ValueError("The Windows runtime needs an HTTPS address and a SHA-256.")
+    runtime = checked_runtime(runtime)
     encoded = base64.encodebytes(payload).decode("ascii")
     digest = hashlib.sha256(payload).hexdigest()
     profile = ""
@@ -557,4 +565,89 @@ function Install-Allmachine {{
     }}
 }}
 Install-Allmachine
+"""
+
+
+def windows_temporary_script(payload, config, runtime=None):
+    """A temporary machine on Windows: runs from one folder, which goes with it.
+
+    The folder gets the client and a Python that has all it needs: the
+    published runtime, or packages beside a Python the computer already has.
+    Nothing is installed for it, so without either it says what is missing.
+    """
+    runtime = checked_runtime(runtime)
+    encoded = base64.encodebytes(payload).decode("ascii")
+    digest = hashlib.sha256(payload).hexdigest()
+    profile = base64.b64encode(json.dumps(config).encode()).decode()
+    screen = " 'PySide6-Essentials>=6.6,<7'" if config["settings"]["desktop"] else ""
+    return f"""$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Start-TemporaryMachine {{
+    function Get-Runtime($work) {{
+        $url = '{runtime["url"]}'
+        if (-not $url) {{ return $null }}
+        try {{
+            Write-Host 'Fetching what this session needs into its own folder. About 50 MB.'
+            $zip = Join-Path $work 'runtime.zip'
+            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne '{runtime["sha256"]}') {{ throw 'This is not the published file.' }}
+            Expand-Archive -Path $zip -DestinationPath (Join-Path $work 'python')
+            Remove-Item $zip
+            return (Join-Path $work 'python\\python.exe')
+        }} catch {{
+            Write-Host ('It could not be fetched: ' + $_.Exception.Message)
+            return $null
+        }}
+    }}
+    function Get-OwnPython($work) {{
+        $found = @(Get-Command 'python.exe', 'python3.exe' -All -ErrorAction SilentlyContinue | ForEach-Object {{ $_.Source }})
+        foreach ($root in "$env:LOCALAPPDATA\\Programs\\Python", $env:ProgramFiles) {{
+            $found += @(Get-ChildItem "$root\\Python3*\\python.exe" -ErrorAction SilentlyContinue | ForEach-Object {{ $_.FullName }})
+        }}
+        foreach ($exe in $found) {{
+            if ($exe -like '*\\WindowsApps\\*') {{ continue }}
+            & $exe -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>$null
+            if ($LASTEXITCODE -ne 0) {{ continue }}
+            Write-Host 'Fetching packages into this session''s folder.'
+            & $exe -m venv (Join-Path $work 'python') | Out-Null
+            $own = Join-Path $work 'python\\Scripts\\python.exe'
+            if (-not (Test-Path $own)) {{ continue }}
+            & $own -m pip install --quiet --no-cache-dir --disable-pip-version-check 'websockets==15.0.1' 'terminado==0.19.0'{screen} | Out-Null
+            if ($LASTEXITCODE -eq 0) {{ return $own }}
+        }}
+        throw 'This needs the published runtime, which could not be fetched, or Python 3.11 or newer on this computer. Nothing was installed.'
+    }}
+    $payload = @'
+{encoded}'@
+    $bytes = [Convert]::FromBase64String(($payload -replace '\\s', ''))
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hash = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLower()
+    if ($hash -ne '{digest}') {{ throw 'Incomplete Allmachine download' }}
+    $work = Join-Path $env:TEMP ('allmachine-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    # A closed window ends this script at once. This removes the folder then.
+    $clean = "Wait-Process -Id $PID -ErrorAction SilentlyContinue; foreach (`$i in 1..30) {{ Start-Sleep 1; Remove-Item -LiteralPath '" + ($work -replace "'", "''") + "' -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Test-Path -LiteralPath '" + ($work -replace "'", "''") + "')) {{ break }} }}"
+    $clean = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($clean))
+    $after = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $clean -WindowStyle Hidden -WorkingDirectory $env:SystemRoot -PassThru
+    Push-Location $work
+    try {{
+        [IO.File]::WriteAllBytes("$work\\client.pyz", $bytes)
+        [IO.File]::WriteAllBytes("$work\\setup.json", [Convert]::FromBase64String('{profile}'))
+        $python = Get-Runtime $work
+        if (-not $python) {{ $python = Get-OwnPython $work }}
+        & $python -c 'import zipfile; zipfile.ZipFile(''client.pyz'').extractall(''client'')'
+        if ($LASTEXITCODE -ne 0) {{ throw 'The session could not be prepared.' }}
+        & $python "$work\\client\\__main__.py" temporary --profile setup.json
+    }} finally {{
+        Pop-Location
+        foreach ($i in 1..20) {{
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $work)) {{ break }}
+            Start-Sleep -Milliseconds 500
+        }}
+        # Still there: the helper goes on once this window is closed.
+        if (-not (Test-Path -LiteralPath $work)) {{ Stop-Process -Id $after.Id -Force -ErrorAction SilentlyContinue }}
+    }}
+}}
+Start-TemporaryMachine
 """

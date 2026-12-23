@@ -13,6 +13,10 @@ RUN apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-g
     libgnutls28-dev nettle-dev libgmp-dev
 COPY deploy/container/wayland/ ./
 RUN sh build.sh
+# The published parts of the Windows installer, by their SHA-256.
+FROM wayland-helper AS windows-files
+COPY allmachine/windows.json deploy/container/windows_files.py /build/
+RUN python3 -I /build/windows_files.py /build/windows.json /build/windows
 FROM clean AS runtime
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt sshfs; \
@@ -43,6 +47,7 @@ RUN set -eu; \
     tar xOf /tmp/fit.tgz package/LICENSE > xterm/addon-fit.LICENSE; \
     chmod -R a+rX xterm; rm /tmp/xterm.tgz /tmp/fit.tgz
 COPY --from=wayland-helper /helper/wayland-helper.zip ./wayland-helper.zip
+COPY --from=windows-files /build/windows ./windows
 COPY allmachine ./allmachine
 COPY deploy/container ./container
 COPY deploy/chromium-seccomp.json ./chromium-seccomp.json

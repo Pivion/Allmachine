@@ -973,8 +973,9 @@ class RealScreen(unittest.TestCase):
             self.assertEqual(len(shape[4]), shape[0] * shape[1] * 4)
             self.assertIsNone(screen.cursor())
             x, y = screen.position()
+            screen.asleep = True
             screen.pointer(0, 300, 200)
-            self.assertEqual(screen.position(), screen.at)
+            self.assertEqual((screen.position(), screen.at), ((300, 200), (300, 200)))
             screen.pointer(0, x, y)
         finally:
             screen.done()

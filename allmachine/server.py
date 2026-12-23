@@ -3,11 +3,13 @@
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import re
 import secrets
 import time
 from pathlib import Path
+from zipfile import ZipFile
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -20,11 +22,12 @@ from starlette.responses import (
     PlainTextResponse,
     RedirectResponse,
     Response,
+    StreamingResponse,
 )
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
-from . import agent, registry
+from . import agent, registry, windows_setup
 from .accounts import (
     CONFIRM,
     LAUNCHER_PREFIX,
@@ -624,11 +627,12 @@ rm -f "$f"
     def package(kind, user, origin):
         primary = sites.network["primary"]
         target = primary if sites.general["client_address"] == "primary" else origin
-        if kind in ("cli", "temporary"):
+        if kind in ("cli", "temporary", "temporary-windows"):
             return cli_package(
                 primary if primary.startswith("https://") else target,
-                desktop=kind == "temporary",
+                desktop=kind != "cli",
             )
+        # The Windows client is the graphical client, installed another way.
         current = managed.default_url(user) if managed and user else desktop
         return client_zip(
             target,
@@ -999,6 +1003,7 @@ rm -f "$f"
                         else [],
                         apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
+                        windows_setup=windows_setup.size(),
                         can_notes=bool(admin and not demo and notes.enabled()),
                         client_version=VERSION,
                         server_version=running_version(),
@@ -1091,6 +1096,21 @@ rm -f "$f"
                         if cert and sites.permits("desktop_access", user)
                         else None,
                     )
+                )
+            if action == "windows-setup" and windows_setup.available():
+                if not sites.permits("client_access", user):
+                    raise HTTPException(403, "Client downloads are restricted.")
+                payload = await run_in_threadpool(package, "windows", user, site.origin)
+                with ZipFile(io.BytesIO(payload)) as archive:
+                    target = json.loads(archive.read("Allmachine/site.json"))["url"]
+                size, pieces = windows_setup.installer(payload, target)
+                return StreamingResponse(
+                    pieces,
+                    media_type="application/vnd.microsoft.portable-executable",
+                    headers={
+                        "Content-Disposition": 'attachment; filename="Allmachine-Setup.exe"',
+                        "Content-Length": str(size),
+                    },
                 )
             if action in ("client", "cli"):
                 if not sites.permits("client_access", user):
@@ -1223,9 +1243,10 @@ rm -f "$f"
             if not site.secure or not sites.permits("client_access", user):
                 raise HTTPException(403, "Use an authorized HTTPS dashboard.")
             kind = body.get("kind")
-            if kind not in ("client", "cli", "temporary", "windows"):
+            brief = kind in ("temporary", "temporary-windows")
+            if not brief and kind not in ("client", "cli", "windows"):
                 raise HTTPException(400, "Choose a client.")
-            if kind == "temporary" and body.get("setup") is None:
+            if brief and body.get("setup") is None:
                 raise HTTPException(400, "Check the temporary machine's settings.")
             now = time.monotonic()
             for code, ticket in list(installers.items()):
@@ -1247,9 +1268,12 @@ rm -f "$f"
                         "Administrator access and a primary HTTPS address are required.",
                     )
                 # The Windows client is the graphical client on another system.
-                setup = devices.options("client" if kind == "windows" else kind, body["setup"])
+                setup = devices.options(
+                    "client" if kind == "windows" else "temporary" if brief else kind,
+                    body["setup"],
+                )
             # A temporary command is often sent to someone else to run.
-            valid = TEMPORARY_COMMAND if kind == "temporary" else 600
+            valid = TEMPORARY_COMMAND if brief else 600
             # Not approved: the person at the computer is asked. Then whose it is.
             installers[digest(token)] = (
                 now + valid, origin, digest(sid), kind, setup, False, user["name"],

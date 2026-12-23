@@ -6,6 +6,7 @@ import secrets
 import socket
 import threading
 import time
+from contextlib import suppress
 
 from starlette.exceptions import HTTPException
 
@@ -23,13 +24,18 @@ from .desktop_spec import (
 )
 
 
-def manager(request):
+def manager(request, payload=None):
+    """One request to the manager. The file at payload, if any, follows it."""
     try:
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(4 if request["op"] in ("list", "abilities") else 940)
+            sock.settimeout(4 if request["op"] in ("list", "abilities", "app-list") else 940)
             sock.connect(str(CONTROL))
             sock.sendall(json.dumps(request).encode() + b"\n")
-            reply = json.loads(sock.makefile("rb").readline(32768))
+            if payload:
+                # A manager that refused has answered already: read why.
+                with suppress(BrokenPipeError, ConnectionResetError), open(payload, "rb") as file:
+                    sock.sendfile(file)
+            reply = json.loads(sock.makefile("rb").readline(262144))
             if "result" in reply:
                 return reply["result"]
             raise HTTPException(409, reply.get("error", "Desktop operation failed."))

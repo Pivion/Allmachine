@@ -1,13 +1,23 @@
 """Cloud apps: code that an agent wrote and nobody has reviewed."""
 
+import asyncio
+import base64
 import io
 import json
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from allmachine import app_spec
+from starlette.testclient import TestClient
+
+from allmachine import app_spec, graphics
+from allmachine.accounts import Accounts
+from allmachine.desktops import Desktops
+from allmachine.server import create_app
+from tests.test_desktops import OPTIONS, URL
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
 MANIFEST = dict(
@@ -144,8 +154,6 @@ class Bundle(unittest.TestCase):
                 self.unpack(archive(extra=[bad]))
 
     def test_size_and_number_are_limited_after_unpacking(self):
-        from unittest.mock import patch
-
         with patch.object(app_spec, "UNPACKED", 1000), self.assertRaisesRegex(ValueError, "large"):
             self.unpack(archive({"zeros": b"\0" * 5000}))
         with patch.object(app_spec, "FILES", 3), self.assertRaisesRegex(ValueError, "files"):
@@ -172,6 +180,352 @@ class Bundle(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "icon"):
                 self.unpack(archive(files, with_icon))
+
+
+class Dashboard(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.path = base / "state.sqlite"
+        self.asked, self.running, self.able, self.broken = [], {}, True, set()
+
+        def manager(request, payload=None):
+            op, key = request["op"], request.get("id")
+            if op in ("list", "app-list"):
+                return dict(self.running) if op == "app-list" else {}
+            if op == "abilities":
+                return dict(apps=True) if self.able else {}
+            self.asked.append(request)
+            if op == "app-install":
+                size = Path(payload).stat().st_size
+                self.assertEqual(request["size"], size)
+            elif op == "app-start":
+                if request["version"] in self.broken:
+                    from starlette.exceptions import HTTPException
+
+                    raise HTTPException(409, "The app did not answer on its port in time.")
+                self.running[key] = dict(
+                    state="running", health="healthy", version=request["version"], outdated=False
+                )
+            elif op == "app-stop":
+                self.running[key]["state"] = "exited"
+            elif op == "app-remove":
+                self.running.pop(key, None)
+            elif op == "app-logs":
+                return dict(text="said this", failed="")
+            return {}
+
+        gpu = graphics.Graphics(
+            base / "gpu", dict(node="", render=False, encode=False), [], lambda: None
+        )
+        Accounts(self.path, setup_token="example-token")
+        self.d = Desktops(self.path, gpu, manager)
+        with (
+            patch("allmachine.server.ManagedDesktops", return_value=self.d),
+            patch.object(self.d, "start"),
+        ):
+            self.app = create_app(
+                dict(url=URL, managed_desktops=True, graphics=gpu, storage={"local": str(base)}),
+                self.path,
+                setup_token="example-token",
+            )
+        self.apps = self.app.state.apps
+        self.c = self.browser()
+        self.creds = dict(name="owner", password="test-only-temp-password")
+        self.post("setup", dict(**self.creds, token="example-token"))
+
+    def browser(self):
+        client = TestClient(self.app, base_url=URL, follow_redirects=False)
+        self.addCleanup(client.close)
+        return client
+
+    def post(self, action, body, code=200, client=None):
+        reply = (client or self.c).post("/api/" + action, json=body, headers={"origin": URL})
+        self.assertEqual(reply.status_code, code, reply.text[:200])
+        return reply
+
+    def allow(self, *desktops, enabled=True):
+        self.post("apps", dict(op="configure", enabled=enabled, publishers=list(desktops)))
+
+    def desk(self, op, key="main", code=200, **body):
+        """What `allmachine app` in a cloud desktop sends over its own channel."""
+        reply = asyncio.run(
+            self.app.state.control.handle(key, dict(op="app", body=dict(op=op, **body)))
+        )
+        self.assertEqual(reply["status"], code, reply)
+        return reply["data"]
+
+    def settle(self):
+        until = time.monotonic() + 10
+        while self.apps.jobs and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertFalse(self.apps.jobs)
+        self.apps.refresh()
+
+    def publish(self, key="main", manifest=MANIFEST, files=None, code=200):
+        data = archive(files, manifest)
+        half = len(data) // 2
+        first = self.desk("upload", key, data=base64.b64encode(data[:half]).decode())
+        self.desk(
+            "upload", key, upload=first["upload"], data=base64.b64encode(data[half:]).decode()
+        )
+        reply = self.desk("publish", key, code, upload=first["upload"])
+        self.settle()
+        return reply
+
+    def shown(self):
+        return self.c.get("/api/state").json()["apps"]
+
+    def test_nothing_works_until_a_person_switches_it_on(self):
+        self.assertEqual(self.shown(), [])
+        self.desk("status", code=403)
+        self.assertNotIn("main", self.app.state.control.changed())
+        self.allow()
+        self.assertIn("may not publish", self.desk("status", code=403)["error"])
+        self.allow("main")
+        self.assertIn("main", self.app.state.control.changed())
+        self.assertEqual(self.desk("status"), dict(apps=[]))
+        self.allow("main", enabled=False)
+        self.desk("status", code=403)
+        self.post("apps", dict(op="configure", enabled=True, publishers=["d" + "0" * 16]), 400)
+
+    def test_a_new_app_waits_for_a_person(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.assertTrue(app_spec.valid_app(key))
+        self.assertEqual([r["op"] for r in self.asked], ["app-install", "app-prune"])
+        app = self.shown()[0]
+        self.assertEqual((app["name"], app["status"], app["version"]), ("Build board", "new", 1))
+        # The desktop that made it cannot be the one that lets it run.
+        self.assertIn("person", self.desk("start", code=403, name="Build board")["error"])
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        self.assertEqual(self.shown()[0]["status"], "healthy")
+
+    def test_a_desktop_cannot_let_anything_run_through_a_web_session(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        options = dict(self.d.items["main"]["options"], control="development")
+        self.post(
+            "desktops",
+            dict(op="edit", id="main", name="Agent desktop", access="shared", options=options,
+                 authorize=self.creds["password"]),
+        )  # fmt: skip
+        url = asyncio.run(self.app.state.control.handle("main", dict(op="session")))["data"]["url"]
+        browser = self.browser()
+        self.assertEqual(browser.get(url).status_code, 303)
+        self.assertEqual(browser.get("/api/state").json()["me"]["name"], "desktop:main")
+        for body in (
+            dict(op="start", id=key),
+            dict(op="configure", enabled=True, publishers=["main"]),
+            dict(op="delete", id=key, confirm="Build board"),
+        ):
+            self.post("apps", body, 403, browser)
+        self.assertEqual(self.shown()[0]["status"], "new")
+
+    def test_a_running_app_is_updated_and_an_old_version_kept(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        for _ in range(3):
+            self.assertEqual(self.publish()["id"], key)
+        self.assertEqual(self.running[key]["version"], 4)
+        self.assertEqual(self.asked[-1], dict(op="app-prune", id=key, keep=[2, 3, 4]))
+        self.assertEqual(len(self.shown()), 1)
+
+    def test_a_version_that_does_not_start_leaves_the_old_one(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        self.broken = {2}
+        self.publish(manifest=dict(MANIFEST, description="Changed."))
+        app = self.shown()[0]
+        self.assertEqual((app["version"], app["description"]), (1, "Shows the machines."))
+        self.assertIn("did not answer", app["error"])
+        self.assertIn("did not answer", self.desk("status")["apps"][0]["error"])
+        # The next one gets a number of its own, and clears the message.
+        self.publish()
+        app = self.shown()[0]
+        self.assertEqual((app["version"], app["error"]), (3, ""))
+
+    def test_a_stopped_app_stays_stopped_when_it_is_updated(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        self.desk("stop", name="Build board")
+        self.settle()
+        self.publish()
+        self.assertEqual(self.shown()[0]["status"], "exited")
+        # A person let it run before, so its desktop can start it again.
+        self.desk("start", name="Build board")
+        self.settle()
+        self.assertEqual(self.running[key]["version"], 2)
+
+    def test_a_desktop_reaches_only_its_own_apps(self):
+        other = self.post(
+            "desktops", dict(op="create", name="Other", access="admin", options=OPTIONS)
+        ).json()["id"]
+        self.allow("main", other)
+        self.publish()
+        self.assertEqual(self.desk("status", other), dict(apps=[]))
+        for op in ("logs", "stop", "start"):
+            self.desk(op, other, 400, name="Build board")
+        self.assertIn("another", self.publish(other, code=400)["error"])
+        # An upload belongs to the desktop that began it.
+        begun = self.desk("upload", data=base64.b64encode(b"x").decode())["upload"]
+        self.desk("upload", other, 400, upload=begun, data="eA==")
+        self.desk("publish", other, 400, upload=begun)
+        # A deleted desktop does not get the permission back with its home.
+        self.post("desktops", dict(op="delete", id=other, confirm="Other"))
+        self.desk("status", other, 403)
+        self.post("desktops", dict(op="restore", id=other))
+        self.desk("status", other, 403)
+
+    def test_a_bad_folder_is_explained_and_leaves_nothing(self):
+        self.allow("main")
+        reply = self.publish(manifest=dict(MANIFEST, port=1), code=400)
+        self.assertIn("port", reply["error"])
+        self.assertEqual((self.shown(), self.asked), ([], []))
+        self.assertEqual([p for p in self.apps.folder.rglob("*") if p.is_file()], [])
+
+    def test_uploads_have_an_end(self):
+        from allmachine import apps
+
+        self.allow("main")
+        for bad in (dict(data="%"), dict(data=5), dict(data="eA==", upload="../x"), {}):
+            self.desk("upload", code=400, **bad)
+        with patch.object(apps, "PACKED", 10):
+            begun = self.desk("upload", data=base64.b64encode(b"x" * 8).decode())["upload"]
+            self.desk("upload", code=400, upload=begun, data=base64.b64encode(b"x" * 8).decode())
+            self.desk("upload", code=400, upload=begun, data="eA==")
+        # A new upload of the same desktop takes the place of the one before.
+        for _ in range(5):
+            self.desk("upload", data="eA==")
+        self.assertEqual(len([p for p in self.apps.folder.rglob("*") if p.is_file()]), 1)
+
+    def test_the_icon_is_served_to_those_who_see_the_app(self):
+        self.allow("main")
+        self.publish(manifest=dict(MANIFEST, icon="i.png"), files={"i.png": PNG})
+        icon = self.shown()[0]["icon"]
+        reply = self.c.get(icon)
+        self.assertEqual((reply.content, reply.headers["content-type"]), (PNG, "image/png"))
+        self.assertEqual(self.browser().get(icon).status_code, 401)
+        self.assertEqual(self.c.get("/api/app-icon?id=../state.sqlite").status_code, 404)
+
+    def test_only_administrators_see_and_change_apps(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("manage", dict(op="create", name="op", password="x" * 14, role="operator"))
+        operator = self.browser()
+        self.post("login", dict(name="op", password="x" * 14), client=operator)
+        self.assertEqual(operator.get("/api/state").json()["apps"], [])
+        self.assertIsNone(operator.get("/api/settings").json()["apps"])
+        self.post("apps", dict(op="start", id=key), 403, operator)
+
+    def test_output_and_removal(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        self.assertEqual(self.post("apps", dict(op="logs", id=key)).json()["text"], "said this")
+        self.assertEqual(self.desk("logs", name="build board")["text"], "said this")
+        self.post("apps", dict(op="delete", id=key, confirm="other"), 400)
+        self.post("apps", dict(op="delete", id=key, confirm="Build board"))
+        self.settle()
+        self.assertEqual(self.shown(), [])
+        self.assertEqual(self.asked[-1], dict(op="app-remove", id=key))
+
+    def test_switching_it_off_stops_what_runs(self):
+        self.allow("main")
+        key = self.publish()["id"]
+        self.post("apps", dict(op="start", id=key))
+        self.settle()
+        self.allow("main", enabled=False)
+        self.settle()
+        self.assertEqual(self.running[key]["state"], "exited")
+        self.assertEqual(self.shown(), [])
+        self.post("apps", dict(op="start", id=key), 400)
+
+    def test_apps_survive_a_restart_of_the_dashboard(self):
+        from allmachine.apps import Apps
+
+        self.allow("main")
+        key = self.publish()["id"]
+        again = Apps(self.path, self.d, lambda: True)
+        self.assertEqual(again.items[key]["name"], "Build board")
+        self.assertTrue(again.publishes("main"))
+
+    def test_an_older_manager_is_named_as_the_reason(self):
+        self.able = False
+        self.app.state.abilities.clear()
+        self.assertFalse(self.c.get("/api/settings").json()["apps"]["supported"])
+        self.post("apps", dict(op="configure", enabled=True, publishers=[]), 400)
+
+    def tool(self, *args, code=0):
+        """The command itself, with its socket replaced by the channel behind it."""
+        import contextlib
+
+        from deploy.container import app as command
+
+        def ask(body):
+            reply = asyncio.run(self.app.state.control.handle("main", dict(op="app", body=body)))
+            return command.result(reply)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            try:
+                self.assertEqual(command.main(args, ask, pause=0.01), code)
+            except SystemExit as exc:
+                self.assertNotEqual(code, 0, exc)
+                return str(exc.code)
+        return out.getvalue()
+
+    def test_an_agent_publishes_a_folder_with_one_command(self):
+        self.allow("main")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for path in ("lib", ".git", "lib/__pycache__"):
+                (folder / path).mkdir()
+            (folder / "server.py").write_text("print(1)")
+            (folder / "lib/a.py").write_text("x=1")
+            (folder / "lib/same.py").symlink_to("a.py")
+            (folder / ".git/config").write_text("secret")
+            (folder / "lib/__pycache__/a.pyc").write_text("x")
+            self.assertIn(app_spec.MANIFEST, self.tool("publish", tmp, code=1))
+            (folder / app_spec.MANIFEST).write_text(json.dumps(MANIFEST))
+            with patch("allmachine.apps.repack", wraps=app_spec.repack) as repack:
+                said = self.tool("publish", tmp)
+            self.assertEqual(repack.call_count, 1)
+            self.assertIn("Version 1", said)
+            self.assertIn("person", said)
+            from deploy.container.app import pack
+
+            with tarfile.open(fileobj=io.BytesIO(pack(folder)), mode="r:gz") as tar:
+                self.assertEqual(
+                    sorted(tar.getnames()),
+                    [app_spec.MANIFEST, "lib", "lib/a.py", "lib/same.py", "server.py"],
+                )
+                self.assertEqual(tar.extractfile("lib/same.py").read(), b"x=1")
+            self.post("apps", dict(op="start", id=self.shown()[0]["id"]))
+            self.settle()
+            self.assertIn("running", self.tool("status"))
+            self.assertIn("said this", self.tool("logs", "Build board"))
+            self.broken = {2}
+            self.assertIn("did not answer", self.tool("publish", tmp, code=1))
+            self.tool("stop", "Build board")
+            self.assertIn("stopped", self.tool("status"))
+            # What leads out of the folder would be missing in the container.
+            (folder / "python").symlink_to("/usr/bin/python3")
+            self.assertIn("--target", self.tool("publish", tmp, code=1))
+
+    def test_the_command_says_what_the_dashboard_said(self):
+        self.assertIn("switched off", self.tool("status", code=1))
+        self.allow()
+        self.assertIn("may not publish", self.tool("status", code=1))
 
 
 if __name__ == "__main__":

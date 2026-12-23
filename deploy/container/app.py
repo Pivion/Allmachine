@@ -1,0 +1,179 @@
+#!/usr/bin/python3 -I
+"""Publish cloud apps from a cloud desktop that an administrator allowed to.
+
+A folder goes to the dashboard over this desktop's own channel. The dashboard
+checks it and has it run in a container of its own. A new app waits until a
+person has started it there once.
+"""
+
+import argparse
+import base64
+import io
+import json
+import os
+import socket
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+SOCKET = "/run/allmachine-admin/admin.sock"
+MANIFEST = "allmachine-app.json"
+SKIP = {".git", "__pycache__"}
+PIECE = 2 * 1024 * 1024
+STATES = dict(
+    new="waiting for a person to start it", healthy="running", exited="stopped",
+    created="stopped", missing="not running", unhealthy="not answering",
+)  # fmt: skip
+HELP = """
+A folder needs an allmachine-app.json:
+
+  {
+    "name": "Build board",
+    "description": "Shows the machines.",
+    "icon": "icon.png",
+    "run": ["python3", "server.py"],
+    "port": 8000
+  }
+
+The program has to answer HTTP on 127.0.0.1 at that port, which is also in
+PORT. It runs as an ordinary user without network access. The folder is
+read-only there; keep data in the folder named by DATA_DIR, which stays when
+the app is updated. Nothing is installed: put Python packages into the folder
+with pip install --target. Publishing a folder with the same name again makes
+a new version.
+"""
+
+
+def result(reply):
+    data = reply.get("data")
+    if reply.get("status") != 200:
+        text = data.get("error") if isinstance(data, dict) else data
+        raise SystemExit(str(text or "The request failed.")[:800])
+    return data
+
+
+def ask(body):
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(300)
+            conn.connect(SOCKET)
+            conn.sendall(json.dumps(dict(op="app", body=body)).encode() + b"\n")
+            reply = json.loads(conn.makefile("rb").readline(4 * 1024 * 1024))
+    except (OSError, ValueError):
+        raise SystemExit("The dashboard did not answer.") from None
+    if reply.get("status") == 503:
+        raise SystemExit(
+            "This desktop may not publish apps. An administrator allows it in the "
+            "dashboard: Home, Cloud apps. Right after that, try again in a few seconds."
+        )
+    return result(reply)
+
+
+def pack(folder):
+    """The folder as an archive of plain files and folders."""
+    folder = Path(folder).resolve()
+    if not (folder / MANIFEST).is_file():
+        raise SystemExit(f"{folder} has no {MANIFEST}. See allmachine app --help.")
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+
+        def add(path, info):
+            info.uid = info.gid = info.mtime = 0
+            info.uname = info.gname = ""
+            if info.isreg():
+                with path.open("rb") as source:
+                    tar.addfile(info, source)
+            else:
+                tar.addfile(info)
+
+        for root, folders, files in os.walk(folder):
+            folders[:] = sorted(set(folders) - SKIP)
+            for name in [*folders, *sorted(files)]:
+                path = Path(root) / name
+                short = str(path.relative_to(folder))
+                if path.is_symlink():
+                    target = path.resolve()
+                    if not target.is_file() or not target.is_relative_to(folder):
+                        raise SystemExit(
+                            f"{short} is a link to a folder or out of the app, which would be "
+                            "missing where it runs. Copy what it points to. Python packages go "
+                            "into the folder with pip install --target, not a virtual environment."
+                        )
+                    path = target
+                elif not path.is_dir() and not path.is_file():
+                    raise SystemExit(f"{short} is neither a file nor a folder.")
+                add(path, tar.gettarinfo(path, short))
+    return out.getvalue()
+
+
+def publish(folder, ask, pause):
+    data, upload = pack(folder), None
+    for start in range(0, len(data), PIECE):
+        piece = base64.b64encode(data[start : start + PIECE]).decode()
+        body = dict(op="upload", data=piece)
+        if upload:
+            body["upload"] = upload
+        upload = ask(body)["upload"]
+    made = ask(dict(op="publish", upload=upload))
+    while True:
+        app = next(a for a in ask(dict(op="status"))["apps"] if a["id"] == made["id"])
+        if app["status"] != "updating":
+            break
+        time.sleep(pause)
+    if app["error"]:
+        raise SystemExit(f"Version {made['version']} of {app['name']} was not installed. {app['error']}")
+    print(f"Version {made['version']} of {app['name']} is installed.")
+    if app["status"] == "new":
+        print("A person has to look at it and start it once, in the dashboard: Home, Cloud apps.")
+    else:
+        print("It is " + STATES.get(app["status"], app["status"]) + ".")
+    return 0
+
+
+def main(argv=None, ask=ask, pause=1):
+    parser = argparse.ArgumentParser(
+        prog="allmachine app",
+        description="Publish small web apps that Allmachine runs in containers of their own.",
+        epilog=HELP,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("publish", help="Install a folder as an app, or as its new version").add_argument("folder")
+    sub.add_parser("status", help="The apps this desktop published")
+    for name, text in (
+        ("logs", "What an app printed"),
+        ("stop", "Stop an app"),
+        ("start", "Start an app that a person has started before"),
+    ):
+        sub.add_parser(name, help=text).add_argument("name")
+    args = parser.parse_args(argv)
+    if args.action == "publish":
+        return publish(args.folder, ask, pause)
+    if args.action == "status":
+        apps = ask(dict(op="status"))["apps"]
+        for app in apps:
+            state = app["step"] or STATES.get(app["status"], app["status"])
+            print(f"{app['name']} · version {app['version']} · {state}")
+            if app["error"]:
+                print("  " + app["error"])
+        if not apps:
+            print("This desktop has published no apps.")
+        return 0
+    reply = ask(dict(op=args.action, name=args.name))
+    if args.action == "logs":
+        if reply["failed"]:
+            print("The last version that did not start said:\n" + reply["failed"])
+        print(reply["text"])
+        return 0
+    while any(a["id"] == reply["id"] and a["status"] == "updating" for a in ask(dict(op="status"))["apps"]):
+        time.sleep(pause)
+    app = next(a for a in ask(dict(op="status"))["apps"] if a["id"] == reply["id"])
+    if app["error"]:
+        raise SystemExit(app["error"])
+    print(app["name"], "is", STATES.get(app["status"], app["status"]) + ".")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

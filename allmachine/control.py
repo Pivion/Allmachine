@@ -214,6 +214,8 @@ class Control:
         # how a new guest is registered as a machine.
         self.proxmox = None
         self.registration = None
+        # Cloud apps, set by the server too.
+        self.apps = None
         with transaction(accounts.path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS control_log(time INT, desktop TEXT, action TEXT, status INT)"
@@ -330,8 +332,29 @@ class Control:
             self.record(key, f"proxmox {op} {target}".strip(), status)
         return dict(status=status, data=data)
 
+    def publishing(self, key, body):
+        """A desktop's request about the cloud apps it publishes."""
+        op = str(body.get("op"))[:24] if isinstance(body, dict) else "?"
+        try:
+            if not self.apps:
+                raise PermissionError("This server cannot run cloud apps.")
+            status, data = 200, self.apps.from_desktop(key, body)
+        except PermissionError as exc:
+            status, data = 403, dict(error=str(exc))
+        except ValueError as exc:
+            status, data = 400, dict(error=str(exc))
+        except HTTPException as exc:
+            status, data = exc.status_code, dict(error=exc.detail)
+        if op not in ("upload", "status", "logs"):
+            name = body.get("name") if isinstance(body, dict) else ""
+            self.record(key, f"app {op} {name or data.get('id', '')}".strip(), status)
+        return dict(status=status, data=data)
+
     async def handle(self, key, request):
         level = self.level(key)
+        if isinstance(request, dict) and request.get("op") == "app":
+            # Separate from the control level: a switch of its own decides.
+            return await run_in_threadpool(self.publishing, key, request.get("body"))
         if isinstance(request, dict) and request.get("op") == "proxmox":
             # Separate from the control level: its own permissions decide.
             return await run_in_threadpool(self.virtual, key, request.get("body"))
@@ -421,10 +444,11 @@ class Control:
                 if self.proxmox and not item.get("deleted")
                 else []
             )
-            if level != "off" or grants:
-                # A desktop is connected to for either reason, and a change
-                # in either ends its sessions.
-                wanted[key] = (level, json.dumps(grants, sort_keys=True))
+            publishes = bool(self.apps and self.apps.publishes(key))
+            if level != "off" or grants or publishes:
+                # A desktop is connected to for any of these, and a change
+                # in one of them ends its sessions.
+                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes)
         keys = [
             key
             for key in {*self.levels, *wanted}

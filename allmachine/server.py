@@ -35,6 +35,7 @@ from .accounts import (
     digest,
     transaction,
 )
+from .apps import Apps
 from .chat import IMAGE, Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
@@ -534,6 +535,12 @@ rm -f "$f"
                 return {}
         return abilities
 
+    apps = (
+        Apps(db_path, managed, lambda: host_abilities().get("apps") is True)
+        if managed and not demo
+        else None
+    )
+
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
         op = body.get("op")
@@ -827,6 +834,15 @@ rm -f "$f"
                     media_type="image/" + kind,
                     headers={"Content-Disposition": f'inline; filename="chat.{kind}"'},
                 )
+            if action == "app-icon" and apps:
+                found = (
+                    await run_in_threadpool(apps.icon, request.query_params.get("id"))
+                    if apps.sees(user)
+                    else None
+                )
+                if not found:
+                    raise HTTPException(404)
+                return Response(found[1], media_type=found[0])
             if action == "changes":
                 # What's new for anyone signed in: version notes only.
                 return JSONResponse(
@@ -1024,6 +1040,7 @@ rm -f "$f"
                         ]
                         if demo
                         else [],
+                        apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
                         can_chat=sites.permits("chat_access", user),
                         client_version=VERSION,
@@ -1079,6 +1096,7 @@ rm -f "$f"
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
                         proxmox=proxmox.public() if admin and proxmox else None,
+                        apps=await run_in_threadpool(apps.describe) if admin and apps else None,
                         tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
                             lambda: {
@@ -1467,6 +1485,17 @@ rm -f "$f"
                 raise HTTPException(
                     428 if str(exc) == CONFIRM else 403, str(exc)
                 ) from exc
+        if action == "apps" and apps:
+            if not site.secure and site.origin not in local_origins:
+                raise HTTPException(403, "Use the HTTPS dashboard to manage apps.")
+            if user["name"].startswith(SERVICE):
+                # Letting code run that nobody reviewed is a person's to decide,
+                # whatever control level the desktop that asks was given.
+                raise HTTPException(403, "A person has to do this on the dashboard.")
+            try:
+                return JSONResponse(await run_in_threadpool(apps.person, body))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         if action == "graphics" and graphics:
             changed = await run_in_threadpool(graphics.save, body, db_path)
             if changed:
@@ -1624,6 +1653,8 @@ rm -f "$f"
             app, accounts, sites, managed
         )
         control["channel"].proxmox = proxmox
+        control["channel"].apps = app.state.apps = apps
+        app.state.abilities = abilities
         control["channel"].registration = guest_registration
         app.state.proxmox = proxmox
 

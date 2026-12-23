@@ -37,6 +37,7 @@ async def serve(app, tls):
     if getattr(app.state, "control", None):
         # Keep a reference: the loop holds tasks only weakly.
         app.state.control_task = asyncio.create_task(app.state.control.run())
+        app.state.apps.start()
     servers = [Listener(uvicorn.Config(app, port=8790, **options))]
     if tls:
         servers.append(Listener(uvicorn.Config(app, port=8791, **options, **tls)))

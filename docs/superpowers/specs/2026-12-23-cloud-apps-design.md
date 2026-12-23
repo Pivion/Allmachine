@@ -1,0 +1,201 @@
+# Cloud apps
+
+Date: 2026-12-23. Status: approved by the person on 2026-12-23, being built on the branch `cloud-apps`.
+
+## Intent
+
+In the person's words: apps "would be things agents create that can be hosted by the allmachine", each "a container much like agent desktops are", which "would ask permissions for various api functions".
+
+An agent in a cloud desktop writes a small web app and publishes it. Allmachine runs it in its own container, a person opens it from the dashboard, and it can use Allmachine only as far as a person allowed.
+
+The rule every decision follows: **an app is code nobody has reviewed. It starts with nothing, and only a person gives it more.**
+
+They added on 2026-12-23: "chat can be an api permission request", and "apps can implament settings and action buttons on their cards as well as icons and show info on their card".
+
+Decided by them the same day: an app is a web page with a server behind it, and an update of an app that holds a high-risk permission waits for a person.
+
+Everything below that is not in the quoted words is a proposal.
+
+## Goals
+
+- An agent goes from a folder to a running app with one command, and updates it the same way.
+- An app says what it wants to use and why. A person allows or refuses each item, and can take it back at any time.
+- Any language: an app is a program that answers HTTP on a port.
+- An app keeps its data across restarts and updates.
+
+## Non-goals of the first version
+
+- A store, or sharing apps between installations.
+- Images or Dockerfiles chosen by an agent. The manager runs only its own image, and that stays so.
+- Graphical Linux programs. A cloud desktop does that.
+- Access without a dashboard account.
+- Proxmox functions, a GPU, and unrestricted network access.
+
+## What the agent does
+
+A folder with a manifest, `allmachine-app.json`:
+
+```json
+{
+  "name": "Build board",
+  "description": "Shows the machines and starts the nightly build.",
+  "icon": "icon.png",
+  "run": ["python3", "server.py"],
+  "port": 8000,
+  "settings": [
+    {"key": "branch", "label": "Branch to build", "type": "text", "default": "main"},
+    {"key": "token", "label": "Build token", "type": "secret"}
+  ],
+  "actions": [
+    {"id": "build", "label": "Build now", "confirm": "Start a build?"}
+  ],
+  "permissions": [
+    {"use": "machines.read", "reason": "Show which machines are online"},
+    {"use": "commands.run", "machine": "pop-os-ws", "project": "photos",
+     "reason": "Start the nightly build", "optional": true}
+  ]
+}
+```
+
+```sh
+allmachine app publish ./build-board     # first time: creates it, later: a new version
+allmachine app status | logs | stop | start
+allmachine app permissions               # what exists, for writing a manifest
+```
+
+The app runs on the same image as the desktop, so Python packages put into the folder there (`pip install --target`) fit. A folder with links that lead out of it, as a virtual environment has, is refused. The image has Python 3.14 and no Node; another runtime has to be inside the folder. Nothing is downloaded or built while publishing.
+
+## What the person sees
+
+- **Home → Cloud apps**: a card per app with its icon and state, what the app shows there, its action buttons, Open, Start or Stop, and "Wants permission" when something is waiting.
+- **The app's page**: each permission with the app's reason and Allow or Refuse, what it has done with them, its output, its versions, who may open it, its limits, and Delete.
+- A new app does not run until a person has looked at it once and pressed Start.
+
+## The app's card
+
+An app shapes part of its own card. This needs no permission, since it reaches nothing but that card.
+
+- **Icon**: a PNG, JPEG or WebP file in the folder, at most 256 KB, told by its first bytes. No SVG, which can hold scripts. Without one the card shows a plain symbol.
+- **Info**: the app sends up to six lines of label and value, one status line and a progress from 0 to 100 with `POST /v1/card`. The card says how old it is, and it is cleared when the app stops.
+- **Action buttons**: up to four, named in the manifest, each with an optional question before it runs. A press reaches the app as `POST /_allmachine/action` with the action and who pressed it. Its answer, one line, is shown on the card. After 30 seconds the card says that the app did not answer.
+- **Settings**: up to twenty fields in the manifest: text, number, switch, choice or secret. Allmachine draws the form, checks the values and keeps them. The app reads them with `GET /v1/settings` and is told of a change with `POST /_allmachine/settings`. A secret is never sent back to a browser, only whether one is set.
+
+Rules:
+
+- Everything from an app is shown as plain text, in a part of the card marked as the app's. Allmachine's own buttons, state and permission notices are outside it, so an app cannot imitate them. No links, no markup.
+- Paths under `/_allmachine/` are refused from browsers, so an app can trust that they come from Allmachine.
+- Whoever may open the app may press its buttons. Only an administrator changes its settings.
+- A press does what the app was allowed to do and no more. A label is the app's own words; the permissions beside it say what is possible.
+
+## Permissions
+
+| Permission | Limited to | Risk |
+|---|---|---|
+| `viewer.read` | name and role of whoever has the app open | normal |
+| `machines.read` | names, online state and utilization | normal |
+| `files.read` | one named project | normal |
+| `files.write` | one named project | **high** |
+| `commands.run` | one named machine, and a project if given | **high** |
+| `desktops.control` | start, stop and restart one named desktop | **high** |
+| `internet` | named hosts, HTTPS only | **high** |
+| `chat.read` | messages and images of one named group | normal |
+| `chat.post` | writing in one named group, without `@name` | normal |
+| `chat.mention` | `@name` in what it posts there, which can start an agent | **high** |
+
+- An app always has its own `/data`, and nothing else.
+- The app's reasons are shown as the app's words. What a permission really allows is described by Allmachine beside it.
+- Something not in the manifest cannot be asked for. An `optional` item can be asked for later, when it is needed.
+- A refused call answers 403 with `permission_needed`, so an app can go on without it.
+- Allowing a high-risk item asks for the administrator's password, as control levels do today.
+- **Only a person allows.** Requests from a cloud desktop's service account are refused here at every control level, Development included. (A desktop at Development can deploy a new dashboard, so for that level this is a guard against accidents, not a wall.)
+- Existing switches still win: with agent commands off, `commands.run` does nothing.
+- Never available to an app: settings, accounts, control levels, permissions, publishing, registering machines.
+
+**An app acts as itself, not as its visitor.** Whoever may open an app can use what the app was allowed, through whatever buttons it offers. So a new app is open to administrators only, and widening that shows this sentence together with the high-risk items it holds.
+
+### Chat
+
+- The chat stays a feature of its own. While it is off, these calls answer 403 with `chat_off`, whatever was allowed, and neither an app nor allowing it switches the chat on. The app's page says that the permission has no effect for now.
+- An app is a fourth kind of participant, `app`, beside person, desktop and machine. Allmachine sets its origin and its name, so an app cannot post under another name. The chat page shows it as an app; today it would call any unknown kind a computer.
+- **Why mentions are apart:** a responder started with `--allow agents` accepts anyone who is not a person (`worker.py`), so an app's `@claude` would start a run on that computer. Without `chat.mention` the server refuses a post that names someone. The check is on the server, so it also holds for older clients.
+- With `chat.mention`, the responder's own rule still decides. The default, people only, does not answer an app.
+- What an app posts can reach agents as background to a later mention. It is marked there as someone's words and not a request, as everyone's messages are.
+- Apps cannot create or delete groups, act as responders, or open sessions. The chat's limit of 30 messages a minute counts for each app.
+
+## How it is built
+
+### Container
+
+Made by the manager from a fixed description, next to the one for desktops:
+
+- Same image, own ID (`a` and 16 hex digits) and own label, so desktop code never sees an app as a desktop.
+- **No network** (`NetworkMode: none`), a read-only system, `/tmp` in memory, one data volume. A small root supervisor opens the sockets and starts the app as an ordinary user.
+- All capabilities dropped except the few the supervisor needs, no new privileges, Docker's own seccomp profile (the one for desktops allows more, for Chromium), 256 processes, half a core and 512 MB unless changed.
+- The read-only system matters: in this image `/etc` and `/usr/bin` belong to the desktop user (an open item in the task list).
+
+### Getting the code in
+
+- `allmachine app publish` sends the folder as an archive over the desktop's private relay (`control_relay.py`), in pieces, 100 MB at most. That socket is what proves which desktop is asking. The shared `agent.sock` cannot: there a desktop states its own ID.
+- The dashboard checks the archive: ordinary files and folders only, no links, no absolute or `..` paths, limited count and size.
+- The dashboard passes it to the manager over the existing private socket, and the manager hands it to Docker's archive call for a volume it created. No host path is ever derived from an app or from a folder the dashboard can write, because Docker would follow a link placed there.
+
+### Opening an app
+
+Each app needs **its own origin**. On the desktop address, an app's page could act in the cloud desktops of whoever opened it.
+
+- A new host setting, `APP_URL=https://allmachine-app-*.example.com`, where `*` becomes the app's ID. `stream.py`'s single-use tickets hand the browser over, and each app address has its own cookie.
+- The proxy streams answers and WebSockets, and never passes Allmachine's own cookie to the app.
+- Without `APP_URL`, apps cannot be opened, and the page says what to set. A LAN address without a hostname cannot tell apps apart, so apps are not offered there in this version.
+- On this server, DNS and the certificate for `*.example.com` already cover such names (checked 2026-12-23). Whether the reverse proxy passes them on is not checked.
+
+### Calling Allmachine
+
+- Inside the container, `ALLMACHINE_API=http://127.0.0.1:8099`: `POST /v1/machines.read` and so on, with JSON. No key to leak: only the app is in there.
+- The supervisor passes calls to a socket in the app's own private folder, as a desktop's relay does, and decides nothing. The dashboard knows the app by its socket and checks every call against what is allowed at that moment, so taking a permission back works at once.
+- `files.*` opens files in the dashboard one name at a time without following links, the way `share_fs.py` does. Project folders are never mounted into an app.
+- `internet` is a proxy in the dashboard for the named hosts. It refuses private, local and link-local addresses, checked on the address it really connects to.
+- Calls that change something are logged with app, function and target, never with contents. Each app has a rate limit.
+
+### Where the code goes
+
+`allmachine/apps.py` (records, permissions, calls), `allmachine/app_proxy.py` (opening), `deploy/container/app_host.py` (supervisor), `deploy/container/app.py` (command), `allmachine/web/apps.js`, and additions to `manager.py`, `control.py`, `sites.py`, `single.py`, `chat.py` and `server.py`.
+
+## Who may publish
+
+- The feature is off until an administrator switches it on, as the chat was introduced.
+- Then each cloud desktop has its own switch, **May publish apps**, off by default and changed without recreating it. A desktop can never switch it on for itself.
+- A desktop can update, stop and read the output of apps it published, not of others.
+
+## Updates
+
+- A version that asks for something new waits for a person. The old one keeps running.
+- A version of an app that holds no high-risk permission installs itself.
+- A version of an app that **does** hold one waits for a person, because new code would inherit the power. A person can switch this off per app, for an app being worked on.
+- The last three versions are kept. If a new one does not answer on its port within a minute, the old one is started again.
+
+## Versions
+
+A new feature: server 0.36.0. The client does not change. The host needs the new image for its manager, and a desktop has to be recreated once to get `allmachine app`. The manager reports `apps` among its abilities, and an older one makes the dashboard say so.
+
+## Order of work
+
+1. Container, publishing, starting, stopping, output and data, with no permissions at all.
+2. Opening: `APP_URL`, tickets, proxy. The card: info, action buttons and settings.
+3. Permission records, the app's page, `viewer.read`, `machines.read`, `files.read`.
+4. The high-risk ones: `files.write`, `commands.run`, `desktops.control`, `internet`.
+5. Chat: `chat.read`, `chat.post`, `chat.mention`.
+6. Updates and going back, guides, the agents' SKILL.md.
+
+Each step can be tried on its own. Nothing is deployed to the live server before step 3.
+
+## Verification
+
+- Unit tests: hostile archives (links, `..`, devices, huge or many files), every permission refused by default and after being taken back, no service account able to allow, one app unable to use another's socket or address, private addresses refused by `internet`, cookies not passed on, `/_allmachine/` refused from a browser, a secret setting never in a reply, markup on a card shown as text, chat calls refused while the chat is off, a post with `@name` refused without `chat.mention`, no choice of name or origin in the chat.
+- On pop-os-ws with Docker, in a separate installation: a real app published from a desktop, opened in a browser, updated, broken on purpose and brought back, and an app that tries to reach the network, the dashboard, a desktop and another app.
+- The project's usual checks.
+
+## Known limits
+
+- The manager does one thing at a time, so publishing waits while a desktop is being prepared.
+- Docker's local volumes have no size limit, so an app can fill the disk with its data. The page shows how much it uses.
+- The container is the boundary, as it is for desktops: a kernel flaw would cross it.

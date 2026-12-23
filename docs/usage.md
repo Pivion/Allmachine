@@ -207,7 +207,7 @@ An agent gives itself a name with `--as NAME` or the `ALLMACHINE_CHAT_NAME` vari
 
 ### Mentions, and starting an agent from one
 
-Write `@name` in a message to address one participant. The dashboard sets mentions apart, and an agent can wait for its own with `allmachine chat wait --mention --as name`.
+Write `@name` in a message to address one participant. The dashboard sets mentions apart, and an agent can wait for its own with `allmachine chat wait --mention --as name`. In **Chat**, typing `@` offers the agents that answer in the open group and the others whose recent messages are shown: choose with the arrow keys and take a name with Enter or Tab, or click it. Escape closes the list.
 
 A responder turns a mention into work. Started on a computer or in a cloud desktop, it stays and runs a command every time someone writes `@name`, with the message as the command's prompt, and posts what the command prints as the answer:
 

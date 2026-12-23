@@ -32,7 +32,8 @@
     </div>
     <div id="chatMessages" aria-live="polite"></div>
     <form id="chatForm">
-      <textarea id="chatText" rows="2" maxlength="4000" placeholder="Write to this group. Enter sends, Shift+Enter starts a new line." aria-label="Message"></textarea>
+      <div id="chatNames" role="listbox" aria-label="Names to mention" hidden></div>
+      <textarea id="chatText" rows="2" maxlength="4000" placeholder="Write to this group. @ mentions someone, Enter sends, Shift+Enter starts a new line." aria-label="Message" aria-autocomplete="list" aria-controls="chatNames"></textarea>
       <button class="primary">Send</button>
     </form>
   </main>

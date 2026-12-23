@@ -287,3 +287,86 @@ test("a server that names no agents shows none", async () => {
   assert.equal(web.$("#chatMessages").children.length, 1);
   assert.equal(web.$("#chatStatus").textContent, "");
 });
+
+// Types into the entry as a person would, with the caret at the end or where told.
+function typing(web) {
+  const field = web.$("#chatText");
+  field.setSelectionRange = (start, end) => Object.assign(field, {selectionStart: start, selectionEnd: end});
+  return {
+    field,
+    type(value, caret = value.length) {
+      field.value = value;
+      field.setSelectionRange(caret, caret);
+      field.oninput();
+    },
+    press(key, more) {
+      let held = false;
+      field.onkeydown({key, preventDefault() { held = true; }, ...more});
+      return held;
+    },
+    names: () => (web.$("#chatNames").hidden ? [] : web.$("#chatNames").children.map(row => row.children[0].textContent)),
+    marked: () => web.$("#chatNames").children.find(row => row.getAttribute("aria-selected") === "true")?.children[0].textContent,
+  };
+}
+
+test("typing @ offers the agents and who wrote here", async () => {
+  const web = await open([agent({name: "away", state: "offline"}), agent(), agent({name: "codex", kind: "machine", origin: "pc"})]);
+  const said = (id, name, more) => ({id, name, kind: "person", origin: name, time: 1, text: "hi", mine: false, ...more});
+  web.reply(200, {...chat([agent({name: "away", state: "offline"}), agent(), agent({name: "codex"})]), messages: [said(1, "anna"), said(2, "me", {mine: true}), said(3, "two words"), said(4, "Claude")]});
+  await web.run("refresh")();
+  const entry = typing(web);
+  entry.type("@");
+  // Oneself and names that cannot be mentioned are left out, and each name comes once.
+  assert.deepEqual(entry.names(), ["@claude", "@codex", "@away", "@anna"]);
+  entry.type("ask @C");
+  assert.deepEqual(entry.names(), ["@claude", "@codex"]);
+  entry.type("mail anna@c");
+  assert.deepEqual(entry.names(), []);
+  entry.type("@nobody");
+  assert.deepEqual(entry.names(), []);
+});
+
+test("keys choose a name, and Enter sends once there is nothing to choose", async () => {
+  const web = await open([agent(), agent({name: "codex"})]);
+  const entry = typing(web);
+  let submitted = 0;
+  web.$("#chatForm").requestSubmit = () => submitted++;
+  entry.type("@c");
+  assert.equal(entry.marked(), "@claude");
+  assert.equal(entry.press("ArrowDown"), true);
+  assert.equal(entry.marked(), "@codex");
+  // A refresh keeps the choice.
+  await web.poll([agent(), agent({name: "codex", state: "working"})]);
+  assert.equal(entry.marked(), "@codex");
+  entry.press("Enter");
+  assert.equal(entry.field.value, "@codex ");
+  assert.equal(submitted, 0);
+  assert.deepEqual(entry.names(), []);
+  entry.press("Enter");
+  assert.equal(submitted, 1);
+  // Up from the first goes to the last; Tab takes too, in the middle of a text.
+  entry.type("hey @cl there", 7);
+  entry.press("Tab");
+  assert.equal(entry.field.value, "hey @claude there");
+  assert.equal(entry.field.selectionStart, 12);
+  entry.type("@c");
+  entry.press("ArrowUp");
+  assert.equal(entry.marked(), "@codex");
+  // Escape closes it, a whole name needs no help, and Tab is the browser's again.
+  entry.press("Escape");
+  assert.deepEqual(entry.names(), []);
+  assert.equal(entry.press("Tab"), false);
+  entry.type("@Claude");
+  entry.press("Enter");
+  assert.equal(submitted, 2);
+  // An input method's own Enter does nothing here.
+  entry.type("@c");
+  entry.press("Enter", {isComposing: true});
+  assert.equal(entry.field.value, "@c");
+  // A click takes a name; another group closes the list.
+  web.$("#chatNames").children[1].click();
+  assert.equal(entry.field.value, "@codex ");
+  entry.type("@");
+  await web.poll([], "website");
+  assert.deepEqual(entry.names(), []);
+});

@@ -4,6 +4,8 @@ const $=selector=>document.querySelector(selector);
 let groups=[], chosen=new URLSearchParams(location.search).get("group")||localStorage.getItem("allmachine-chat-group")||"general";
 let last=0, loaded=null, busy=false;
 let drawn="", asking=false, actions=[];
+// Who can be mentioned in the open group, and what is offered for the @ being typed.
+let agents=[], writers=new Map(), offered=[], marked=0;
 function seen(){
   try{return JSON.parse(localStorage.getItem("allmachine-chat-seen"))||{};}catch{return {};}
 }
@@ -72,6 +74,67 @@ function mention(name){
   const at="@"+name;
   // Mentions are read without regard to case.
   if(field.value.slice(0,at.length).toLowerCase()!==at.toLowerCase()||!/^(\s|$)/.test(field.value.slice(at.length)))field.value=at+" "+field.value;
+  offer([]);
+  field.focus();
+}
+// The @ and the letters before the caret, when they can become a mention.
+function typed(){
+  const field=$("#chatText");
+  if(field.selectionStart!==field.selectionEnd)return null;
+  const found=/(?:^|[^A-Za-z0-9_.@-])@([A-Za-z0-9_.-]*)$/.exec(field.value.slice(0,field.selectionStart));
+  return found&&{word:found[1].toLowerCase(),start:field.selectionStart-found[1].length-1};
+}
+function known(){
+  // Agents first, those that are away after the others, then who else wrote here.
+  const names=new Map();
+  const away=agent=>Number(agent.state==="offline");
+  for(const agent of [...agents].sort((a,b)=>away(a)-away(b))){
+    const key=agent.name.toLowerCase();
+    if(!names.has(key))names.set(key,{name:agent.name,about:`${origin(agent)} · ${STATES[agent.state]||agent.state}`});
+  }
+  for(const [key,writer] of writers)if(!names.has(key))names.set(key,writer);
+  return [...names.values()];
+}
+function offer(list,name){
+  offered=list;
+  marked=Math.max(0,list.findIndex(item=>item.name===name));
+  const box=$("#chatNames"), field=$("#chatText");
+  box.hidden=!list.length;
+  box.replaceChildren(...list.map((item,index)=>{
+    const row=el("div",undefined,"chat-offer");
+    row.id="chatName"+index;
+    row.setAttribute("role","option");
+    row.append(el("strong","@"+item.name),el("span",item.about,"chat-origin"));
+    // Pressing it leaves the caret in the entry.
+    row.onmousedown=event=>event.preventDefault();
+    row.onclick=()=>take(item.name);
+    return row;
+  }));
+  if(list.length)mark(marked);
+  else field.removeAttribute("aria-activedescendant");
+}
+function mark(index){
+  marked=(index+offered.length)%offered.length;
+  const rows=[...$("#chatNames").children];
+  rows.forEach((row,at)=>row.setAttribute("aria-selected",String(at===marked)));
+  rows[marked].scrollIntoView({block:"nearest"});
+  $("#chatText").setAttribute("aria-activedescendant",rows[marked].id);
+}
+function suggest(){
+  const now=typed(), names=now?known():[];
+  // A name written in full needs no help, and Enter sends it.
+  if(!now||names.some(item=>item.name.toLowerCase()===now.word))return offer([]);
+  offer(names.filter(item=>item.name.toLowerCase().startsWith(now.word)),offered[marked]?.name);
+}
+function take(name){
+  const now=typed(), field=$("#chatText");
+  if(!now)return offer([]);
+  // What is left of a name behind the caret goes too.
+  const rest=field.value.slice(field.selectionStart).replace(/^[A-Za-z0-9_.-]*[ ]?/,"");
+  const before=field.value.slice(0,now.start)+"@"+name+" ";
+  field.value=before+rest;
+  field.setSelectionRange(before.length,before.length);
+  offer([]);
   field.focus();
 }
 function agentRow(agent){
@@ -106,6 +169,7 @@ function doubles(list){
   });
 }
 function drawAgents(list){
+  agents=list;
   // Redrawn only for news, so that a button does not vanish under the pointer.
   const now=JSON.stringify(list);
   if(now===drawn)return;
@@ -187,6 +251,8 @@ function choose(name){
   if(name!==chosen){
     note(false);
     drawAgents([]);
+    writers=new Map();
+    offer([]);
   }
   chosen=name;
   localStorage.setItem("allmachine-chat-group",name);
@@ -207,12 +273,16 @@ async function refresh(){
     const box=$("#chatMessages");
     const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<60;
     if(fresh){
+      writers=new Map();
       box.replaceChildren();
       if(!reply.messages.length)box.append(el("p","Nothing here yet.","chat-empty"));
     }else if(reply.messages.length){
       box.querySelector(".chat-empty")?.remove();
     }
     box.append(...reply.messages.map(messageNode));
+    for(const message of reply.messages){
+      if(!message.mine&&/^[A-Za-z0-9_.-]+$/.test(message.name))writers.set(message.name.toLowerCase(),{name:message.name,about:origin(message)});
+    }
     last=reply.last;
     loaded=chosen;
     const read=seen();
@@ -220,6 +290,7 @@ async function refresh(){
     localStorage.setItem("allmachine-chat-seen",JSON.stringify(read));
     drawGroups();
     drawAgents(reply.responders||[]);
+    if(offered.length)suggest();
     if(fresh||(atEnd&&reply.messages.length))box.scrollTop=box.scrollHeight;
     status("");
   }catch(error){
@@ -239,10 +310,23 @@ $("#chatForm").onsubmit=async event=>{
   try{
     await call("",{op:"post",group:chosen,text});
     field.value="";
+    offer([]);
     await refresh();
   }catch(error){status(error.message,true);}
 };
+$("#chatText").oninput=suggest;
+$("#chatText").onclick=suggest;
+$("#chatText").onblur=()=>offer([]);
+$("#chatText").onkeyup=event=>{
+  if(["ArrowLeft","ArrowRight","Home","End"].includes(event.key))suggest();
+};
 $("#chatText").onkeydown=event=>{
+  // Keys that finish a character in an input method are not ours.
+  if(event.isComposing)return;
+  if(offered.length&&!event.shiftKey&&!event.ctrlKey&&!event.altKey&&!event.metaKey){
+    const act={ArrowDown:()=>mark(marked+1),ArrowUp:()=>mark(marked-1),Enter:()=>take(offered[marked].name),Tab:()=>take(offered[marked].name),Escape:()=>offer([])}[event.key];
+    if(act){event.preventDefault();act();return;}
+  }
   if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("#chatForm").requestSubmit();}
 };
 $("#chatCreate").onclick=async()=>{

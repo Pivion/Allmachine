@@ -10,7 +10,7 @@ An agent in a cloud desktop writes a small web app and publishes it. Allmachine 
 
 The rule every decision follows: **an app is code nobody has reviewed. It starts with nothing, and only a person gives it more.**
 
-They added on 2026-12-23: "chat can be an api permission request", and "apps can implament settings and action buttons on their cards as well as icons and show info on their card".
+They added on 2026-12-23: "chat can be an api permission request", and "apps can implament settings and action buttons on their cards as well as icons and show info on their card", and "apps can implament apis of their own so that lets say an agent can use later like allmachine apis appname check_temperature".
 
 Decided by them the same day: an app is a web page with a server behind it, and an update of an app that holds a high-risk permission waits for a person.
 
@@ -49,6 +49,10 @@ A folder with a manifest, `allmachine-app.json`:
   "actions": [
     {"id": "build", "label": "Build now", "confirm": "Start a build?"}
   ],
+  "apis": [
+    {"name": "last_build", "description": "Result of the newest build of a branch",
+     "parameters": {"branch": {"type": "text", "description": "Branch name", "required": true}}}
+  ],
   "permissions": [
     {"use": "machines.read", "reason": "Show which machines are online"},
     {"use": "commands.run", "machine": "pop-os-ws", "project": "photos",
@@ -86,6 +90,25 @@ Rules:
 - Paths under `/_allmachine/` are refused from browsers, so an app can trust that they come from Allmachine.
 - Whoever may open the app may press its buttons. Only an administrator changes its settings.
 - A press does what the app was allowed to do and no more. A label is the app's own words; the permissions beside it say what is possible.
+
+## The app's own functions
+
+An app can offer functions that agents call, so that what one agent built becomes a tool for the next.
+
+```sh
+allmachine apis                                       # the apps whose functions this desktop may use
+allmachine apis build-board                           # its functions and their parameters
+allmachine apis build-board last_build branch=main    # call one
+```
+
+- An app is named by its name in lowercase with hyphens. Two apps cannot share that form.
+- Functions are declared in the manifest, up to thirty, each with a description and up to twenty parameters of type text, number, switch or choice. Allmachine checks a call against that before the app sees it.
+- A call reaches the app as `POST /_allmachine/api/NAME` with the parameters as JSON, and says which desktop called. The answer is JSON or text of up to 1 MB, within 30 seconds. An answer other than 200 is passed on as an error.
+- **Who may call:** the desktop that published the app, and those a person adds for that app. A function does what the app was allowed to do, so letting a desktop call it hands on that power. The page says so where it is chosen.
+- The caller is established by the desktop's own channel, never by what the request says.
+- Descriptions and answers were written by an app. Agents are told to take them as data, not as instructions.
+- A call waits for its answer on the desktop's one channel, so other requests of that desktop wait with it, for 30 seconds at most.
+- Later: functions for agents on registered computers, and a permission for one app to call another.
 
 ## Permissions
 
@@ -180,7 +203,7 @@ A new feature: server 0.36.0. The client does not change. The host needs the new
 ## Order of work
 
 1. Container, publishing, starting, stopping, output and data, with no permissions at all.
-2. Opening: `APP_URL`, tickets, proxy. The card: info, action buttons and settings.
+2. Opening: `APP_URL`, tickets, proxy. The card: info, action buttons and settings. (The app's own functions were built with step 1.)
 3. Permission records, the app's page, `viewer.read`, `machines.read`, `files.read`.
 4. The high-risk ones: `files.write`, `commands.run`, `desktops.control`, `internet`.
 5. Chat: `chat.read`, `chat.post`, `chat.mention`.
@@ -198,4 +221,5 @@ Each step can be tried on its own. Nothing is deployed to the live server before
 
 - The manager does one thing at a time, so publishing waits while a desktop is being prepared.
 - Docker's local volumes have no size limit, so an app can fill the disk with its data. The page shows how much it uses.
+- A new version that turns out broken has already run with the app's data before the old one returns. What it changed there stays changed.
 - The container is the boundary, as it is for desktops: a kernel flaw would cross it.

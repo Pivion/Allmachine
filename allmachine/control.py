@@ -345,7 +345,7 @@ class Control:
             status, data = 400, dict(error=str(exc))
         except HTTPException as exc:
             status, data = exc.status_code, dict(error=exc.detail)
-        if op not in ("upload", "status", "logs"):
+        if op not in ("upload", "status", "logs", "apis", "call"):
             name = body.get("name") if isinstance(body, dict) else ""
             self.record(key, f"app {op} {name or data.get('id', '')}".strip(), status)
         return dict(status=status, data=data)
@@ -444,7 +444,9 @@ class Control:
                 if self.proxmox and not item.get("deleted")
                 else []
             )
-            publishes = bool(self.apps and self.apps.publishes(key))
+            publishes = bool(
+                self.apps and (self.apps.publishes(key) or self.apps.usable(key))
+            )
             if level != "off" or grants or publishes:
                 # A desktop is connected to for any of these, and a change
                 # in one of them ends its sessions.

@@ -52,6 +52,10 @@ def main():
         # Ports between this desktop and registered computers.
         tool = "/usr/local/bin/allmachine-tunnel"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["apis"]:
+        # Functions that cloud apps offer to the agents of this desktop.
+        tool = "/usr/local/bin/allmachine-app"
+        os.execv(tool, [tool, "--apis", *sys.argv[2:]])
     if sys.argv[1:2] == ["app"]:
         # Cloud apps this desktop publishes, where an administrator allowed it.
         tool = "/usr/local/bin/allmachine-app"
@@ -83,6 +87,7 @@ def main():
     commands.add_parser(
         "tunnel", help="Reach ports of registered computers, or offer this desktop's"
     )
+    commands.add_parser("apis", help="Use functions that cloud apps offer to agents")
     commands.add_parser(
         "app", help="Publish web apps that run in containers of their own, if this desktop may"
     )

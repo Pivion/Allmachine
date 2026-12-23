@@ -11,8 +11,11 @@ that for the person.
 import base64
 import binascii
 import hashlib
+import http.client
 import json
+import re
 import secrets
+import socket
 import threading
 import time
 from pathlib import Path
@@ -20,12 +23,64 @@ from pathlib import Path
 from starlette.exceptions import HTTPException
 
 from .accounts import transaction
-from .app_spec import LIMIT, PACKED, repack, valid_app
+from .app_spec import LIMIT, PACKED, arguments, repack, slug, valid_app
 from .chat import image_type
+from .desktop_spec import BUS
 
 PIECE = 2 * 1024 * 1024  # bytes of an archive in one request
 UPLOAD = 600  # seconds an upload that does not go on is kept
 VERSIONS = 3
+ANSWER = 1024 * 1024  # bytes of what a function of an app answers
+PATIENCE = 30  # seconds
+
+
+class Line(http.client.HTTPConnection):
+    """HTTP over the private socket of one app."""
+
+    def __init__(self, path):
+        super().__init__("app", timeout=PATIENCE)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+def tell(key, path, body, caller):
+    """Send an app something from Allmachine itself. Returns the status and the answer.
+
+    Paths below /_allmachine/ are what an app can trust to come from here.
+    """
+    conn = Line(BUS / key / "web.sock")
+    until = time.monotonic() + PATIENCE
+    try:
+        conn.request(
+            "POST",
+            "/_allmachine/" + path,
+            json.dumps(body),
+            {"Content-Type": "application/json", "X-Allmachine-Caller": caller},
+        )
+        response = conn.getresponse()
+        answer = b""
+        while piece := response.read1(65536):
+            answer += piece
+            if len(answer) > ANSWER:
+                raise ValueError("The app's answer is too long.")
+            if time.monotonic() > until:
+                raise TimeoutError()
+        return response.status, answer
+    except TimeoutError:
+        raise ValueError(f"The app did not answer within {PATIENCE} seconds.") from None
+    except (OSError, http.client.HTTPException):
+        raise ValueError("The app did not answer.") from None
+    finally:
+        conn.close()
+
+
+def plain(data):
+    """Text without control characters, as it can end up in a terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", data.decode("utf-8", "replace"))
 
 
 class Apps:
@@ -46,6 +101,7 @@ class Apps:
         self.enabled = saved.get("enabled", False)
         self.publishers = saved.get("publishers", [])
         self.items = saved.get("items", {})
+        desktops.removed = self.forget
         # What a restart cut off is not going to arrive any more.
         for left in [*self.folder.glob("upload-*"), *self.folder.glob("new-*")]:
             left.unlink(missing_ok=True)
@@ -62,12 +118,36 @@ class Apps:
     def publishes(self, desktop):
         """Whether a person allowed this cloud desktop to publish apps."""
         with self.lock:
-            item = self.desktops.items.get(desktop)
-            if desktop in self.publishers and (not item or item.get("deleted")):
-                # A home that is restored later starts without it.
-                self.publishers = [key for key in self.publishers if key != desktop]
-                self.save()
+            self.forget(desktop)
             return self.enabled and desktop in self.publishers
+
+    def forget(self, desktop):
+        """Take from a deleted desktop what it was allowed. A home that is
+        restored later starts without it."""
+        with self.lock:
+            item = self.desktops.items.get(desktop)
+            if item and not item.get("deleted"):
+                return
+            held = [k for k, v in self.items.items() if desktop in v.get("callers", [])]
+            if desktop in self.publishers or held:
+                self.publishers = [key for key in self.publishers if key != desktop]
+                for key in held:
+                    callers = [c for c in self.items[key]["callers"] if c != desktop]
+                    self.items[key] = dict(self.items[key], callers=callers)
+                self.save()
+
+    def usable(self, desktop):
+        """The apps whose functions this desktop may call, by their name in a command."""
+        with self.lock:
+            self.forget(desktop)
+            item = self.desktops.items.get(desktop)
+            if not self.enabled or not item or item.get("deleted"):
+                return {}
+            return {
+                slug(app["name"]): key
+                for key, app in self.items.items()
+                if app.get("apis") and desktop in (app["desktop"], *app.get("callers", []))
+            }
 
     def sees(self, user):
         return bool(self.enabled and user and user["role"] == "admin")
@@ -115,6 +195,9 @@ class Apps:
             error=item["error"],
             outdated=bool(state and state["outdated"]),
             icon=f"/api/app-icon?id={key}&v={item['icon']}" if item["icon"] else "",
+            apis=item.get("apis", []),
+            callers=item.get("callers", []),
+            publisher=item["desktop"],
         )
 
     def visible(self, user):
@@ -225,18 +308,17 @@ class Apps:
                 self.run(key)
             elif op == "stop":
                 self.halt(key)
+            elif op == "callers":
+                self.update(key, callers=self.chosen(body.get("desktops")))
             elif op != "logs":
                 raise ValueError("Invalid app action.")
         return self.logs(key) if op == "logs" else dict(id=key)
 
     def configure(self, body):
         enabled, publishers = body.get("enabled"), body.get("publishers")
-        if type(enabled) is not bool or not isinstance(publishers, list):
-            raise ValueError("Choose whether to switch on cloud apps, and who publishes.")
-        for key in publishers:
-            item = self.desktops.items.get(key) if isinstance(key, str) else None
-            if not item or item.get("deleted"):
-                raise ValueError("Choose existing cloud desktops.")
+        if type(enabled) is not bool:
+            raise ValueError("Choose whether to switch on cloud apps.")
+        publishers = self.chosen(publishers)
         if enabled and not self.supported():
             raise ValueError(
                 "The Allmachine manager on this host is older and cannot run apps. Update the server first."
@@ -246,11 +328,19 @@ class Apps:
             if self.jobs:
                 raise ValueError("Wait until the apps being changed are done.")
             stop = [k for k, v in self.items.items() if v["approved"] and not v["stopped"]]
-        self.enabled, self.publishers = enabled, sorted(set(publishers))
+        self.enabled, self.publishers = enabled, publishers
         self.save()
         for key in stop:
             self.halt(key)
         return self.describe()
+
+    def chosen(self, desktops):
+        """A list of cloud desktops that a person ticked."""
+        for key in desktops if isinstance(desktops, list) else [None]:
+            item = self.desktops.items.get(key) if isinstance(key, str) else None
+            if not item or item.get("deleted"):
+                raise ValueError("Choose existing cloud desktops.")
+        return sorted(set(desktops))
 
     # What a desktop sends
 
@@ -260,6 +350,8 @@ class Apps:
             raise PermissionError(
                 "Cloud apps are switched off. An administrator can switch them on in the dashboard."
             )
+        if isinstance(body, dict) and body.get("op") in ("apis", "call"):
+            return self.functions(desktop, body)
         if not self.publishes(desktop):
             raise PermissionError(
                 "This desktop may not publish apps. An administrator allows it in the dashboard: Home, Cloud apps."
@@ -280,7 +372,7 @@ class Apps:
                 (
                     k
                     for k, v in own.items()
-                    if isinstance(name, str) and v["name"].casefold() == name.casefold()
+                    if isinstance(name, str) and slug(v["name"]) == slug(name)
                 ),
                 None,
             )
@@ -295,6 +387,46 @@ class Apps:
             elif op == "stop":
                 self.halt(key)
         return self.logs(key) if op == "logs" else dict(id=key)
+
+    def functions(self, desktop, body):
+        """List or call what apps offer to the agents of a desktop."""
+        usable = self.usable(desktop)
+        if body["op"] == "apis":
+            with self.lock:
+                return dict(
+                    apps=[
+                        dict(
+                            app=name,
+                            description=self.items[key]["description"],
+                            status=self.describe_app(key)["status"],
+                            apis=self.items[key]["apis"],
+                        )
+                        for name, key in sorted(usable.items())
+                    ]
+                )
+        if not usable:
+            raise PermissionError(
+                "No app offers functions to this desktop. A person can allow it on the app's card in the dashboard."
+            )
+        key = usable.get(slug(str(body.get("name"))))
+        if not key:
+            raise ValueError("No app of that name for this desktop. There are: " + ", ".join(sorted(usable)) + ".")
+        with self.lock:
+            offered = {item["name"]: item for item in self.items[key]["apis"]}
+            status = self.describe_app(key)["status"]
+        function = offered.get(str(body.get("function")))
+        if not function:
+            raise ValueError("The app has no function of that name. It has: " + ", ".join(offered) + ".")
+        values = arguments(function, body.get("parameters", {}))
+        if status not in ("healthy", "starting", "updating"):
+            raise ValueError("The app is not running.")
+        code, answer = tell(key, "api/" + function["name"], values, "desktop:" + desktop)
+        if code != 200:
+            raise ValueError(f"The app answered {code}: {plain(answer)[:500]}")
+        try:
+            return dict(answer=json.loads(answer))
+        except (ValueError, RecursionError):
+            return dict(answer=plain(answer))
 
     def discard(self, desktop):
         if entry := self.uploads.pop(desktop, None):
@@ -354,7 +486,7 @@ class Apps:
         """Take in a checked archive as a new app or a new version. With the lock."""
         name = manifest["name"].strip()
         key = next(
-            (k for k, v in self.items.items() if v["name"].casefold() == name.casefold()), None
+            (k for k, v in self.items.items() if slug(v["name"]) == slug(name)), None
         )
         if key and self.items[key]["desktop"] != desktop:
             raise ValueError("An app of this name was published by another desktop.")
@@ -383,7 +515,7 @@ class Apps:
             versions = [*self.items[key]["versions"], version][-VERSIONS:]
             self.update(
                 key, name=name, description=manifest["description"], version=version,
-                versions=versions, updated=int(time.time()),
+                versions=versions, updated=int(time.time()), apis=manifest["apis"],
                 icon=hashlib.sha256(icon).hexdigest()[:12] if icon else "",
             )  # fmt: skip
             self.desktops.call(dict(op="app-prune", id=key, keep=versions))

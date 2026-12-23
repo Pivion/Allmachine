@@ -47,6 +47,95 @@ def inside(name):
     return parts
 
 
+def slug(name):
+    """An app's name as it is written in a command."""
+    return re.sub(r"[\W_]+", "-", name.casefold()).strip("-")
+
+
+def functions(value):
+    """The checked functions an app offers to agents."""
+
+    def wrong(text):
+        raise ValueError(f"{MANIFEST}: {text}")
+
+    def fields(item, known, what):
+        if not isinstance(item, dict):
+            wrong(f"{what} has to be an object.")
+        for key in item:
+            if key not in known:
+                wrong(f"{what}: {key[:40]!r} is not known here.")
+
+    if not isinstance(value, list) or len(value) > 30:
+        wrong("apis is a list of up to 30 functions.")
+    result, names = [], set()
+    for item in value:
+        fields(item, ("name", "description", "parameters"), "a function in apis")
+        name = item.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", name):
+            wrong(f"name the function {str(name)[:40]!r} with lowercase letters, digits and _.")
+        if name in names:
+            wrong(f"the function {name} is there twice.")
+        names.add(name)
+        if not text(item.get("description"), 300) or not item["description"].strip():
+            wrong(f"give {name} a description in one line, for the agents that choose it.")
+        given = item.get("parameters", {})
+        if not isinstance(given, dict) or len(given) > 20:
+            wrong(f"{name} takes an object of up to 20 parameters.")
+        parameters = {}
+        for key, about in given.items():
+            what = f"the parameter {key[:40]!r} of {name}"
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", key):
+                wrong(f"write {what} with lowercase letters, digits and _.")
+            fields(about, ("type", "description", "required", "options"), what)
+            about = {"description": "", "required": False, **about}
+            if about.get("type") not in ("text", "number", "switch", "choice"):
+                wrong(f"{what} needs the type text, number, switch or choice.")
+            if not text(about["description"], 200) or type(about["required"]) is not bool:
+                wrong(f"{what}: description is one line, required is true or false.")
+            options = about.get("options")
+            if (about["type"] == "choice") != ("options" in about) or "options" in about and (
+                not isinstance(options, list)
+                or not 1 <= len(options) <= 50
+                or not all(text(option, 80) for option in options)
+            ):
+                wrong(f"{what}: a choice, and nothing else, has a list of options.")
+            parameters[key] = about
+        result.append(dict(name=name, description=item["description"], parameters=parameters))
+    return result
+
+
+def arguments(function, given):
+    """The values of a call, turned into what the function declared."""
+    declared = function["parameters"]
+    if not isinstance(given, dict):
+        raise ValueError("Give the parameters as NAME=VALUE.")
+    for key in given:
+        if key not in declared:
+            known = ", ".join(declared) or "none"
+            raise ValueError(f"{function['name']} has no parameter {str(key)[:40]!r}. It takes: {known}.")
+    result = {}
+    for key, about in declared.items():
+        if key not in given:
+            if about["required"]:
+                raise ValueError(f"{function['name']} needs the parameter {key}.")
+            continue
+        value = given[key]
+        if not isinstance(value, str) or len(value) > 4000:
+            raise ValueError(f"{key} is a text of up to 4000 characters.")
+        if about["type"] == "number":
+            if not re.fullmatch(r"-?[0-9]{1,15}(\.[0-9]{1,15})?", value):
+                raise ValueError(f"{key} has to be a number.")
+            value = float(value) if "." in value else int(value)
+        elif about["type"] == "switch":
+            if value.lower() not in ("yes", "no", "true", "false", "on", "off"):
+                raise ValueError(f"{key} has to be yes or no.")
+            value = value.lower() in ("yes", "true", "on")
+        elif about["type"] == "choice" and value not in about["options"]:
+            raise ValueError(f"{key} has to be one of: {', '.join(about['options'])}.")
+        result[key] = value
+    return result
+
+
 def manifest(source):
     """The checked manifest of an app, with a value for everything optional."""
     if len(source) > 65536:
@@ -57,11 +146,11 @@ def manifest(source):
         raise ValueError(f"{MANIFEST} is not valid JSON.") from None
     if not isinstance(data, dict):
         raise ValueError(f"{MANIFEST} has to hold an object.")
-    data = {"description": "", "icon": "", **data}
+    data = {"description": "", "icon": "", "apis": [], **data}
     for key in data:
-        if key not in ("name", "description", "icon", "run", "port"):
+        if key not in ("name", "description", "icon", "run", "port", "apis"):
             raise ValueError(f"{MANIFEST}: {key[:40]!r} is not known here.")
-    if not text(data.get("name"), 48) or not data["name"].strip():
+    if not text(data.get("name"), 48) or not slug(data["name"]):
         raise ValueError(f"{MANIFEST}: give a name of up to 48 characters.")
     if not text(data["description"], 200):
         raise ValueError(f"{MANIFEST}: keep the description to one line of 200 characters.")
@@ -77,6 +166,7 @@ def manifest(source):
     port = data.get("port")
     if type(port) is not int or not 1024 <= port <= 65535 or port == API_PORT:
         raise ValueError(f"{MANIFEST}: choose a port from 1024 to 65535, except {API_PORT}.")
+    data["apis"] = functions(data["apis"])
     if data["icon"] != "":
         try:
             inside(data["icon"])

@@ -132,6 +132,7 @@ class Desktops:
         self.online = False
         self.pending = None
         self.error = ""
+        self.removed = lambda key: None  # told when a desktop is deleted
         with transaction(path) as db:
             row = db.execute(
                 "SELECT value FROM preferences WHERE name='desktops'"
@@ -399,6 +400,7 @@ class Desktops:
         # restores it starts from no control and grants it again on purpose.
         kept = dict(item, options=dict(item["options"], control="off"))
         self.save({**self.items, key: dict(kept, deleted=True, stopped=True)})
+        self.removed(key)
         if body.get("permanent"):
             self.purge(key, item, body)
         self.refresh()

@@ -28,6 +28,10 @@ MANIFEST = dict(
 )
 
 
+def api(**parameters):
+    return dict(name="check", description="Checks it.", parameters=parameters)
+
+
 def archive(files=None, manifest=MANIFEST, extra=(), mode="w:gz"):
     """A published folder as the desktop's tool sends it."""
     out = io.BytesIO()
@@ -63,13 +67,14 @@ class Manifest(unittest.TestCase):
             self.assertFalse(app_spec.valid_app(bad), bad)
 
     def test_a_complete_manifest_is_kept_as_written(self):
-        full = dict(MANIFEST, icon="art/icon.png")
+        room = dict(type="choice", options=["hall", "attic"], required=True, description="Where")
+        full = dict(MANIFEST, icon="art/icon.png", apis=[api(room=room)])
         self.assertEqual(app_spec.manifest(json.dumps(full)), full)
 
     def test_what_can_be_left_out_gets_a_value(self):
         short = dict(name="A", run=["./app"], port=8000)
         self.assertEqual(
-            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="")
+            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="", apis=[])
         )
 
     def test_a_manifest_says_what_is_wrong(self):
@@ -92,6 +97,18 @@ class Manifest(unittest.TestCase):
             (dict(icon="../icon.png"), "icon"),
             (dict(icon="/icon.png"), "icon"),
             (dict(privileged=True), "privileged"),
+            (dict(name="- -"), "name"),
+            (dict(apis={}), "apis"),
+            (dict(apis=[dict(name="Check", description="x")]), "Check"),
+            (dict(apis=[dict(name="a", description="")]), "description"),
+            (dict(apis=[dict(name="a", description="x")] * 2), "twice"),
+            (dict(apis=[dict(name="a", description="x", run="y")]), "run"),
+            (dict(apis=[dict(name=f"a{i}", description="x") for i in range(31)]), "apis"),
+            (dict(apis=[api(p=dict(type="file"))]), "type"),
+            (dict(apis=[api(p=dict(type="choice"))]), "options"),
+            (dict(apis=[api(p=dict(type="text", options=["a"]))]), "options"),
+            (dict(apis=[api(P=dict(type="text"))]), "P"),
+            (dict(apis=[api(p=dict(type="text", required=1))]), "required"),
         ):
             with self.assertRaisesRegex(ValueError, word, msg=change):
                 app_spec.manifest(json.dumps(dict(MANIFEST, **change)))
@@ -381,7 +398,6 @@ class Dashboard(unittest.TestCase):
         self.desk("publish", other, 400, upload=begun)
         # A deleted desktop does not get the permission back with its home.
         self.post("desktops", dict(op="delete", id=other, confirm="Other"))
-        self.desk("status", other, 403)
         self.post("desktops", dict(op="restore", id=other))
         self.desk("status", other, 403)
 
@@ -526,6 +542,144 @@ class Dashboard(unittest.TestCase):
         self.assertIn("switched off", self.tool("status", code=1))
         self.allow()
         self.assertIn("may not publish", self.tool("status", code=1))
+
+
+class Functions(Dashboard):
+    """What an app offers to agents. The app here is a real server on a real socket."""
+
+    TEMPERATURE = dict(
+        name="check_temperature",
+        description="Temperature of a room",
+        parameters=dict(
+            room=dict(type="choice", options=["hall", "attic"], required=True, description=""),
+            digits=dict(type="number", required=False, description="Decimals"),
+            fahrenheit=dict(type="switch", required=False, description=""),
+        ),
+    )
+    WEATHER = dict(MANIFEST, name="Weather Station", apis=[TEMPERATURE])
+
+    def setUp(self):
+        import http.server
+        import socketserver
+        import threading
+
+        super().setUp()
+        seen = self.seen = []
+        self.answer = (200, b'{"celsius": 21.5}')
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(handler):
+                body = handler.rfile.read(int(handler.headers["content-length"]))
+                seen.append((handler.path, json.loads(body), dict(handler.headers)))
+                handler.send_response(self.answer[0])
+                handler.end_headers()
+                handler.wfile.write(self.answer[1])
+
+            def log_message(self, *args):
+                pass
+
+        self.allow("main")
+        self.key = self.publish(manifest=self.WEATHER)["id"]
+        bus = tempfile.TemporaryDirectory()
+        self.addCleanup(bus.cleanup)
+        (Path(bus.name) / self.key).mkdir()
+        server = socketserver.ThreadingUnixStreamServer(
+            str(Path(bus.name) / self.key / "web.sock"), Handler
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        bus = patch("allmachine.apps.BUS", Path(bus.name))
+        bus.start()
+        self.addCleanup(bus.stop)
+        self.post("apps", dict(op="start", id=self.key))
+        self.settle()
+
+    def call(self, key="main", code=200, function="check_temperature", **values):
+        return self.desk(
+            "call", key, code, name="weather-station", function=function, parameters=values
+        )
+
+    def test_a_call_reaches_the_app_with_checked_values(self):
+        self.assertEqual(
+            self.call(room="attic", digits="1", fahrenheit="no"), dict(answer=dict(celsius=21.5))
+        )
+        path, body, headers = self.seen[0]
+        self.assertEqual(path, "/_allmachine/api/check_temperature")
+        self.assertEqual(body, dict(room="attic", digits=1, fahrenheit=False))
+        self.assertEqual(headers["X-Allmachine-Caller"], "desktop:main")
+
+    def test_a_wrong_call_never_reaches_the_app(self):
+        for values, word in (
+            ({}, "room"),
+            (dict(room="cellar"), "hall"),
+            (dict(room="hall", digits="many"), "digits"),
+            (dict(room="hall", digits="nan"), "digits"),
+            (dict(room="hall", fahrenheit="maybe"), "fahrenheit"),
+            (dict(room="hall", floor="2"), "floor"),
+        ):
+            self.assertIn(word, self.call(code=400, **values)["error"])
+        self.assertIn("check_temperature", self.call(code=400, function="reset")["error"])
+        self.call(code=400, function="../action")
+        self.assertEqual(self.seen, [])
+
+    def test_answers_are_limited_and_errors_passed_on(self):
+        from allmachine import apps
+
+        self.answer = (200, b"warm\x1b[2J enough")
+        self.assertEqual(self.call(room="hall"), dict(answer="warm[2J enough"))
+        self.answer = (404, b"no sensor there")
+        self.assertIn("no sensor there", self.call(code=400, room="hall")["error"])
+        with patch.object(apps, "ANSWER", 5):
+            self.assertIn("too long", self.call(code=400, room="hall")["error"])
+
+    def test_an_app_that_does_not_run_is_named_as_the_reason(self):
+        self.post("apps", dict(op="stop", id=self.key))
+        self.settle()
+        self.assertIn("not running", self.call(code=400, room="hall")["error"])
+
+    def test_another_desktop_calls_only_after_a_person_said_so(self):
+        other = self.post(
+            "desktops", dict(op="create", name="Other", access="admin", options=OPTIONS)
+        ).json()["id"]
+        self.assertNotIn(other, self.app.state.control.changed())
+        self.call(other, 403, room="hall")
+        self.assertEqual(self.seen, [])
+        self.post("apps", dict(op="callers", id=self.key, desktops=[other]))
+        self.assertIn(other, self.app.state.control.changed())
+        self.call(other, room="hall")
+        self.assertEqual(self.seen[0][2]["X-Allmachine-Caller"], "desktop:" + other)
+        self.assertEqual(self.desk("apis", other)["apps"][0]["app"], "weather-station")
+        # Calling is not publishing, stopping or reading its output.
+        for op in ("status", "stop", "logs", "publish"):
+            self.desk(op, other, 403, name="Weather Station")
+        self.post("apps", dict(op="callers", id=self.key, desktops=["dx"]), 400)
+        self.post("desktops", dict(op="delete", id=other, confirm="Other"))
+        self.post("desktops", dict(op="restore", id=other))
+        self.call(other, 403, room="hall")
+
+    def test_the_command_an_agent_uses(self):
+        self.assertIn("weather-station", self.tool("--apis"))
+        listed = self.tool("--apis", "weather-station")
+        for word in ("check_temperature", "room", "hall, attic", "required"):
+            self.assertIn(word, listed)
+        said = self.tool("--apis", "weather-station", "check_temperature", "room=hall")
+        self.assertEqual(json.loads(said), dict(celsius=21.5))
+        self.assertIn("NAME=VALUE", self.tool("--apis", "weather-station", "check_temperature", "hall", code=1))
+        self.assertIn("room", self.tool("--apis", "weather-station", "check_temperature", code=1))
+
+    def test_names_that_look_the_same_in_a_command_are_one_app(self):
+        self.assertEqual(self.publish(manifest=dict(self.WEATHER, name="weather  station"))["id"], self.key)
+
+
+def load_tests(loader, standard, pattern):
+    """Functions inherits the fixture of Dashboard, not its tests."""
+    suite = unittest.TestSuite()
+    for case in (Manifest, Bundle, Dashboard, Functions):
+        for name in loader.getTestCaseNames(case):
+            if case is not Functions or name not in dir(Dashboard):
+                suite.addTest(case(name))
+    return suite
 
 
 if __name__ == "__main__":

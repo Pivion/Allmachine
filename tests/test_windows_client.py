@@ -105,57 +105,6 @@ class PortableWorker(unittest.TestCase):
                 out, _ = proc.communicate(timeout=20)
                 self.assertEqual(out.decode().strip(), str(args))
 
-    def planted(self):
-        """Programs that are installed, and others of the same names in the working folder."""
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.addCleanup(os.chdir, os.getcwd())
-        installed, project = (Path(temporary.name).resolve() / name for name in ("installed", "project"))
-        for folder in (installed, project):
-            folder.mkdir()
-            for name in ("claude", "codex"):
-                (folder / f"{name}.cmd").write_text("@node\n")
-            (folder / "node.cmd").write_text(f"@echo {folder.name}\n")
-        (project / "other.exe").touch()
-        os.chdir(project)
-        return installed, project
-
-    def test_the_chat_takes_no_program_from_the_working_folder(self):
-        installed, project = self.planted()
-        # An empty entry and a point mean the current directory as well.
-        path = os.pathsep.join(["", ".", str(installed)])
-        with patch.object(worker, "WINDOWS", True), patch.dict("os.environ", {"PATH": path, "PATHEXT": ".EXE;.CMD"}):
-            for name in ("claude", "claude.cmd"):
-                self.assertEqual(worker._chat_program(name), str(installed / "claude.cmd"))
-                self.assertIn(f'/c ""{installed / "claude.cmd"}" -p"', worker._chat_line([name, "-p"]))
-            # Nor is one left for Windows to look for, which begins there.
-            for name in ("other", "other.exe", "nothere", ""):
-                self.assertIsNone(worker._chat_program(name), name)
-                with self.assertRaisesRegex(FileNotFoundError, "PATH"):
-                    worker._chat_line([name])
-            # One that is meant to be there is named so.
-            self.assertIn(str(project / "claude.cmd"), worker._chat_line([str(project / "claude.cmd")]))
-            self.assertIn(".\\claude.cmd", worker._chat_line([".\\claude.cmd"]))
-            environment = worker._chat_environment(ONE="1")
-            self.assertEqual((environment["NoDefaultCurrentDirectoryInExePath"], environment["ONE"], environment["PATH"]), ("1", "1", path))
-        # An agent that runs these tests may have set it for its own commands.
-        with patch.object(worker, "WINDOWS", False), patch.dict("os.environ"):
-            os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
-            self.assertNotIn("NoDefaultCurrentDirectoryInExePath", worker._chat_environment())
-            self.assertEqual(worker._chat_line(["nothere"]), ["nothere"])
-
-    @unittest.skipUnless(worker.WINDOWS, "the real command interpreter")
-    def test_a_planted_program_is_not_started(self):
-        installed, project = self.planted()
-        with patch.dict("os.environ", {"PATH": str(installed) + os.pathsep + os.environ["PATH"]}):
-            for name in ("claude", "codex.cmd"):
-                # Neither the agent itself nor what its script starts by a bare name.
-                output, status = worker._chat_output(
-                    [name, "-p"], None, 20, lambda process: None, lambda line: None,
-                    cwd=str(project), env=worker._chat_environment(),
-                )  # fmt: skip
-                self.assertEqual((output.strip(), status), ("installed", 0), name)
-
     def test_a_windows_client_says_so(self):
         with patch.object(worker, "WINDOWS", True):
             self.assertEqual(worker.session_type(), "windows")

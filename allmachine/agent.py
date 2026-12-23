@@ -230,7 +230,6 @@ class AgentJobs:
                 command_access=settings["command_access"],
                 shares=settings["share_access"],
                 updates=settings["updates"],
-                chat=settings["chat_enabled"],
             ),
             storage=[
                 dict(
@@ -261,20 +260,11 @@ class AgentJobs:
         if isinstance(body, dict) and body.get("action") == "context":
             return self.context(queue, desktop)
         if isinstance(body, dict) and body.get("action") == "chat":
-            # The chat among agents is its own permission, not agent commands.
-            if not label(desktop):
-                raise HTTPException(400, "Unknown desktop.")
+            # Desktops made from an older image still have the command, and a service
+            # that asks which responders to run: with none it stops those it started.
             if body.get("op") == "responders":
-                # What this desktop's responder service is to run. Set by an
-                # administrator in the desktop's settings, never from here.
-                found = getattr(queue, "desktop_responders", lambda key: [])
-                return dict(responders=found(desktop) if queue.chat.enabled() else [])
-            if body.get("op") == "responder":
-                # A report is kept in memory, so only a desktop that exists makes one.
-                exists = getattr(queue, "desktop_exists", lambda key: key == "main")
-                if not exists(desktop):
-                    raise HTTPException(403, "Unknown desktop.")
-            return queue.chat.handle(body, "desktop", desktop)
+                return dict(responders=[])
+            raise HTTPException(410, "The chat was removed from Allmachine.")
         if not permitted(queue.sites):
             raise HTTPException(
                 403,

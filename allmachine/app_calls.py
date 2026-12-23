@@ -2,7 +2,7 @@
 
 apps.py decides whether an app may use something and calls in here with the
 permission it found. Each function here is held to the target that permission
-names: one project, one machine, one desktop, one host or one chat group. An
+names: one project, one machine, one desktop or one host. An
 app is code nobody has reviewed, so everything it sends is checked again.
 """
 
@@ -39,7 +39,6 @@ OWN_HEADERS = frozenset(
     "host connection content-length transfer-encoding te trailer upgrade expect "
     "keep-alive proxy-authorization proxy-connection".split()
 )
-CHAT_OFF = "Agent chat is off, so this has no effect for now."
 
 
 class Refused(Exception):
@@ -273,8 +272,8 @@ def fetch(host, body):
 
 
 class Calls:
-    def __init__(self, queue, chat, desktops):
-        self.queue, self.chat, self.desktops = queue, chat, desktops
+    def __init__(self, queue, desktops):
+        self.queue, self.desktops = queue, desktops
         self.path = queue.path
         with transaction(self.path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS app_jobs(id INTEGER PRIMARY KEY, app TEXT)")
@@ -310,14 +309,10 @@ class Calls:
                 if desktop["name"] == item["desktop"] and not desktop.get("deleted"):
                     return key
             raise ValueError(f"There is no cloud desktop {item['desktop']}.")
-        if use.startswith("chat.") and item["group"] not in {g["name"] for g in self.chat.groups()}:
-            raise ValueError(f"There is no chat group {item['group']}.")
         return ""
 
     def problem(self, item):
         """Why a permission would do nothing at the moment, for the person who decides."""
-        if item["use"].startswith("chat.") and not self.chat.enabled():
-            return CHAT_OFF
         if item["use"] == "commands.run" and not permitted(self.queue.sites):
             return "Agent commands are off under Settings → General, so this has no effect for now."
         try:
@@ -369,7 +364,7 @@ class Calls:
     def perform(self, app, name, item, body):
         """Use one permission. Returns the answer. Recorded without contents."""
         use, op = item["use"], body.get("op")
-        reading = use in ("machines.read", "files.read", "chat.read") or (
+        reading = use in ("machines.read", "files.read") or (
             use in ("commands.run", "desktops.control") and op == "status"
         )
         said = str(op)[:12]
@@ -388,10 +383,6 @@ class Calls:
             action, work = f" {said} {item['desktop']}", self.desktop
         elif use == "internet":
             action, work = f" {str(body.get('method', 'GET'))[:12]} {item['host']}", self.web
-        elif use == "chat.read":
-            action, work = " in " + item["group"], self.read_chat
-        elif use == "chat.post":
-            action, work = " in " + item["group"], self.post
         else:
             raise ValueError("That cannot be called.")
         status = 200
@@ -486,31 +477,3 @@ class Calls:
             raise ValueError("desktops.control can start, stop, restart and status.")
         self.desktops.change(dict(op=op, id=self.bind(item)))
         return {}
-
-    def post(self, app, name, item, body):
-        # Under the app's own name, whatever it calls itself.
-        said = dict(op="post", group=item["group"], text=body.get("text"))
-        return self.chat.handle(said, "app", app, name[:40].strip())
-
-    def read_chat(self, app, name, item, body):
-        group = item["group"]
-        if body.get("op") == "image":
-            key, offset = body.get("id"), position(body.get("offset", 0))
-            with transaction(self.path) as db:
-                found = isinstance(key, str) and db.execute(
-                    "SELECT 1 FROM chat_images JOIN chat_messages ON chat_messages.id=message "
-                    "WHERE chat_images.id=? AND grp=?", (key, group)
-                ).fetchone()  # fmt: skip
-            if not found:
-                raise ValueError("There is no such image in this group.")
-            kind, raw = self.chat.image(key)
-            piece = raw[offset : offset + PIECE]
-            end = offset + len(piece)
-            return dict(
-                type=kind, data=base64.b64encode(piece).decode(), size=len(raw),
-                next=end if piece and end < len(raw) else None,
-            )  # fmt: skip
-        if body.get("op", "read") != "read":
-            raise ValueError("chat.read can read messages and an image.")
-        said = dict(op="read", group=group, after=body.get("after"), last=body.get("last"))
-        return self.chat.handle(said, "app", app)

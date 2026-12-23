@@ -139,14 +139,6 @@ async def main():
         children.append(
             subprocess.Popen(["bash", "/opt/allmachine/container/prepare.sh"], **desk)
         )
-        if os.environ.get("SHARED_WORKSPACE") == "1":
-            # Chat responders set for this desktop in the dashboard, as its user.
-            children.append(
-                subprocess.Popen(
-                    ["/usr/bin/python3", "-I", "/opt/allmachine/container/chat_responders.py"],
-                    **desk,
-                )
-            )
         probe = dict(desk, env=dict(desktop_env, DISPLAY=":20", LC_ALL="C"))
         threading.Thread(
             target=graphics.measure, args=(active, probe), daemon=True

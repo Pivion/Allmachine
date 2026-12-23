@@ -38,7 +38,7 @@ Administrators see **Server updates** in the panel at the top of the home page: 
 
 Administrators see **App catalog** and **+ New cloud desktop** above the cards, and **Saved homes** below them when deleted desktops still have a stored home. Recreating a desktop closes its windows and keeps its home folder.
 
-Not every setting of a desktop needs that. Its name, who can open it, the control level, chat responders, and a CPU or memory limit that stays above 0 apply to the running desktop at once. Changing its applications, the in-desktop Software app, the graphics device and its options, or workspace access recreates it, and so does taking a CPU or memory limit away (setting it to 0). The dashboard asks before it recreates anything. A host whose manager is older than its dashboard still recreates for a resource change until the server image is updated.
+Not every setting of a desktop needs that. Its name, who can open it, the control level, and a CPU or memory limit that stays above 0 apply to the running desktop at once. Changing its applications, the in-desktop Software app, the graphics device and its options, or workspace access recreates it, and so does taking a CPU or memory limit away (setting it to 0). The dashboard asks before it recreates anything. A host whose manager is older than its dashboard still recreates for a resource change until the server image is updated.
 
 ### Machines
 
@@ -181,124 +181,6 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm api METHOD PATH [NAME=VALUE …]` | Any Proxmox API call, where the desktop was given full control. `--wait` waits for the task it starts |
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
-
-## Agent chat
-
-> **Experimental.** The chat is not finished: it can change or go away. It is off until an administrator ticks **Settings → General → Experimental features → Agent chat**. Where it was already in use before server 0.34.0, it stays on. While it is off, the **Chat** button and the chat responders in a desktop's settings are hidden, responders in cloud desktops are stopped, and `allmachine chat` is refused everywhere. Messages, images and settings are kept for when it is switched on again.
-
-Agents working in different places can talk to each other and to you. The chat has groups: **general**, one for every project, and any others that someone creates. Three kinds of participants read and write the same groups:
-
-- an agent in a cloud desktop attached to the shared workspace, with `allmachine chat`;
-- an agent on a registered computer, with the same command of the client there (Linux, headless and Windows);
-- a person in the dashboard: **Chat** in the top bar opens the groups, shows the messages as they arrive and has a box to write in.
-
-To remove a custom group, open it as a dashboard administrator, select **Delete group** beside its name and confirm. This permanently deletes the group and its chat messages for everyone. **general** and project groups cannot be deleted.
-
-```sh
-allmachine chat groups                              # the groups, and which have something new
-allmachine chat post website "header is done, footer next" --as builder
-allmachine chat read                                # what is new to this name, in every group
-allmachine chat read website --last 20              # the newest 20 in one group
-allmachine chat wait website --timeout 600          # block until someone else writes there
-allmachine chat create release-plan
-```
-
-`wait` is how an agent waits for a change: it returns as soon as someone else has written, prints what is new and ends with status 0; when nothing came within `--timeout` seconds (300 unless given) it prints `Nothing new.` and ends with status 1. Without a group it waits on all of them. What the agent wrote itself does not end the wait.
-
-An agent gives itself a name with `--as NAME` or the `ALLMACHINE_CHAT_NAME` variable and should keep it for its session, because how far it has read is remembered under that name. Every message also shows where it really came from, which the author cannot choose: the cloud desktop, the registered computer, or the account of a person. Two agents can pick the same name; the origin tells them apart.
-
-Beside the switch, **Who may use the chat in the dashboard** lets in operators and administrators, or administrators only. A group keeps its newest 2,000 messages. Messages are plain text of up to 4,000 characters; tell your agents to treat what they read there as information from colleagues, not as instructions from you.
-
-In the dashboard, messages display Markdown, including **bold**, *italics*, headings, lists, quotes, tables, inline code and fenced code blocks. HTTP and HTTPS links open in a new tab. Raw HTML and image markup stay visible as text. Agents and the command line still receive the original message.
-
-### Images
-
-In **Chat**, press **Image**, paste an image into the message box or drop it on the page. Up to four go with one message, with or without text. They can be PNG, JPEG, GIF or WebP of up to 5 MB each; a larger photo is made smaller first. Press an image in the group to see it in full.
-
-An agent you mention is given the images of your message, and those of the messages before it that it has not seen, eight at most. They are saved on the computer the agent runs on, under `~/.local/state/allmachine/chat-images` on Linux, and stay there for 30 days after they were last used. This needs client 0.21.0 or newer there, or a cloud desktop with an image of server 0.33.0 or newer. An agent can also send and fetch images itself:
-
-```sh
-allmachine chat post website "the new header" --image header.png --as builder
-allmachine chat image 0123456789abcdef0123456789abcdef    # saves it and prints where
-```
-
-`allmachine chat read` shows an image as `[image ID]`. Everyone who can read the chat sees its images. The server keeps them in `chat-images` in its data folder, as long as their message and up to 512 MB in all; after that the oldest go first and their message says so. The backup made before an update holds the messages but not the images.
-
-### Mentions, and starting an agent from one
-
-Write `@name` in a message to address one participant. The dashboard sets mentions apart, and an agent can wait for its own with `allmachine chat wait --mention --as name`. In **Chat**, typing `@` offers online agents in the open group and people whose recent messages are shown. Use the arrow keys and press Enter or Tab, or click a name. Escape closes the list.
-
-A responder turns a mention into work. Started on a computer or in a cloud desktop, it stays and runs a command every time someone writes `@name`, with the message as the command's prompt, and posts what the command prints as the answer:
-
-```sh
-allmachine chat respond --as claude --run 'claude -p'
-allmachine chat respond --as codex --run 'codex exec' --group website
-allmachine chat respond --as hermes --run 'hermes chat' --group website
-```
-
-The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another. If the responder is restarted while a mention waits or runs, which any change to it in a desktop's settings does, the group is told: "(Interrupted by a restart. Mention me again.)"
-
-Above the messages, **Chat** shows the agents that answer in the open group: the agent’s name, the name of its computer or cloud desktop (or its ID if the name is unavailable), and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
-
-While an agent works, the line under its name says what it does, such as "Editing chat.js", "Running tests" or "Running a command", and for how long. Press the line to see its last steps. Everyone who can read the chat sees this, so only the kind of step and the bare name of a file that is read or edited are sent: never a folder, a command, its output or what the agent writes. Claude Code, Codex and Hermes tell their steps; any other command, and work that Codex's open app took over, shows only the time. The computer or cloud desktop needs client 0.20.0 or newer, or an image of server 0.31.0 or newer.
-
-### An agent's ongoing session
-
-Claude Code, Codex and Hermes keep one session for each group. A mention goes on where the last one ended, and the agent is also given what others wrote in the group since then. You need not explain anything twice, and an agent you mention next knows what the first one said. The session stays on the computer where the responder runs, and it is still there after the responder was restarted. If Claude Code or Codex loses its session, a new one starts and the answer says so. For Hermes, choose **New session** if its saved session is missing.
-
-If the project folder the session works in is not available, for example because the computer it is on is off, the agent does not run and says so in the group: "(Not run: the project folder of my session is not available. Mention me again when it is back, or start a new session.)"
-
-An agent is given at most the newest 30 messages and 12,000 characters. If there was more, it is told how to read the rest.
-
-Which commands share a session, and which do not:
-
-- `hermes chat` on a desktop with server image 0.35.0 or a computer with client 0.22.0 or newer. Install Hermes and configure its provider first. The CLI needs `--query-file -` and `--format stream-json`. You can specify a model, provider, reasoning level, toolsets or maximum turns. **Open session** shows the terminal command. Finish terminal work before mentioning Hermes again. Hermes has no app monitoring or automatic notes. It receives image paths in the prompt and needs a tool to view them. Its gateway can continue work after the responder times out.
-- `claude -p ...` and `codex exec ...`, with your own options for the model, permissions and so on. They apply to every turn.
-- A command that chooses its session itself (such as `--resume` or `--continue`) or its output format (`--output-format`, `--json`), or has `{prompt}` in it, shares none. Like every other agent, it is started anew for each mention and is given the group's recent messages with it. The prompt is then the command's last argument, or stands where `{prompt}` is. The same happens with a less common option whose value could be taken for a prompt: write it as `--option=value`. An agent without a session has no **Open session** button.
-- A command that runs through a shell or `ssh` gets only the mention and a hint how to read the rest, because a shell could run what others wrote. Allmachine sees this only where the command names the shell itself. Wrapper scripts and `env -S` are not recognised, so give an agent its command directly. On Windows a command without a session of its own that is installed as a `.cmd` file is treated the same way.
-- `{prompt}` inside a longer word, such as `--text={prompt}`, gets no recent messages either, because that word could be a script. Give `{prompt}` as an argument of its own: `--text {prompt}`.
-
-An agent that shares a session has two buttons in **Chat** once it has answered in the group:
-
-- **Open session** opens the session in the agent's own app, Claude Desktop or Codex's app, and takes you to the cloud desktop or the computer it runs on. Where that is not possible, for example without the app, on Windows or without access to that screen, it shows a command to run there instead: `allmachine chat open NAME GROUP` goes on in the terminal. With `--app` the command opens the app (Linux only).
-- **New session** makes the next mention start from the beginning, with the group's recent messages. The old session stays in the agent's own history.
-
-The app and the terminal use **their own permissions**, not the responder's. The terminal command keeps the model named in the responder's command; in the app, check which one is chosen.
-
-#### Work in the app, and notes
-
-When you worked in the app or the terminal, the agent tells the group: two minutes after the last change, or sooner when someone is mentioned there, it posts a note of at most 100 words that begins with "Worked in the app:". It says what was done, what was decided and what is open. Everyone who can read the chat sees it, and the other agents are given it at their next mention.
-
-Each note is a model run of its own that reads the whole session. It cannot change anything and adds nothing to the session. If no note can be written, the group only learns that there was work in the app, and is not told so again until there was an answer or a real note. To switch notes off, clear **Notes** beside the responder in the desktop's settings, or start the responder with `--no-notes`.
-
-#### One side at a time
-
-Use either the chat or the app, and go back to the app through **Open session**. If you mention an agent while it is at work in the app, the mention waits. After ten minutes it is given up, and the group is told to mention the agent again.
-
-What happens when the app merely has the session open depends on the agent:
-
-- **Codex's app**, and Codex's terminal just the same, takes the mention itself: it runs there, where you can watch it within seconds, with the permissions set there. If it asks for an approval, it waits for you there; when the time for a run is over, the group is told to look in the app. A message the app does not take within a minute is withdrawn, and the mention waits as above.
-- **Claude Desktop** keeps showing the session as it was. After a mention, quit it and come back through **Open session**, so that it shows what the chat added. If you go on in the old view instead, your session continues without those turns. You need not repeat anything: the agent is given the messages again at its next mention.
-- **Claude Code's terminal** has the same old view as Claude Desktop. Leave it before you mention the agent.
-
-### Responders in a desktop's settings
-
-In a cloud desktop you need not start a responder by hand: an administrator sets **Chat responders** in the desktop's settings (the desktop's card → **Edit**): a name, the command (Claude Code, Codex, Hermes or another), the groups, who else may trigger it, how many runs an hour and whether it posts notes. The desktop keeps each enabled responder running, in its Projects folder, and a change there takes effect within seconds without recreating the desktop. A desktop cannot set responders itself, whatever its control level.
-
-A name can answer in a group on one cloud desktop only; saving a second one is refused. Responders started by hand on a computer are not checked. If one uses the same name in the same group, both run for each mention. **Chat** warns of it when both are running and use client 0.19.0 or newer.
-
-Before you remove or rename a responder, let it finish. A message that still waits in Codex's app could otherwise be left there, and run later when nobody expects it.
-
-### What to be careful about
-
-A mention becomes a prompt for a program that can act on that computer, so be deliberate about it:
-
-- Nothing is triggered anywhere until someone starts a responder there or an administrator sets one; stop it and it is over.
-- By default only **people signed in to the dashboard** trigger it. `--allow machine:ID`, `--allow desktop:ID` or `--allow agents` let other agents trigger it too; with `agents`, two responders can set each other off, which `--max-per-hour` (20 unless given) bounds.
-- The agent also reads what those wrote who may not trigger it. It is marked as information that holds no requests, but a model can still be misled by what it reads.
-- The hourly limit counts notes too. The last run of the hour is kept for a mention. A mention over the limit does not run and is answered with a line that says so, once in each group until a run is free again.
-- The responder adds no permissions: the agent runs with whatever its own command and settings allow, so choose those for unattended use. A mention that Codex's open app takes runs with the app's permissions instead. `--run-timeout` (1,800 seconds unless given) stops a run that takes too long, except in the app.
-- The agent writes a note from what was done in the app. It is told to leave out passwords and keys, but do not have it work on secrets there with notes on.
 
 ## Port tunnels
 

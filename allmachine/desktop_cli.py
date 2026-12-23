@@ -582,9 +582,6 @@ def dispatch(args):
 def main():
     parser = headless.parser(graphical=True)
     try:
-        if sys.argv[1:2] == ["chat"]:
-            machine = json.loads(KEY.read_text()) if KEY.is_file() else None
-            return client.chat_command(sys.argv[2:] or ["--help"], machine, CONFIG)
         return dispatch(parser.parse_args())
     except (
         OSError,

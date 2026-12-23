@@ -3,6 +3,8 @@ set -eu
 cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p .local/share/applications .cache/allmachine Desktop .local/share/allmachine
+# What the removed agent chat kept in this home.
+(cd .local/state/allmachine 2>/dev/null && rm -rf chat-images chat-*.json sessions-*.json sessions-*.json.new responder-*.log) || true
 if [ "$SHARED_WORKSPACE" = 1 ]; then
     if [ ! -e Projects ] && [ ! -L Projects ]; then ln -s /mnt/projects Projects; fi
     if [ "${MACHINE_FOLDERS:-}" = 1 ] && [ ! -e "Machine folders" ] && [ ! -L "Machine folders" ]; then ln -s /opt/allmachine/machine-folders "Machine folders"; fi

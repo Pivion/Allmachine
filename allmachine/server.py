@@ -6,10 +6,8 @@ import hmac
 import json
 import re
 import secrets
-import shlex
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -38,10 +36,8 @@ from .accounts import (
 from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
-from .chat import IMAGE, Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
-from .desktop_spec import prefix
 from .desktops import Desktops as ManagedDesktops
 from .devices import TEMPORARY_COMMAND, Devices
 from .download import (
@@ -61,6 +57,7 @@ from .release import (
     running_version,
 )
 from .remote import Desktops
+from .retired import remove_chat
 from .selfupdate import Updates
 from .shares import Shares
 from .sites import Sites
@@ -339,16 +336,6 @@ UPDATE_PATHS = frozenset(
 )
 
 
-def command_word(text):
-    """One argument of a command a person pastes into sh, cmd or PowerShell."""
-    if re.fullmatch(r"[\w.-]+", text):
-        return text
-    # cmd does not know single quotes; these mean nothing inside double ones.
-    if re.fullmatch(r"[\w.\- ,()+=·]+", text):
-        return f'"{text}"'
-    return shlex.quote(text)
-
-
 def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=None):
     origin = web_url(
         config["url"], demo=demo or config.get("local", False), origin=True
@@ -369,6 +356,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     if config.get("storage"):
         machines["vm"] = {"name": "Allmachine server"}
     accounts = Accounts(db_path, setup_token, demo, dev_account)
+    remove_chat(db_path)
     cert = config.get("lan_cert")
     sites = Sites(
         origin,
@@ -393,7 +381,6 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     desktops = Desktops(accounts, sites, queue)
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
     tunnels = Tunnels(sites, queue)
-    chat = queue.chat = Chat(db_path, lambda: list(queue.project_catalog()), sites)
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
@@ -412,11 +399,6 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     )
     if managed:
         managed.start()
-        queue.desktop_responders = managed.responders_of
-        # Looked up once: a purge can take it away at any moment.
-        queue.desktop_exists = lambda key: (
-            not managed.items.get(key, dict(deleted=True)).get("deleted")
-        )
     # Filled in once the application exists; the API reaches it through here.
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
@@ -546,7 +528,7 @@ rm -f "$f"
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
-        apps.calls = Calls(queue, chat, managed)
+        apps.calls = Calls(queue, managed)
 
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
@@ -625,38 +607,6 @@ rm -f "$f"
             current if not demo else origin,
             primary if primary.startswith("https://") else None,
         )
-
-    def responder_request(body, user, site):
-        """A person asks an agent to open its session, or to start a new one."""
-        chat.slow(("ask", user["name"]), "Too many requests in a minute. Wait a little.")
-        group, name, kind, origin = (body.get(k) for k in ("group", "name", "kind", "origin"))
-        op = body["op"]
-        if not all(isinstance(value, str) for value in (name, kind, origin)):
-            raise HTTPException(400, "Name an agent and where it runs.")
-        responder = chat.responder(group, name, kind, origin, op)
-        if op == "new":
-            chat.ask_responder(group, name, kind, origin, op)
-            return {}
-        # Opening shows the session, so it takes the way to where it runs.
-        url = None
-        if kind == "desktop":
-            if sites.permits("desktop_access", user) and (
-                managed.allowed(origin, user) if managed else origin == "main"
-            ):
-                url = "/" + prefix(origin) + "/"
-        else:
-            screen = desktops.online.get(origin)
-            if (
-                screen
-                and not screen.viewing
-                and site.secure
-                and sites.permits("remote_access", user)
-            ):
-                url = "/remote.html?machine=" + quote(origin, safe="")
-        if url and responder["app"]:
-            chat.ask_responder(group, name, kind, origin, op)
-            return dict(url=url)
-        return dict(command=f"allmachine chat open {command_word(name)} {command_word(group)}")
 
     async def api(request):
         action = request.path_params["action"]
@@ -785,7 +735,6 @@ rm -f "$f"
         )
         admin = user and user["role"] == "admin"
         operator = user and user["role"] in ("admin", "operator")
-        can_delete_group = admin and not user["name"].startswith(SERVICE)
         current_desktop = managed.default_url(user) if managed and user else desktop
         can_cancel = bool(
             not demo
@@ -805,50 +754,6 @@ rm -f "$f"
                 return RedirectResponse(app_proxy.link(sid, key), 303)
             if not user:
                 raise HTTPException(401)
-            if action == "chat" and not demo:
-                if not sites.permits("chat_access", user):
-                    raise HTTPException(403, "The chat is not open to this account.")
-                query = request.query_params
-
-                def number(name):
-                    value = query.get(name)
-                    if value is not None and not value.isdigit():
-                        raise HTTPException(400, "Invalid position.")
-                    return None if value is None else int(value)
-
-                reply = await run_in_threadpool(
-                    chat.handle,
-                    dict(op="read", group=query.get("group"), after=number("after"), last=number("last")),
-                    "person",
-                    user["name"],
-                )
-                reply["groups"] = await run_in_threadpool(chat.groups)
-                if can_delete_group:
-                    for group in reply["groups"]:
-                        if group["kind"] == "own":
-                            group["can_delete"] = True
-                if query.get("group") is not None:
-                    reply["responders"] = await run_in_threadpool(
-                        chat.responders, query["group"]
-                    )
-                # Keep the origin ID for actions. Only display names visible to this reader.
-                show_desktops = managed and sites.permits("desktop_access", user)
-                for entry in reply["messages"] + reply.get("responders", []):
-                    key = entry["origin"]
-                    if entry["kind"] == "machine":
-                        entry["origin_name"] = queue.machines.get(key, {}).get("name", key)
-                    elif entry["kind"] == "desktop" and show_desktops and managed.allowed(key, user):
-                        entry["origin_name"] = managed.items.get(key, {}).get("name", key)
-                return JSONResponse(reply)
-            if action == "chat-image" and not demo:
-                if not sites.permits("chat_access", user) or not chat.enabled():
-                    raise HTTPException(403, "The chat is not open to this account.")
-                kind, data = await run_in_threadpool(chat.image, request.query_params.get("id"))
-                return Response(
-                    data,
-                    media_type="image/" + kind,
-                    headers={"Content-Disposition": f'inline; filename="chat.{kind}"'},
-                )
             if action == "app-icon" and apps:
                 found = (
                     await run_in_threadpool(apps.icon, request.query_params.get("id"))
@@ -936,7 +841,6 @@ rm -f "$f"
                         can_share=sites.general["remote_access"] != "off",
                         can_terminal=sites.general["terminal_access"] != "off",
                         can_tunnel=tunnels.enabled(),
-                        can_chat=sites.permits("chat_access", user),
                         agent_commands=agent.permitted(sites),
                         can_register=bool(
                             admin
@@ -1057,7 +961,6 @@ rm -f "$f"
                         else [],
                         apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
-                        can_chat=sites.permits("chat_access", user),
                         client_version=VERSION,
                         server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),
@@ -1166,24 +1069,13 @@ rm -f "$f"
 
         if request.method != "POST":
             raise HTTPException(405)
+        if action == "chat-machine":
+            # Clients before 0.23.0 still have the command. This ends it, with a reason.
+            raise HTTPException(410, "The chat was removed from Allmachine.")
         # A registered computer's own calls carry its key, not a browser's
         # session, so there is no page whose origin could be checked.
-        if action not in ("worker", "chat-machine") and request.headers.get("origin") != site.origin:
+        if action != "worker" and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
-        if action == "chat-image" and not demo:
-            # An image a person sends. Its first bytes say what it is, not a header.
-            if not user:
-                raise HTTPException(401)
-            if not sites.permits("chat_access", user) or not chat.enabled():
-                raise HTTPException(403, "The chat is not open to this account.")
-            data = bytearray()
-            async for part in request.stream():
-                data.extend(part)
-                if len(data) > IMAGE:
-                    raise HTTPException(413, f"An image has at most {IMAGE // 1024 // 1024} MB.")
-            return JSONResponse(
-                await run_in_threadpool(chat.add_image, bytes(data), "person", user["name"])
-            )
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
         data = bytearray()
@@ -1202,17 +1094,6 @@ rm -f "$f"
                 await run_in_threadpool(
                     queue.tick, body, request.headers.get("authorization")
                 )
-            )
-        if action == "chat-machine" and not demo:
-            # An agent on a registered computer, known by that computer's key.
-            machine = body.get("machine")
-            if not registry.authorized(
-                queue.machines.get(machine) if label(machine) else None,
-                request.headers.get("authorization"),
-            ):
-                raise HTTPException(403, "Registration revoked.")
-            return JSONResponse(
-                await run_in_threadpool(chat.handle, body, "machine", machine)
             )
         if action in ("resume-launcher", "forget-launcher") and not demo:
             if not site.secure:
@@ -1372,26 +1253,6 @@ rm -f "$f"
         if action in ("share-ticket", "publish-folder") and not demo:
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
-            )
-        if action == "chat" and not demo:
-            if not sites.permits("chat_access", user):
-                raise HTTPException(403, "The chat is not open to this account.")
-            if body.get("op") in ("open", "new"):
-                return JSONResponse(
-                    await run_in_threadpool(responder_request, body, user, site)
-                )
-            if body.get("op") == "delete":
-                if not can_delete_group:
-                    raise HTTPException(403, "Only a dashboard administrator can delete a group.")
-                if body.get("confirm") is not True:
-                    raise HTTPException(400, "Confirm deletion of the group and its messages.")
-                return JSONResponse(await run_in_threadpool(chat.delete_group, body.get("group")))
-            if body.get("op") not in ("post", "create"):
-                raise HTTPException(400, "Unknown chat request.")
-            return JSONResponse(
-                await run_in_threadpool(
-                    chat.handle, body, "person", user["name"], user["name"]
-                )
             )
         if action == "tunnel-config" and not demo:
             # A computer's own settings, changed by asking that computer. It
@@ -1621,9 +1482,6 @@ rm -f "$f"
             "theme.js",
             "terminal.html",
             "terminal.js",
-            "chat.html",
-            "chat.js",
-            "marked.js",
             "remote.html",
             "remote.js",
             "style.css",
@@ -1632,8 +1490,6 @@ rm -f "$f"
             "icon.svg",
         ):
             raise HTTPException(404)
-        if name == "chat.html" and not chat.enabled():
-            return RedirectResponse("/", 303)
         return FileResponse(ASSETS / name)
 
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]
@@ -1709,9 +1565,6 @@ rm -f "$f"
             if request.url.path == "/remote.html":
                 # noVNC decodes compressed framebuffer rectangles via Image.src.
                 policy += "; img-src 'self' data:"
-            if request.url.path == "/chat.html":
-                # The images that are about to be sent, shown from the page's own memory.
-                policy += "; img-src 'self' blob:"
             response.headers["Content-Security-Policy"] = policy
         return response
 

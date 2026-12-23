@@ -22,17 +22,7 @@ def request(body):
     return data
 
 
-def guide():
-    """The guide for agents, without the chat where it is switched off."""
-    text = Path("/opt/allmachine/container/allmachine/SKILL.md").read_text()
-    try:
-        off = request(dict(action="context"))["server"].get("chat") is False
-    except (OSError, ValueError, KeyError, SystemExit):
-        off = False  # Nobody can tell now, and the guide says how to find out.
-    if off:
-        parts = text.split("\n\n")
-        text = "\n\n".join(p for p in parts if not p.startswith("To coordinate with other agents"))
-    return text
+GUIDE = Path("/opt/allmachine/container/allmachine/SKILL.md")
 
 
 def main():
@@ -43,10 +33,6 @@ def main():
     if sys.argv[1:2] == ["vm"]:
         # Virtual machines and containers on Proxmox, where this desktop may.
         tool = "/usr/local/bin/allmachine-vm"
-        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
-    if sys.argv[1:2] == ["chat"]:
-        # The chat among agents and people of this server.
-        tool = "/usr/local/bin/allmachine-chat"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["tunnel"]:
         # Ports between this desktop and registered computers.
@@ -82,9 +68,6 @@ def main():
         "vm", help="Virtual machines and containers on Proxmox, if this desktop may"
     )
     commands.add_parser(
-        "chat", help="Talk with the other agents and people of this server"
-    )
-    commands.add_parser(
         "tunnel", help="Reach ports of registered computers, or offer this desktop's"
     )
     commands.add_parser("apis", help="Use functions that cloud apps offer to agents")
@@ -113,7 +96,7 @@ def main():
         if not args["argv"]:
             run.error("Supply a command after --")
     if args["action"] in ("guide", "brief"):
-        print(guide())
+        print(GUIDE.read_text())
         if args["action"] == "guide":
             return
         if os.environ.get("SHARED_WORKSPACE") == "0":

@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.36.1"
+SERVER_VERSION = "0.37.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,14 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.37.0",
+        (
+            "The experimental agent chat was removed: the Chat page, chat responders, allmachine chat and the chat permissions of cloud apps.",
+            "Starting this version permanently deletes the chat's messages, images and settings from the server. Backups made before still have them.",
+            "A cloud desktop loses the command, and what the chat kept in its home, when its image is updated.",
+        ),
+    ),
     (
         "0.36.1",
         (

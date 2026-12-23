@@ -175,10 +175,9 @@ PERMISSIONS = {
     "commands.run": (("machine", "project"), True),
     "desktops.control": (("desktop",), True),
     "internet": (("host",), True),
-    "chat.read": (("group",), False),
-    "chat.post": (("group",), False),
-    "chat.mention": (("group",), True),
 }
+# What earlier versions had. An app that still asks for it goes on without.
+RETIRED = ("chat.read", "chat.post", "chat.mention")
 # What each one really allows, in Allmachine's words and not the app's.
 MEANS = {
     "viewer.read": "See the name and role of whoever has the app open.",
@@ -188,9 +187,6 @@ MEANS = {
     "commands.run": "Run any program on the machine {machine}, with everything the account of its Allmachine client can reach.",
     "desktops.control": "Start, stop and restart the cloud desktop {desktop}.",
     "internet": "Exchange data with https://{host}. Whatever the app can read, it can send there.",
-    "chat.read": "Read all messages and images in the chat group {group}.",
-    "chat.post": "Write in the chat group {group}, under the app's name.",
-    "chat.mention": "Address others with @name in the chat group {group}, which can start an agent.",
 }
 # The same in a few words, for a list of them.
 BRIEF = {
@@ -201,9 +197,6 @@ BRIEF = {
     "commands.run": "Run any program on {machine}",
     "desktops.control": "Start and stop {desktop}",
     "internet": "Exchange data with {host}",
-    "chat.read": "Read the chat group {group}",
-    "chat.post": "Write in the chat group {group}",
-    "chat.mention": "Address agents with @name in {group}",
 }
 
 
@@ -240,6 +233,8 @@ def permissions(value):
     result, seen = [], set()
     for item in value:
         use = item.get("use") if isinstance(item, dict) else None
+        if use in RETIRED:
+            continue
         if not isinstance(use, str) or use not in PERMISSIONS:
             wrong(f"there is no permission {str(use)[:40]!r}. See allmachine app permissions.")
         limits = PERMISSIONS[use][0]
@@ -273,9 +268,6 @@ def permissions(value):
             wrong(f"{what} is there twice.")
         seen.add(key)
         result.append(item)
-    for item in result:
-        if item["use"] == "chat.mention" and permission_key(dict(item, use="chat.post")) not in seen:
-            wrong("chat.mention needs chat.post for the same group.")
     return result
 
 
@@ -487,14 +479,22 @@ def _member(tar, name):
     return next(m for m in tar if m.isreg() and m.name.removeprefix("./") == name)
 
 
+def image_type(data):
+    """What an image is by its first bytes; None for anything a page should not show."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
 def _icon(tar, known, name):
     if not name:
         return None
-    # Only the dashboard gets here; the others lack what the chat needs.
-    from .chat import image_type
-
     if known.get(name) == "file":
         data = tar.extractfile(_member(tar, name)).read(ICON + 1)
-        if len(data) <= ICON and image_type(data) in ("png", "jpeg", "webp"):
+        if len(data) <= ICON and image_type(data):
             return data
     raise ValueError("The icon has to be a PNG, JPEG or WebP file of up to 256 KB.")

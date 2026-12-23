@@ -300,48 +300,6 @@ test("a machine's Configure dialog holds its port tunnels beside the other servi
   assert.equal(web.$("#deviceTunnels").hidden, true);
 });
 
-test("the chat page shows who wrote from where, and what was written only as text", async () => {
-  const web = page();
-  web.reply(200, {
-    groups: [{name: "general", kind: "general", last: 2, messages: 2}, {name: "website", kind: "project", last: 9, messages: 4}],
-    messages: [
-      {id: 1, group: "general", time: 1700000000, name: "builder", kind: "machine", origin: "pop-os-ws", text: "<img src=x onerror=alert(1)>", mine: false},
-      {id: 2, group: "general", time: 1700000060, name: "owner", kind: "person", origin: "owner", text: "@claude line one\nline two", mine: true},
-    ],
-    last: 2,
-  });
-  web.load("marked.js");
-  web.load("chat.js");
-  await new Promise(resolve => setImmediate(resolve));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.match(web.sent[0].url, /\/api\/chat\?group=general&last=100$/);
-  const [first, second] = web.$("#chatMessages").children;
-  assert.equal(first.children[0].children[0].textContent, "builder");
-  assert.equal(first.children[0].children[1].textContent, "computer pop-os-ws");
-  // Markup in a message is text, never an element.
-  assert.equal(first.children[1].textContent, "<img src=x onerror=alert(1)>");
-  assert.equal(first.children[1].children.every(node => node.tagName !== "IMG"), true);
-  assert.equal(second.children[0].children[1].textContent, "person");
-  // A mention is set apart, and is still only text.
-  assert.equal(second.children[1].children[0].children[0].className, "chat-mention");
-  assert.equal(second.children[1].children[0].children[0].textContent, "@claude");
-  assert.match(second.children[1].textContent, /^@claude line one/);
-  assert.match(second.className, /mine/);
-  // The other group has something new; the open one does not.
-  const [general, website] = web.$("#chatGroups").children;
-  assert.equal(general.children.some(node => node.className === "chat-new"), false);
-  assert.equal(website.children.some(node => node.className === "chat-new"), true);
-  // Sending posts to the open group and asks for what came after.
-  web.$("#chatText").value = "  on it  ";
-  web.reply(200, {id: 3, group: "general"});
-  web.reply(200, {groups: [], messages: [], last: 3});
-  await web.$("#chatForm").onsubmit({preventDefault() {}});
-  const posted = web.sent.find(item => item.body);
-  assert.equal(JSON.stringify(posted.body), JSON.stringify({op: "post", group: "general", text: "on it"}));
-  assert.match(web.sent.at(-1).url, /group=general&after=2$/);
-  assert.equal(web.$("#chatText").value, "");
-});
-
 test("a desktop is recreated only for the settings that need it", () => {
   const web = page("app.js", "admin.js", "desktops.js");
   const before = {cores: 2, memory: 4, workspace: true, apps: [], packages: [], software: false, control: "off", node: "", render: false, encode: false};
@@ -358,22 +316,6 @@ test("a desktop is recreated only for the settings that need it", () => {
   web.run("adminData={desktops:{live_limits:false}}");
   assert.equal(needs({cores: 4}), true);
   assert.equal(needs({control: "read"}), false);
-  // Responders are read from their own fields, with lists split at commas.
-  web.run("addResponder")({enabled: true, name: "claude", run: "claude -p", groups: ["website"], allow: [], max_per_hour: 20});
-  web.run("addResponder")({enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5, notes: false});
-  const fields = web.run("responderFields");
-  fields[0].groups.value = "website, engine ,";
-  assert.equal(fields[1].run.hidden, false);
-  // Notes are on unless they were switched off, and the box says what it is.
-  assert.equal(fields[0].notes.checked, true);
-  assert.equal(fields[1].notes.checked, false);
-  const label = web.$("#responderRows").children[0].children.find(node => node.textContent === "Notes");
-  assert.equal(label.title, "Post a note to the group about work done in the app");
-  assert.equal(label.children.includes(fields[0].notes), true);
-  assert.equal(JSON.stringify(web.run("readResponders")()), JSON.stringify([
-    {enabled: true, name: "claude", run: "claude -p", groups: ["website", "engine"], allow: [], max_per_hour: 20, notes: true},
-    {enabled: false, name: "helper", run: "my-tool --answer", groups: [], allow: ["machine:pc", "desktop:main"], max_per_hour: 5, notes: false},
-  ]));
 });
 
 test("the Windows option gives a PowerShell command and leaves out what Windows cannot do yet", async () => {
@@ -397,43 +339,6 @@ test("the Windows option gives a PowerShell command and leaves out what Windows 
   // The temporary option still has its own text.
   web.run('installKind="temporary";integrationControls()');
   assert.match(web.$("#installHelp").textContent, /installs nothing/);
-});
-
-test("the chat's settings are shown only while it is switched on", async () => {
-  const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
-  const field = web.$("#generalForm").elements.namedItem("chat_enabled");
-  assert.deepEqual(web.$("#generalForm").elements.namedItem("chat_access").options.map(option => option.value), ["operator", "admin"]);
-  field.checked = true;
-  field.onchange();
-  assert.equal(web.$("#chatSettings").hidden, false);
-  field.checked = false;
-  field.onchange();
-  assert.equal(web.$("#chatSettings").hidden, true);
-
-  const item = {id: "studio", name: "Studio", access: "admin", options: {apps: [], packages: [], workspace: true}, responders: [{enabled: true, name: "claude", run: "claude -p", groups: [], allow: [], max_per_hour: 20}]};
-  for (const on of [false, true]) {
-    web.run("model => { adminData = model; }")({configuration: {general: {chat_enabled: on}}, desktops: {nodes: [], catalog: {defaults: [], entries: []}, items: [item]}});
-    web.run("desktopForm").elements.namedItem("workspace").checked = true;
-    web.run("desktopEditor")(item);
-    assert.equal(web.$("#responderBox").hidden, !on);
-    assert.equal(/chat responders/.test(web.$("#desktopFormNote").textContent), on);
-    // Hidden, but saved as they were.
-    assert.equal(web.run("readResponders")()[0].name, "claude");
-  }
-});
-
-test("the Hermes responder preset keeps the command and hides app notes", () => {
-  const web = page("app.js", "admin.js", "desktops.js");
-  web.run("addResponder")({enabled: true, name: "hermes", run: "hermes chat"});
-  const [field] = web.run("responderFields");
-  const notes = web.$("#responderRows").children[0].children.find(node => node.textContent === "Notes");
-  assert.equal(field.preset.value, "hermes chat");
-  assert.equal(field.run.hidden, true);
-  assert.equal(notes.hidden, true);
-  assert.equal(web.run("readResponders")()[0].run, "hermes chat");
-  field.preset.value = "claude -p";
-  field.preset.onchange();
-  assert.equal(notes.hidden, false);
 });
 
 const APP = {id: "a1", name: "<b>Board</b>", description: "<img src=x>", desktop: "Dev", publisher: "main", version: 2,

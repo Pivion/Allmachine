@@ -94,60 +94,9 @@ function desktopEditor(item){
     }
   };
   gpu.onchange();
-  responderFields=[];
-  $("#responderRows").replaceChildren();
-  for(const responder of item?.responders||[])addResponder(responder);
-  // Hidden while the chat is off. What is set stays, and is saved as it was.
-  const chat=!!adminData.configuration?.general.chat_enabled;
-  const showResponders=()=>{$("#responderBox").hidden=!chat||!desktopField("workspace").checked;};
-  showResponders();
-  desktopField("workspace").onchange=showResponders;
-  $("#desktopFormNote").textContent=item?"Name, access, the control level"+(chat?", chat responders":"")+" and "+(model.live_limits?"a CPU or memory limit that stays above 0":"nothing else")+" apply at once. Changing applications, the graphics device, workspace access"+(model.live_limits?" or removing a limit":" or resources")+" recreates this desktop. Files in its home are kept.":"Its home is persistent. A running desktop resumes after a host restart.";
+  $("#desktopFormNote").textContent=item?"Name, access, the control level and "+(model.live_limits?"a CPU or memory limit that stays above 0":"nothing else")+" apply at once. Changing applications, the graphics device, workspace access"+(model.live_limits?" or removing a limit":" or resources")+" recreates this desktop. Files in its home are kept.":"Its home is persistent. A running desktop resumes after a host restart.";
   desktopDialog.showModal();
   desktopField("name").focus();
-}
-// Chat responders of the desktop being edited: the fields are kept here.
-let responderFields=[];
-const RESPONDER_COMMANDS=[["Claude Code","claude -p"],["Codex","codex exec --skip-git-repo-check"],["Hermes","hermes chat"]];
-function addResponder(item){
-  const field=(type,value,label,width)=>{
-    const input=el("input");
-    input.type=type;input.value=value;input.placeholder=label;input.setAttribute("aria-label",label);
-    if(width)input.style.width=width;
-    return input;
-  };
-  const enabled=el("input");enabled.type="checkbox";enabled.checked=item.enabled;enabled.setAttribute("aria-label","On");
-  const preset=el("select");preset.setAttribute("aria-label","Command");
-  for(const [label,run] of RESPONDER_COMMANDS){const option=el("option",label);option.value=run;preset.append(option);}
-  const custom=el("option","Other command");custom.value="";preset.append(custom);
-  const known=RESPONDER_COMMANDS.some(([,run])=>run===item.run);
-  preset.value=known?item.run:"";
-  const fields={enabled,name:field("text",item.name,"Name, as in @name","9em"),preset,run:field("text",item.run,"Command","16em"),
-    groups:field("text",(item.groups||[]).join(", "),"Groups (all)","9em"),allow:field("text",(item.allow||[]).join(", "),"Also allow","10em"),
-    limit:field("number",item.max_per_hour||20,"Runs an hour","5em")};
-  fields.notes=el("input");fields.notes.type="checkbox";fields.notes.checked=item.notes!==false;
-  const notes=el("label",undefined,"check");
-  notes.title="Post a note to the group about work done in the app";
-  notes.append(fields.notes,"Notes");
-  fields.run.hidden=known;
-  preset.onchange=()=>{
-    fields.run.hidden=preset.value!=="";
-    if(preset.value)fields.run.value=preset.value;
-    notes.hidden=preset.value==="hermes chat";
-  };
-  preset.onchange();
-  const remove=el("button","Remove");remove.type="button";
-  const row=el("div",undefined,"row");
-  remove.onclick=()=>{responderFields=responderFields.filter(x=>x!==fields);row.remove();};
-  row.append(enabled,fields.name,preset,fields.run,fields.groups,fields.allow,fields.limit,notes,remove);
-  responderFields.push(fields);
-  $("#responderRows").append(row);
-}
-$("#addResponder").onclick=()=>addResponder({enabled:true,name:"",run:RESPONDER_COMMANDS[0][1],groups:[],allow:[],max_per_hour:20});
-function readResponders(){
-  const list=text=>String(text).split(",").map(x=>x.trim()).filter(Boolean);
-  return responderFields.map(f=>({enabled:f.enabled.checked,name:String(f.name.value).trim(),run:String(f.preset.value||f.run.value).trim(),
-    groups:list(f.groups.value),allow:list(f.allow.value),max_per_hour:Number(f.limit.value)||20,notes:f.notes.checked}));
 }
 // Whether a change of options needs the desktop recreated, as the server decides it.
 function needsRecreate(before,after){
@@ -174,13 +123,12 @@ desktopForm.onsubmit=async e=>{
   e.preventDefault();
   const {name,access,...options}=formValues(desktopForm);
   Object.assign(options,splitApps(selectedApps));
-  const responders=options.workspace?readResponders():[];
   if(editingDesktop && needsRecreate(editingDesktop.options,options) &&
     !await ask("Recreate "+editingDesktop.name+" now? Open programs will close. Files outside the persistent home and mounted folders will be lost.","Recreate"))return;
   $("#saveDesktop").disabled=true;
   $("#cancelDesktop").disabled=true;
   try{
-    await desktopOperation({op:editingDesktop?"edit":"create",id:editingDesktop?.id,name,access,options,responders});
+    await desktopOperation({op:editingDesktop?"edit":"create",id:editingDesktop?.id,name,access,options});
   }catch(error){
     status("");
     $("#desktopFormError").textContent=error.message;

@@ -1,7 +1,6 @@
 """Persist the dashboard desktop catalog. Docker access is confined to the manager."""
 
 import json
-import re
 import secrets
 import socket
 import threading
@@ -49,76 +48,6 @@ def manager(request, payload=None):
 # level is checked by the dashboard on every request; CPU and memory limits
 # change on the container as it runs.
 LIVE = {"control", "cores", "memory"}
-RESPONDERS = 8
-
-
-def responders(value):
-    """Chat responders of one desktop: who answers to which name, with what."""
-    if value is None:
-        return []
-    if not isinstance(value, list) or len(value) > RESPONDERS:
-        raise ValueError(f"Use at most {RESPONDERS} chat responders.")
-    result, names = [], set()
-    for item in value:
-        if not isinstance(item, dict):
-            raise ValueError("Invalid chat responder.")
-        name, run = item.get("name"), item.get("run")
-        groups, allow = item.get("groups", []), item.get("allow", [])
-        limit, notes = item.get("max_per_hour", 20), item.get("notes", True)
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", name):
-            raise ValueError("Name a responder with letters, digits, _ . and -, up to 40 characters.")
-        if name.casefold() in names:
-            raise ValueError(f"The responder name {name} is used twice.")
-        names.add(name.casefold())
-        if not isinstance(run, str) or not 1 <= len(run.strip()) <= 300 or not run.isprintable():
-            raise ValueError("Give the command a responder starts, in one line of up to 300 characters.")
-        if not isinstance(groups, list) or len(groups) > 16 or not all(label(g) for g in groups):
-            raise ValueError("Name up to 16 chat groups.")
-        if (
-            not isinstance(allow, list)
-            or len(allow) > 16
-            or not all(
-                isinstance(a, str)
-                and (a == "agents" or re.fullmatch(r"(desktop|machine):[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", a))
-                for a in allow
-            )
-        ):
-            raise ValueError("Besides people, allow desktop:ID, machine:ID or agents.")
-        if type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError("Choose 1 to 200 runs an hour.")
-        if type(notes) is not bool:
-            raise ValueError("Choose whether a responder posts notes.")
-        result.append(
-            dict(
-                name=name, run=run.strip(), groups=groups, allow=allow,
-                max_per_hour=limit, enabled=item.get("enabled") is True, notes=notes,
-            )
-        )
-    return result
-
-
-def check_names(answering, others):
-    """Refuse a name that answers in the same group on another desktop: both
-    would run for one mention, possibly in the same folder."""
-    for mine in answering:
-        for other in others:
-            for theirs in other.get("responders", []):
-                if (
-                    not (mine["enabled"] and theirs["enabled"])
-                    or mine["name"].casefold() != theirs["name"].casefold()
-                ):
-                    continue
-                common = [g for g in theirs["groups"] if g in mine["groups"]]
-                if mine["groups"] and theirs["groups"] and not common:
-                    continue
-                # No groups are all groups.
-                where = ", ".join(common or mine["groups"] or theirs["groups"]) or "every group"
-                raise ValueError(
-                    f"The name {theirs['name']} already answers in {where} on the desktop "
-                    f"{other['name']}. Choose another name or other groups."
-                )
-
-
 class Desktops:
     def __init__(self, path, graphics, call=manager):
         self.path = path
@@ -291,7 +220,6 @@ class Desktops:
                         apps=sorted(set(item["options"]["apps"]) | self.catalog.pinned),
                     ),
                     access=item["access"],
-                    responders=item.get("responders", []),
                     outdated=state.get("outdated", False),
                     apps_checked=item.get("apps_checked"),
                 )
@@ -329,13 +257,6 @@ class Desktops:
             return self.call({"op": "abilities"}).get("limits") is True
         except (HTTPException, OSError, ValueError, AttributeError):
             return False
-
-    def responders_of(self, key):
-        """What the responder service inside one desktop is to run now."""
-        item = self.items.get(key) if valid_id(key) else None
-        if not item or item.get("deleted"):
-            return []
-        return [r for r in item.get("responders", []) if r["enabled"]]
 
     def graphics(self):
         if "main" not in self.items or self.items["main"].get("deleted"):
@@ -511,22 +432,7 @@ class Desktops:
                 live = changed <= LIVE and all(opts[k] for k in limits) and (
                     not limits or self.live_limits()
                 )
-                answering = (
-                    responders(body["responders"])
-                    if "responders" in body
-                    else (item or {}).get("responders", [])
-                )
-                # Not for other settings, which a clash that is there already must not
-                # block. One that was stored before there were notes posts them.
-                stored = [{"notes": True, **r} for r in (item or {}).get("responders", [])]
-                if "responders" in body and answering != stored:
-                    check_names(
-                        answering,
-                        [v for k, v in self.items.items() if k != key and not v.get("deleted")],
-                    )
                 item = dict(name=name, access=access, options=opts)
-                if answering:
-                    item["responders"] = answering
                 action = (
                     "start"
                     if op == "create"

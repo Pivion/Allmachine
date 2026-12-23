@@ -19,9 +19,6 @@ WANTS = [
     dict(use="commands.run", machine="pc", project="", reason="Start the build", optional=True),
     dict(use="desktops.control", desktop="Other", reason="Restart it at night"),
     dict(use="internet", host="api.example.com", reason="Weather"),
-    dict(use="chat.read", group="general", reason="Look for questions"),
-    dict(use="chat.post", group="general", reason="Answer them"),
-    dict(use="chat.mention", group="general", reason="Wake an agent"),
 ]
 
 
@@ -45,7 +42,6 @@ class Declared(unittest.TestCase):
             [dict(good, reason="a\nb")], [dict(use="files.read", reason="x")], [dict(good, project="")],
             [dict(good, machine="pc")], [dict(good, optional="yes")], [dict(good, project="a/b")],
             [dict(use="machines.read", project="photos", reason="x")],
-            [dict(use="chat.mention", group="general", reason="x")],
             *(
                 [dict(use="internet", host=host, reason="x")]
                 for host in ("10.0.0.1", "[::1]", "localhost", "*.example.com", "a.example.com:22",
@@ -55,6 +51,13 @@ class Declared(unittest.TestCase):
         ):  # fmt: skip
             with self.assertRaises(ValueError, msg=str(bad)[:120]):
                 app_spec.permissions(bad)
+
+
+    def test_an_app_that_still_asks_for_the_removed_chat_goes_on_without(self):
+        # Its manifest is read again at every start, also by the program inside its container.
+        old = [dict(use=use, group="general", reason="x") for use in ("chat.read", "chat.post", "chat.mention")]
+        asked = app_spec.permissions([*old, dict(use="machines.read", reason="x")])
+        self.assertEqual([item["use"] for item in asked], ["machines.read"])
 
 
 class Permissions(test_apps.Functions):
@@ -68,7 +71,7 @@ class Permissions(test_apps.Functions):
         (self.photos / "a.txt").write_text("hello")
         self.post("storage", dict(storage=dict(kind="local", folder="projects")))
         self.app.state.sites.general.update(
-            chat_enabled=True, agent_commands=True, desktop_access="admin", command_access="admin"
+            agent_commands=True, desktop_access="admin", command_access="admin"
         )
         self.queue = self.app.state.queue
         self.register()
@@ -393,24 +396,6 @@ class Permissions(test_apps.Functions):
             self.use("desktops.control", dict(op=op, id="main", permanent=True, confirm="Other"), 400)
         self.use("desktops.control", dict(op="stop", desktop="Agent desktop"), 403)
 
-    def test_chat_is_held_to_the_group_and_to_no_mention(self):
-        self.permit("chat.read", "chat.post")
-        self.post("chat", dict(op="create", name="private"))
-        self.post("chat", dict(op="post", group="private", text="hidden"))
-        self.post("chat", dict(op="post", group="general", text="hello"))
-        self.assertEqual([m["text"] for m in self.use("chat.read")["messages"]], ["hello"])
-        self.use("chat.read", dict(group="private"), 403)
-        self.use("chat.post", dict(text="21 degrees", **{"as": "owner", "name": "owner"}))
-        said = self.c.get("/api/chat?group=general").json()["messages"][-1]
-        self.assertEqual(
-            (said["name"], said["kind"], said["origin"]), ("Weather Station", "app", self.key)
-        )
-        for text in ("@claude go", "hey @Claude", "x\n@claude", "a@claude", "(@claude)"):
-            data = self.use("chat.post", dict(text=text), 403)
-            self.assertEqual((data["error"], data["use"]), ("permission_needed", "chat.mention"))
-        self.permit("chat.post", "chat.mention")
-        self.use("chat.post", dict(text="@claude go"))
-
     def test_the_address_says_which_host_is_meant(self):
         hosts = [dict(use="internet", host=f"{n}.example.com", reason="x") for n in ("a", "b")]
         self.key = self.publish(manifest=dict(self.WEATHER, name="Two", permissions=hosts))["id"]
@@ -430,40 +415,17 @@ class Permissions(test_apps.Functions):
             self.use("internet", dict(url="https://b.example.com/x"), 403)
             self.assertEqual(fetch.call_count, 1)
 
-    def test_images_of_another_group_stay_there(self):
-        self.permit("chat.read")
-        chat = self.queue.chat
-        self.post("chat", dict(op="create", name="private"))
-        png = b"\x89PNG\r\n\x1a\n" + bytes(50)
-        kept = {}
-        for group in ("general", "private"):
-            kept[group] = chat.add_image(png, "person", "owner")["image"]
-            chat.post(group, "owner", "person", "owner", "", [kept[group]])
-        found = self.use("chat.read", dict(op="image", id=kept["general"]))
-        self.assertEqual(base64.b64decode(found["data"]), png)
-        self.use("chat.read", dict(op="image", id=kept["private"]), 400)
-
-    def test_chat_that_is_off_stays_off(self):
-        self.permit("chat.read", "chat.post")
-        self.app.state.sites.general["chat_enabled"] = False
-        for function in ("chat.read", "chat.post"):
-            self.assertEqual(self.use(function, dict(text="x"), 403)["error"], "chat_off")
-        self.assertFalse(self.app.state.sites.general["chat_enabled"])
-        said = {p["use"]: p["problem"] for p in self.card()["permissions"]}
-        self.assertIn("chat is off", said["chat.read"])
-
     def test_what_an_app_did_is_recorded_without_contents(self):
-        self.permit("files.write", "commands.run", "chat.post", "files.read")
+        self.permit("files.write", "commands.run", "files.read")
         for _ in range(3):
             self.use("files.write", dict(op="write", path="s.txt", text="private words"))
         self.use("commands.run", dict(argv=["/usr/bin/make", "private words"]))
-        self.use("chat.post", dict(text="private words"))
         self.use("files.read", dict(op="list"))
         done = self.post("apps", dict(op="history", id=self.key)).json()["history"]
         self.assertNotIn("private", json.dumps(done))
         self.assertEqual([(d["action"], d["count"]) for d in done][-1], ("files.write write in photos", 3))
         self.assertEqual(done[0]["action"], "files.read list in photos")
-        self.assertEqual(len(done), 4)
+        self.assertEqual(len(done), 3)
 
     def test_reading_does_not_push_out_what_an_app_changed(self):
         self.permit("files.write", "files.read", "machines.read")

@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.23.0",
+        (
+            "allmachine chat was removed, and what it kept on this computer is deleted: read positions, session records and saved images. Sessions in Claude Code, Codex or Hermes stay.",
+        ),
+    ),
     (
         "0.22.0",
         ("Chat: hermes chat resumes each group's session and reports progress.",),

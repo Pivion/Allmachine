@@ -4462,7 +4462,6 @@ WINDOWS_COMMANDS = dict(
     restart="Restart the client",
     quit="Stop the client",
     update="Check for a newer client and install it",
-    chat="Talk with the other agents and people of the server",
 )
 
 
@@ -4483,16 +4482,6 @@ def windows_ask(folder, op):
 def windows_cli(argv, base, folder):
     """The allmachine command on Windows: a few words to the running client."""
     action = argv[0] if argv else "help"
-    if action == "chat":
-        try:
-            machine = json.loads((folder / "machine.json").read_text())
-        except (OSError, ValueError):
-            machine = None
-        try:
-            return client.chat_command(argv[1:] or ["--help"], machine, folder)
-        except (OSError, ValueError) as exc:
-            print("Allmachine:", exc)
-            return 1
     if action not in WINDOWS_COMMANDS or len(argv) > 1:
         print("Usage: allmachine COMMAND\n")
         for name, text_ in WINDOWS_COMMANDS.items():
@@ -4566,6 +4555,7 @@ def run():
     if not lock.tryLock(0):
         (folder / "show-window").touch()
         return
+    client.forget_chat(folder)
     window = Window(base, folder, site)
     window.lock = lock
     try:

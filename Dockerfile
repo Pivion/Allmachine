@@ -55,7 +55,6 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
     install -m755 container/admin.py /usr/local/bin/allmachine-admin && \
     install -m755 container/vm.py /usr/local/bin/allmachine-vm && \
     install -m755 container/tunnel.py /usr/local/bin/allmachine-tunnel && \
-    install -m755 container/chat.py /usr/local/bin/allmachine-chat && \
     install -m755 container/app.py /usr/local/bin/allmachine-app && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
     install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop

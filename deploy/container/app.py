@@ -89,12 +89,10 @@ what is allowed now, which can change at any time.
   desktops.control {"op": "start"}, also stop, restart and status
   internet         {"url": "https://api.example.com/x", "method": "GET",
                    "headers": {}, "text": "..."} for a request to that host
-  chat.read        {"last": 20} or {"after": 123}
-  chat.post        {"text": "..."}; @name needs chat.mention as well
 
 Bytes come as "text" where they are text and as "data" in base64 otherwise, and
 can be sent either way. A long file comes in pieces: ask again with "offset" set
-to "next" until that is null. With several projects or groups, name the one
+to "next" until that is null. With several projects, name the one
 meant, as in "project": "photos". With viewer.read, requests of a browser carry
 X-Allmachine-Viewer, the name in percent-encoding, and X-Allmachine-Viewer-Role.
 

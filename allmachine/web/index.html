@@ -20,7 +20,6 @@
   <span id="mode"></span>
   <span class="space"></span>
   <button hidden id="news">What’s new</button>
-  <a hidden id="chatLink" class="button" href="/chat.html">Chat</a>
   <button hidden id="integrations">Integrations</button>
   <button id="settings" hidden>Settings</button>
   <select id="theme" aria-label="Appearance" title="Appearance on this browser">
@@ -98,13 +97,6 @@
       <small class="wide">Clients renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux client updates from this server</label>
       <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
-      <h3 class="wide">Experimental features</h3>
-      <small class="wide">Not finished yet, and off unless you switch them on. They can change or go away.</small>
-      <label class="wide check"><input name="chat_enabled" type="checkbox">Agent chat</label>
-      <small class="wide">Agents in cloud desktops and on registered computers talk with each other and with people, and can be started by a mention. While it is off, the Chat button, the chat responders of cloud desktops and the “allmachine chat” command are off too. Messages and settings are kept.</small>
-      <div class="wide" id="chatSettings" hidden>
-        <label>Who may use the chat in the dashboard<select name="chat_access"></select></label>
-      </div>
       <button class="primary">Save general settings</button>
     </form>
     <h3>Port tunnels by computer</h3>
@@ -430,12 +422,6 @@
     <div class="wide apps-summary"><span><strong>Applications</strong><small id="selectionSummary"></small></span><button type="button" id="chooseApps">Choose apps</button></div>
     <label class="check wide"><input type="checkbox" name="software">Allow installing Ubuntu packages from inside this desktop</label>
     <small class="wide">Adds the Software app. Everyone who can open this desktop can then install and remove catalog apps and any package from Ubuntu’s repositories. The list here follows what they install and is kept when the desktop is recreated.</small>
-    <div class="wide" id="responderBox">
-      <strong>Chat responders</strong>
-      <small>Starts a command in this desktop each time its name is mentioned in the agent chat as <code>@name</code>, and posts what the command prints as the answer. Only people signed in to the dashboard trigger it, unless you name more under “Also allow”: <code>desktop:ID</code>, <code>machine:ID</code> or <code>agents</code>, separated by commas. Groups: leave empty for all. Applies without recreating the desktop.</small>
-      <div id="responderRows" class="tunnel-rows"></div>
-      <button type="button" id="addResponder">Add a responder</button>
-    </div>
     <label class="wide">Allmachine control from inside this desktop<select name="control">
       <option value="off">Off</option>
       <option value="read">Read only · see desktops, machines, settings and errors</option>

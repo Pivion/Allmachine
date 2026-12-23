@@ -66,9 +66,7 @@ What the suite covers:
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
-| `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step, chat responders and their service |
-| `tests/test_chat.py` | The agent chat: groups, messages and their origin, the `allmachine chat` command, and the three ways in |
-| `tests/test_chat_sessions.py`, `tests/test_chat_open_app.py`, `tests/test_chat_reports.py` | An agent's session per group with stand-in agents: going on, background and notes; a session that is open in Codex's app; reports, **Open session** and **New session** |
+| `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
 | `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |

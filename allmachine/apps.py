@@ -31,7 +31,7 @@ from pathlib import Path
 from starlette.exceptions import HTTPException
 
 from .accounts import CONFIRM, transaction
-from .app_calls import CHAT_OFF, Refused, asked_host
+from .app_calls import Refused, asked_host
 from .app_spec import (
     LIMIT,
     MEANS,
@@ -42,13 +42,13 @@ from .app_spec import (
     describe_permission,
     fits,
     high_risk,
+    image_type,
     permission_key,
     repack,
     slug,
     text,
     valid_app,
 )
-from .chat import image_type
 from .control import converse
 from .desktop_spec import BUS
 
@@ -59,8 +59,8 @@ ANSWER = 1024 * 1024  # bytes of what a function of an app answers
 PATIENCE = 30  # seconds
 CALLS = 600  # calls of one app in a minute
 STARTS = 20  # commands and desktop changes of one app in a minute
-# Not called by themselves: one is told with a visit, the other with a post.
-TOLD = ("viewer.read", "chat.mention")
+# Not called by itself: it is told with a visit.
+TOLD = ("viewer.read",)
 
 
 class Line(http.client.HTTPConnection):
@@ -340,16 +340,10 @@ class Apps:
             raise ValueError("Send a JSON object.")
         if function not in PERMISSIONS or function in TOLD:
             raise refusal(function[:40], "There is nothing of that name to call.")
-        if function.startswith("chat.") and not self.calls.chat.enabled():
-            raise Refused(403, error="chat_off", detail=CHAT_OFF)
         if function == "internet":
             # The address says it, so that an app does not have to twice.
             body = dict(body, host=asked_host(body.get("url")) or body.get("host"))
         item = self.held(key, function, body)
-        if function == "chat.post" and re.search(r"@[\w.-]", str(body.get("text"))):
-            # Stricter than what a responder takes for a mention, so that it
-            # also holds for older ones that looked less closely.
-            self.held(key, "chat.mention", dict(group=item["group"]))
         if function in ("commands.run", "desktops.control") and body.get("op") != "status":
             self.pace(key, "starts", STARTS)
         return self.calls.perform(key, self.items[key]["name"], item, body)

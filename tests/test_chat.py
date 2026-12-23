@@ -59,6 +59,8 @@ class Store(unittest.TestCase):
         self.projects.append("release-plan")
         self.assertEqual(names().count(("release-plan", "project")), 1)
         self.assertNotIn(("release-plan", "own"), names())
+        for protected in ("general", "website", "release-plan"):
+            self.refused(409, self.chat.delete_group, protected)
         self.refused(404, self.chat.post, "nowhere", "a", "desktop", "main", "hello")
 
     def test_a_message_carries_the_chosen_name_and_the_real_origin(self):
@@ -600,6 +602,26 @@ class Doors(unittest.TestCase):
         self.post("manage", dict(cred, op="create", role=role))
         self.post("login", cred, who=client)
         return client
+
+    def test_only_dashboard_admin_can_confirm_custom_group_deletion(self):
+        self.post("chat", dict(op="create", name="planning"))
+        for group in ("planning", "general"):
+            self.post("chat", dict(op="post", group=group, text=group))
+        operator = self.account("operator", "operator")
+        for client, allowed in ((self.admin, True), (operator, False)):
+            groups = client.get("/api/chat").json()["groups"]
+            self.assertEqual([g["name"] for g in groups if g.get("can_delete")], ["planning"] if allowed else [])
+        request = dict(op="delete", group="planning", confirm=True)
+        self.post("chat", request, 403, operator)
+        self.machine(request, 400)
+        self.post("chat", dict(request, confirm=False), 400)
+        self.post("chat", dict(request, group="general"), 409)
+        self.assertEqual(self.post("chat", request), dict(deleted="planning"))
+        self.post("chat", request, 404)
+        self.assertEqual(self.admin.get("/api/chat?group=planning").status_code, 404)
+        self.assertEqual([m["text"] for m in self.admin.get("/api/chat").json()["messages"]], ["general"])
+        self.post("chat", dict(op="create", name="planning"))
+        self.assertEqual(self.admin.get("/api/chat?group=planning").json()["messages"], [])
 
     def test_the_chat_reply_lists_the_responders(self):
         self.report()

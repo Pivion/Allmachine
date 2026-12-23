@@ -246,9 +246,11 @@ function drawGroups(){
     return button;
   }));
   $("#chatTitle").textContent=chosen;
+  $("#chatDelete").hidden=!groups.some(g=>g.name===chosen&&g.kind==="own"&&g.can_delete);
 }
 function choose(name){
   if(name!==chosen){
+    $("#chatDelete").hidden=true;
     note(false);
     drawAgents([]);
     writers=new Map();
@@ -328,6 +330,17 @@ $("#chatText").onkeydown=event=>{
     if(act){event.preventDefault();act();return;}
   }
   if(event.key==="Enter"&&!event.shiftKey){event.preventDefault();$("#chatForm").requestSubmit();}
+};
+$("#chatDelete").onclick=async()=>{
+  const button=$("#chatDelete"), group=chosen;
+  if(button.hidden||button.disabled||!confirm(`Permanently delete “${group}” and all its messages for everyone? This cannot be undone.`))return;
+  button.disabled=true;
+  try{
+    await call("",{op:"delete",group,confirm:true});
+    if(chosen===group)choose("general");
+    else await refresh();
+  }catch(error){status(error.message,true);}
+  finally{button.disabled=false;}
 };
 $("#chatCreate").onclick=async()=>{
   const name=(prompt("Name of the new group: lowercase letters, digits, - and _")||"").trim();

@@ -771,6 +771,7 @@ rm -f "$f"
         )
         admin = user and user["role"] == "admin"
         operator = user and user["role"] in ("admin", "operator")
+        can_delete_group = admin and not user["name"].startswith(SERVICE)
         current_desktop = managed.default_url(user) if managed and user else desktop
         can_cancel = bool(
             not demo
@@ -800,6 +801,10 @@ rm -f "$f"
                     user["name"],
                 )
                 reply["groups"] = await run_in_threadpool(chat.groups)
+                if can_delete_group:
+                    for group in reply["groups"]:
+                        if group["kind"] == "own":
+                            group["can_delete"] = True
                 if query.get("group") is not None:
                     reply["responders"] = await run_in_threadpool(
                         chat.responders, query["group"]
@@ -1319,6 +1324,12 @@ rm -f "$f"
                 return JSONResponse(
                     await run_in_threadpool(responder_request, body, user, site)
                 )
+            if body.get("op") == "delete":
+                if not can_delete_group:
+                    raise HTTPException(403, "Only a dashboard administrator can delete a group.")
+                if body.get("confirm") is not True:
+                    raise HTTPException(400, "Confirm deletion of the group and its messages.")
+                return JSONResponse(await run_in_threadpool(chat.delete_group, body.get("group")))
             if body.get("op") not in ("post", "create"):
                 raise HTTPException(400, "Unknown chat request.")
             return JSONResponse(

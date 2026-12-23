@@ -373,3 +373,34 @@ test("keys choose a name, and Enter sends once there is nothing to choose", asyn
   await web.poll([], "website");
   assert.deepEqual(entry.names(), []);
 });
+
+test("only an eligible custom group offers deletion and confirming returns to general", async () => {
+  const web = await open([]);
+  const button = web.$("#chatDelete");
+  assert.equal(button.hidden, true);
+  await web.poll([], "website");
+  assert.equal(button.hidden, true);
+  const reply = chat([]);
+  const group = {name: "planning", kind: "own", last: 0};
+  reply.groups.push(group);
+  web.reply(200, reply);
+  web.run("choose")("planning");
+  await settle();
+  assert.equal(button.hidden, true);
+  group.can_delete = true;
+  web.reply(200, reply);
+  await web.run("refresh")();
+  assert.equal(button.hidden, false);
+  web.agrees = false;
+  await button.onclick();
+  assert.match(web.asked[0], /planning.*messages/);
+  assert.equal(web.posted().length, 0);
+  web.agrees = true;
+  web.reply(200, {deleted: "planning"});
+  web.reply(200, chat([]));
+  await button.onclick();
+  await settle();
+  assert.deepEqual({...web.posted()[0]}, {op: "delete", group: "planning", confirm: true});
+  assert.equal(web.$("#chatTitle").textContent, "general");
+  assert.equal(button.hidden, true);
+});

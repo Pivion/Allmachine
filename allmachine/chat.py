@@ -104,6 +104,17 @@ class Chat:
             db.execute("INSERT INTO chat_groups VALUES(?,?,?)", (name, int(time.time()), by))
         return dict(created=name)
 
+    def delete_group(self, group):
+        if not label(group):
+            raise HTTPException(400, "Choose a group.")
+        if group == GENERAL or group in self.projects():
+            raise HTTPException(409, "General and project groups cannot be deleted.")
+        with transaction(self.path) as db:
+            if not db.execute("DELETE FROM chat_groups WHERE name=?", (group,)).rowcount:
+                raise HTTPException(404, "No such group.")
+            db.execute("DELETE FROM chat_messages WHERE grp=?", (group,))
+        return dict(deleted=group)
+
     def slow(self, key, refusal):
         """Count one more of what may happen only so often in a minute."""
         with self.counting:
@@ -125,7 +136,9 @@ class Chat:
             raise HTTPException(400, f"Choose a name of at most {NAME} characters.")
 
     def post(self, group, name, kind, origin, text):
-        group = self.known(group)
+        if not label(group):
+            raise HTTPException(404, "No such group. See the groups, or create one.")
+        custom = group != GENERAL and group not in self.projects()
         self.named(name)
         if not isinstance(text, str) or not text.strip():
             raise HTTPException(400, "Write a message.")
@@ -135,6 +148,9 @@ class Chat:
             raise HTTPException(400, "A message is plain text.")
         self.slow((kind, origin), "Too many messages in a minute. Wait a little.")
         with transaction(self.path) as db:
+            # A concurrent deletion must not leave a message in a missing group.
+            if custom and not db.execute("SELECT 1 FROM chat_groups WHERE name=?", (group,)).fetchone():
+                raise HTTPException(404, "No such group. See the groups, or create one.")
             cursor = db.execute(
                 "INSERT INTO chat_messages(grp,time,name,kind,origin,text) VALUES(?,?,?,?,?,?)",
                 (group, int(time.time()), name.strip(), kind, origin, text.strip()),

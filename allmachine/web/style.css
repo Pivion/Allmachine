@@ -428,6 +428,8 @@ header a.button[hidden]{display:none}
 .chat-new{grid-area:1/3;white-space:nowrap;font-size:11px;padding:1px 7px;border-radius:8px;background:var(--accent);color:white}
 [data-theme=dark] .chat-new{color:#0f2a25}
 .chat-shell main{min-height:0;display:flex;flex-direction:column;padding:16px 24px;gap:10px}
+.chat-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#chatDelete{flex:none}
 .chat-shell main h1{margin:0;font-size:19px;overflow-wrap:anywhere}
 /* The agents of a group, above its messages: a long list scrolls, what was asked stays in view. */
 #chatAgents{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;font-size:13px;border-bottom:1px solid var(--line);padding-bottom:8px}

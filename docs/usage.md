@@ -96,6 +96,7 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 | --- | --- |
 | Login | Sign in with your dashboard account. Keep the sign-in across restarts, optionally store the password in the Linux keyring. |
 | Cloud desktops | Open the cloud desktops your account may use, in the browser. |
+| Cloud apps | See the cloud apps on your server with what each shows on its card, open them in the browser and press the buttons an app offers. The page and its entry in the tray menu appear for administrators while [the feature](../deploy/README.md#addresses-for-cloud-apps) is on. Starting, stopping, approving and permissions stay on the dashboard. |
 | Folders | Turn folders on or off. Connect shared folders, add or share local folders, approve parents that admins may share from. A folder this PC shares is never offered for mounting on the same PC. |
 | Agent commands | Allow agents to run commands on this PC, and set the command time limit. |
 | Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |

@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.5"
+VERSION = "0.27.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.27.0",
+        (
+            "Cloud apps: a new page shows the apps on your server with their cards, opens them in the browser and has the buttons an app offers. The tray menu opens them too. It appears for administrators, where the server has cloud apps switched on.",
+        ),
+    ),
     (
         "0.26.5",
         (

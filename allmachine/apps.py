@@ -513,6 +513,32 @@ class Apps:
         with self.lock:
             return [self.describe_app(key) for key in self.items]
 
+    def for_client(self, user, *, short=False):
+        """The apps for the client's window: what to show, open and press.
+
+        None where there is nothing for this account. What an app may do and
+        its settings stay on the dashboard, where they are decided.
+        """
+        if not self.sees(user):
+            return None
+        shown = []
+        for app in self.visible(user):
+            if short:
+                if app["url"]:
+                    shown.append(dict(id=app["id"], name=app["name"]))
+                continue
+            ready = app["status"] == "healthy"
+            shown.append(
+                dict(
+                    {name: app[name] for name in ("id", "name", "description", "status", "step", "error", "card", "said")},
+                    icon=app["icon"].rsplit("=", 1)[-1] if app["icon"] else "",
+                    opens=bool(app["url"]),
+                    asks=bool(app["waiting"] or app["wants"] or app["status"] == "new"),
+                    actions=app["actions"] if ready else [],
+                )
+            )
+        return shown
+
     def describe(self):
         return dict(
             enabled=self.enabled,

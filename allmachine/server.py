@@ -1,6 +1,7 @@
 """Authenticated dashboard and pull queue. Run one server process per database."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import io
@@ -778,6 +779,11 @@ rm -f "$f"
                 "publish-folder",
                 "folder-sync",
                 "work-target",
+                # Cloud apps as the client shows them: to see, open and press
+                # their own buttons. What decides about an app is not here.
+                "client-apps",
+                "client-app-icon",
+                "client-app-action",
                 "logout",
                 "login",
                 "resume-launcher",
@@ -819,6 +825,16 @@ rm -f "$f"
                     known = queue.machines if entry["kind"] == "machine" else managed.items if managed else {}
                     entry["origin_name"] = known.get(entry["origin"], {}).get("name", entry["origin"])
                 return JSONResponse(reply)
+            if action == "client-apps" and apps:
+                shown = await run_in_threadpool(apps.for_client, user)
+                if shown is None:
+                    raise HTTPException(403, "Cloud apps are not available to this account.")
+                return JSONResponse(dict(apps=shown, address=bool(apps.address())))
+            if action == "client-app-icon" and apps and apps.sees(user):
+                found = await run_in_threadpool(apps.icon, request.query_params.get("id"))
+                if not found:
+                    raise HTTPException(404)
+                return JSONResponse(dict(data=base64.b64encode(found[1]).decode()))
             if action == "app-icon" and apps:
                 found = (
                     await run_in_threadpool(apps.icon, request.query_params.get("id"))
@@ -899,6 +915,7 @@ rm -f "$f"
                         desktops=managed.shortcuts(user)
                         if managed and sites.permits("desktop_access", user)
                         else [],
+                        apps=await run_in_threadpool(apps.for_client, user, short=True) if apps else None,
                         protocol=dict(current=PROTOCOL, minimum=PROTOCOL_MINIMUM),
                         lan=sites.direct.origin if direct else None,
                         certificate=cert["pem"] if direct else None,
@@ -1429,6 +1446,18 @@ rm -f "$f"
                     queue.agents.choose, queue, body.get("machine"), key
                 )
             )
+        if action == "client-app-action" and apps and not demo:
+            service = user["name"].startswith(SERVICE) and not developer(user["name"])
+            if not site.secure or service or not apps.sees(user):
+                raise HTTPException(403, "Cloud apps are not available to this account.")
+            try:
+                return JSONResponse(
+                    await run_in_threadpool(
+                        apps.person, dict(op="action", id=body.get("id"), action=body.get("action")), user["name"]
+                    )
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         if not admin or demo:
             raise HTTPException(403, "Administrator access required.")
         if action == "device-config":

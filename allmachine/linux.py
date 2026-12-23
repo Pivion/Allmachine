@@ -1,5 +1,6 @@
 """Linux desktop frontend. Networking and filesystem probes run off the UI thread."""
 
+import base64
 import json
 import os
 import re
@@ -39,6 +40,7 @@ QFrame#gate{background:rgba(245,248,246,238)}
 QFrame#gate QLabel{background:transparent}
 QFrame#card{background:#e9f2ee;border-radius:10px}
 QFrame#card QLabel{background:transparent}
+QFrame#own{background:transparent;border:1px solid #c3d6cd;border-radius:8px}
 QLabel#subtle{color:#536e65;font-size:13px}
 QLabel#notice{color:#185343;background:#e1f1ea;border-radius:8px;padding:10px}
 QLabel#warning{background:#ffeadc;color:#8e421f;border-radius:8px;padding:10px}
@@ -71,6 +73,7 @@ QLabel#subtle,QTabBar::tab{color:#abc3bc}
 QLabel#notice{color:#a5edd4;background:#193d34}
 QFrame#gate{background:rgba(16,27,26,238)}
 QFrame#card{background:#182a27}
+QFrame#own{border-color:#39564e}
 QLabel#warning{background:#4b3023;color:#ffca9d}
 QPushButton,QLineEdit,QComboBox,QSpinBox,QListWidget,QPlainTextEdit,QToolTip{background:#192c29;border-color:#39564e;color:#e6f4ee;selection-background-color:#307c65;selection-color:white}
 QPushButton:hover{background:#28433c}
@@ -115,6 +118,55 @@ def text(value="", style=""):
     return w
 
 
+def plain(value="", style=""):
+    """Text that somebody else wrote: shown letter by letter, as it is."""
+    w = W.QLabel()
+    w.setTextFormat(C.Qt.PlainText)
+    w.setText(str(value if value is not None else "")[:400])
+    w.setWordWrap(True)
+    w.setObjectName(style)
+    return w
+
+
+def unmarked(value):
+    """A label for a button or a menu, where & would mark a key."""
+    return str(value)[:80].replace("&", "&&")
+
+
+APP_ID = re.compile("a[0-9a-f]{16}")
+APP_STATES = dict(
+    healthy="Running", running="Starting", starting="Starting", unhealthy="Not answering", updating="Updating",
+    new="Waiting for you", unknown="Unknown",
+)  # fmt: skip
+ICON_BYTES = 512 * 1024
+
+
+def app_picture(data):
+    """An app's icon, small. None for what is no picture or a huge one."""
+    if not data:
+        return None
+    source = C.QBuffer()
+    source.setData(data)
+    source.open(C.QIODevice.OpenModeFlag.ReadOnly)
+    reader = G.QImageReader(source)
+    size = reader.size()
+    if not size.isValid() or size.width() > 4096 or size.height() > 4096:
+        return None
+    reader.setScaledSize(size.scaled(28, 28, C.Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else G.QPixmap.fromImage(image)
+
+
+def ago(seconds):
+    if type(seconds) not in (int, float) or seconds < 60:
+        return "Just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 172800:
+        return f"{int(seconds // 3600)} h ago"
+    return f"{int(seconds // 86400)} days ago"
+
+
 def button(name, callback, primary=False):
     w = W.QPushButton(name)
     if primary:
@@ -155,6 +207,20 @@ PROMPT_SECONDS = 120
 # How long the message at the bottom of the window stays before it hides itself.
 NOTICE_SECONDS = 8
 WARNING_SECONDS = 20
+
+
+def choose_plain(title, question, yes):
+    """A question in words somebody else wrote, with their own word for yes."""
+    box = W.QMessageBox()
+    box.setIcon(W.QMessageBox.Icon.Question)
+    box.setWindowTitle("Allmachine")
+    box.setTextFormat(C.Qt.PlainText)
+    box.setText(str(question)[:500])
+    agree = box.addButton(unmarked(yes), W.QMessageBox.ButtonRole.AcceptRole)
+    refuse = box.addButton("Cancel", W.QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(refuse)
+    box.exec()
+    return box.clickedButton() is agree
 
 
 def choose(title, question):
@@ -455,6 +521,7 @@ class Window(W.QWidget if W else object):
         for name, make in (
             ("Login", self.login_page),
             ("Cloud desktops", self.desktops_page),
+            ("Cloud apps", self.apps_page),
             ("Folders", self.folders_page),
             ("Agent commands", self.worker_page),
             ("Remote terminal", self.terminal_page),
@@ -609,6 +676,8 @@ class Window(W.QWidget if W else object):
 
         if name == "Remote desktop":
             self.check_desktop(log=False)
+        if name == "Cloud apps":
+            self.load_apps()
 
     def indicate(self, name, active):
         badge = self.indicators[name]
@@ -1251,6 +1320,206 @@ class Window(W.QWidget if W else object):
         )
         self.fill_desktops(self.tray_desktops)
         self.list_desktops()
+        self.offer_apps()
+
+    # Cloud apps. What an app says of itself was written by an agent: it is
+    # shown with plain() as the text it is, never as markup and never reworded.
+
+    def apps_page(self, p):
+        p.addWidget(text("Small web apps that run on your server and open in the browser.", "subtle"))
+        self.app_rows = W.QVBoxLayout()
+        self.app_rows.setSpacing(10)
+        p.addLayout(self.app_rows)
+        self.app_note = text("", "subtle")
+        p.addWidget(self.app_note)
+        p.addStretch()
+        self.apps_shown = None
+        self.apps_loading = False
+        self.apps_loaded = 0
+        self.app_icons = {}
+
+    def offered_apps(self):
+        """Apps that can be opened, as (name, ID). None where the server offers none to this account."""
+        apps = self.profile.get("apps")
+        if not isinstance(apps, list):
+            return None
+        return [
+            (str(app.get("name"))[:80], app["id"])
+            for app in apps
+            if isinstance(app, dict) and isinstance(app.get("id"), str) and APP_ID.fullmatch(app["id"])
+        ]
+
+    def offer_apps(self):
+        """The page and the tray menu appear where the server has the feature on."""
+        apps = self.offered_apps()
+        here = apps is not None
+        self.links[list(self.pages).index("Cloud apps")].setVisible(here)
+        if not here:
+            if self.stack.currentIndex() == self.pages["Cloud apps"]:
+                self.go("Login")
+            self.draw_apps(None)
+        self.tray_apps.clear()
+        for name, key in apps or []:
+            self.tray_apps.addAction(unmarked(name)).triggered.connect(
+                lambda _=False, k=key: self.open_site(app=k)
+            )
+        self.tray_apps.menuAction().setVisible(bool(apps))
+
+    def load_apps(self):
+        """Ask for the cards, while somebody looks at them."""
+        portal = self.portal
+        if not portal or self.apps_loading or self.offered_apps() is None:
+            return
+        self.apps_loading = True
+        self.apps_loaded = time.monotonic()
+        known = set(self.app_icons)
+
+        def fetch():
+            found = portal.call("client-apps")
+            apps = [app for app in found.get("apps", []) if isinstance(app, dict) and APP_ID.fullmatch(str(app.get("id")))]
+            icons = {}
+            for app in apps:
+                mark = (app["id"], str(app.get("icon") or ""))
+                if mark[1] and mark not in known:
+                    try:
+                        data = portal.call("client-app-icon?id=" + app["id"])["data"]
+                        icons[mark] = base64.b64decode(data, validate=True)[:ICON_BYTES]
+                    except (ValueError, KeyError, TypeError, OSError):
+                        icons[mark] = b""
+            return apps, bool(found.get("address")), icons
+
+        def ready(result):
+            self.apps_loading = False
+            if self.portal is portal:
+                self.app_icons.update({mark: app_picture(data) for mark, data in result[2].items()})
+                self.draw_apps(result[0], result[1])
+
+        def failed(exc):
+            self.apps_loading = False
+            if self.portal is portal:
+                self.app_note.setText("The apps could not be read: " + str(exc)[:200])
+
+        self.background(fetch, ready, failed)
+
+    def draw_apps(self, apps, address=True):
+        mark = json.dumps([[dict(app, card=app.get("card") and dict(app["card"], age=ago(app["card"].get("age")))) for app in apps], address]) if apps is not None else None
+        if mark == self.apps_shown:
+            return
+        self.apps_shown = mark
+        while self.app_rows.count():
+            item = self.app_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for app in apps or []:
+            self.app_rows.addWidget(self.app_card(app))
+        self.app_note.setText(
+            ""
+            if apps is None or apps and address
+            else "Apps cannot be opened yet: the server has no address for them."
+            if apps
+            else "There are no apps yet. Ask an agent in a cloud desktop to build one."
+        )
+
+    def app_card(self, app):
+        card = W.QFrame()
+        card.setObjectName("card")
+        box = W.QVBoxLayout(card)
+        box.setContentsMargins(14, 12, 12, 12)
+        box.setSpacing(8)
+        name = str(app.get("name"))[:80]
+        head = W.QHBoxLayout()
+        head.setSpacing(10)
+        picture = self.app_icons.get((app["id"], str(app.get("icon") or "")))
+        if picture:
+            icon = W.QLabel()
+            icon.setPixmap(picture)
+            icon.setFixedSize(28, 28)
+            head.addWidget(icon)
+        head.addWidget(plain(name, "section"), 1)
+        state = APP_STATES.get(app.get("status"), "Stopped")
+        head.addWidget(plain(state, "subtle"))
+        if app.get("opens") and app.get("status") == "healthy":
+            open_ = button("Open  ↗", lambda: self.open_site(app=app["id"]), True)
+            open_.setAccessibleName("Open " + name)
+            head.addWidget(open_)
+        box.addLayout(head)
+        # The part that is the app's own is set apart, so that nothing in it can
+        # pass for a button or a notice of Allmachine.
+        frame = W.QFrame()
+        frame.setObjectName("own")
+        outer, box = box, W.QVBoxLayout(frame)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(7)
+        own = app.get("card") if isinstance(app.get("card"), dict) else {}
+        info = [row_ for row_ in own.get("info") or [] if isinstance(row_, dict)][:6]
+        if info:
+            grid = W.QGridLayout()
+            grid.setHorizontalSpacing(18)
+            grid.setVerticalSpacing(4)
+            grid.setColumnStretch(1, 1)
+            for number, item in enumerate(info):
+                grid.addWidget(plain(item.get("label"), "subtle"), number, 0)
+                grid.addWidget(plain(item.get("value")), number, 1)
+            box.addLayout(grid)
+        if own.get("status"):
+            box.addWidget(plain(own["status"]))
+        if type(own.get("progress")) in (int, float):
+            bar = W.QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(int(min(100, max(0, own["progress"]))))
+            bar.setTextVisible(False)
+            bar.setAccessibleName("Progress of " + name)
+            box.addWidget(bar)
+        if own:
+            box.addWidget(plain(ago(own.get("age")), "subtle"))
+        elif app.get("description"):
+            box.addWidget(plain(app["description"], "subtle"))
+        actions = [one for one in app.get("actions") or [] if isinstance(one, dict)]
+        if actions:
+            line_ = W.QHBoxLayout()
+            line_.setSpacing(8)
+            for action in actions:
+                press = button(unmarked(action.get("label")), lambda a=action: self.press_app(app, a))
+                line_.addWidget(press)
+            line_.addStretch()
+            box.addLayout(line_)
+        said = app.get("said") if isinstance(app.get("said"), dict) else None
+        if said:
+            box.addWidget(plain(f"{said.get('label')}: {said.get('text') or 'done'}", "subtle"))
+        if box.count():
+            outer.addWidget(frame)
+        else:
+            frame.deleteLater()
+        box = outer
+        for words in (app.get("step"), app.get("error")):
+            if words:
+                box.addWidget(plain(words, "subtle"))
+        if app.get("asks"):
+            box.addLayout(
+                row((plain("Waits for your decision on the dashboard.", "subtle"), 1), button("Dashboard  ↗", self.open_dashboard))
+            )
+        return card
+
+    def press_app(self, app, action):
+        """One of the app's own buttons, as on its card on the dashboard."""
+        portal = self.portal
+        question = action.get("confirm")
+        name = str(app.get("name"))[:80]
+        if not portal or question and not choose_plain(name, f"{name} asks: {question}", str(action.get("label"))[:40]):
+            return
+        self.report(f"{name}: {str(action.get('label'))[:40]}…")
+
+        def done(answer):
+            self.report(f"{name}: {answer.get('said') or 'done'}")
+            self.load_apps()
+
+        def failed(exc):
+            self.report(f"{name}: {exc}", True)
+            self.load_apps()
+
+        self.background(
+            lambda: portal.call("client-app-action", dict(id=app["id"], action=action.get("id"))), done, failed
+        )
 
     def desktops_page(self, p):
         p.addWidget(
@@ -1319,7 +1588,7 @@ class Window(W.QWidget if W else object):
                 lambda _=False, t=target: self.open_site(t)
             )
 
-    def open_site(self, desktop=False):
+    def open_site(self, desktop=False, app=None):
         if desktop and self.portal and not self.profile.get("desktop"):
             self.report("Desktop access is disabled for this account.", True)
             return
@@ -1349,6 +1618,9 @@ class Window(W.QWidget if W else object):
             )
             if desktop and path.startswith("https://"):
                 url = path
+            elif app:
+                # The dashboard hands the browser over to the app's own address.
+                url += "/api/app-open?id=" + app
             else:
                 url += path if desktop else "/"
             webbrowser.open(url)
@@ -2609,6 +2881,13 @@ class Window(W.QWidget if W else object):
         self.sync_device()
         if self.portal and time.monotonic() - self.last_sync >= 9:
             self.sync()
+        if (
+            self.stack.currentIndex() == self.pages["Cloud apps"]
+            and self.isVisible()
+            and not self.isMinimized()
+            and time.monotonic() - self.apps_loaded >= 5
+        ):
+            self.load_apps()
         self.refresh_controls()
 
     def sync(self):
@@ -4501,6 +4780,8 @@ class Window(W.QWidget if W else object):
             self.menu.addAction(name).triggered.connect(fn)
         self.tray_desktops = self.menu.addMenu("Cloud desktops")
         self.fill_desktops(self.tray_desktops)
+        self.tray_apps = self.menu.addMenu("Cloud apps")
+        self.tray_apps.menuAction().setVisible(False)
         self.menu.addSeparator()
         self.tray_folders = self.menu.addAction("Enable folders")
         self.tray_folders.triggered.connect(self.folders_btn.click)

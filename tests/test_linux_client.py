@@ -779,6 +779,189 @@ class LifecycleCommandTests(unittest.TestCase):
     linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
     "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
 )
+class CloudAppsTest(unittest.TestCase):
+    """The page with cloud apps, whose words were written by agents."""
+
+    KEY, OTHER = "a" + "1" * 16, "a" + "2" * 16
+
+    def setUp(self):
+        self.gui = linux.W.QApplication.instance() or linux.W.QApplication([])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        client.private_json(self.root / "preferences.json", dict(check_updates=False, mode="browser"))
+        self.win = linux.Window(self.root, self.root, dict(url="https://work.example.org"))
+        self.addCleanup(self.finish)
+        self.win.heartbeat.stop()
+        self.asked, self.replies = [], {}
+        self.apps = [self.app()]
+
+        class Portal:
+            url, saved = "https://work.example.org", None
+
+            def call(portal, endpoint, data=None):
+                self.asked.append((endpoint, data))
+                if endpoint == "client-apps":
+                    if isinstance(self.apps, Exception):
+                        raise self.apps
+                    return dict(apps=self.apps, address=True)
+                reply = self.replies.get(endpoint.split("?")[0])
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply or {}
+
+            def logout(portal):
+                pass
+
+        self.win.portal = Portal()
+        self.offer([dict(id=self.KEY, name="Weather")])
+        self.win.show()
+
+    def finish(self):
+        self.win.closing = True
+        self.win.close()
+
+    def app(self, **changes):
+        return dict(
+            dict(id=self.KEY, name="Weather", description="Shows it", status="healthy", step="", error="", icon="", opens=True,
+                 asks=False, said=None, card=None, actions=[]),
+            **changes,
+        )  # fmt: skip
+
+    def offer(self, apps):
+        self.win.profile = dict(me=dict(name="alice", role="admin"), locations=[], apps=apps)
+        self.win.offer_apps()
+
+    def wait(self, test):
+        until = time.monotonic() + 4
+        while time.monotonic() < until:
+            self.gui.processEvents()
+            if test():
+                return
+            time.sleep(0.01)
+        self.fail(f"Timed out. {self.win.notice.text()} {self.texts()}")
+
+    def texts(self):
+        page = self.win.stack.widget(self.win.pages["Cloud apps"]).widget()
+        return [w.text() for w in page.findChildren(linux.W.QLabel)]
+
+    def buttons(self):
+        page = self.win.stack.widget(self.win.pages["Cloud apps"]).widget()
+        return {w.text(): w for w in page.findChildren(linux.W.QPushButton)}
+
+    def tab(self):
+        return self.win.links[list(self.win.pages).index("Cloud apps")]
+
+    def test_it_is_there_only_where_the_server_offers_apps(self):
+        self.assertFalse(self.tab().isHidden())
+        self.assertTrue(self.win.tray_apps.menuAction().isVisible())
+        self.assertEqual([a.text() for a in self.win.tray_apps.actions()], ["Weather"])
+        self.win.go("Cloud apps")
+        self.offer(None)  # Switched off, an older server or another account.
+        self.assertTrue(self.tab().isHidden())
+        self.assertFalse(self.win.tray_apps.menuAction().isVisible())
+        self.assertNotEqual(self.win.stack.currentIndex(), self.win.pages["Cloud apps"])
+        for odd in ("x", 5, {}, [None, dict(id="../x", name="Bad"), dict(name="none")]):
+            self.offer(odd)
+        self.assertEqual(self.win.offered_apps(), [])
+
+    def test_a_card_is_shown_as_plain_text(self):
+        bad = "<b>Linux</b> <img src=x>"
+        self.apps = [self.app(name=bad, card=dict(info=[dict(label="Hall", value=bad)], status="Two & more", progress=40, age=130))]
+        with patch.object(client, "WINDOWS", True):
+            self.win.go("Cloud apps")
+            self.wait(lambda: "Hall" in self.texts())
+        self.assertEqual(self.texts().count(bad), 2)  # Not reworded for Windows either.
+        self.assertIn("2 min ago", self.texts())
+        page = self.win.stack.widget(self.win.pages["Cloud apps"]).widget()
+        for label in page.findChildren(linux.W.QLabel):
+            self.assertEqual(label.textFormat(), linux.C.Qt.TextFormat.PlainText, label.text())
+        self.assertEqual(page.findChildren(linux.W.QProgressBar)[0].value(), 40)
+
+    def test_it_opens_through_the_dashboard(self):
+        self.win.go("Cloud apps")
+        self.wait(lambda: "Open  ↗" in self.buttons())
+        with patch.object(linux.webbrowser, "open") as browser, patch.object(client, "reachable", return_value=False):
+            self.buttons()["Open  ↗"].click()
+            self.wait(lambda: browser.called)
+        browser.assert_called_once_with("https://work.example.org/api/app-open?id=" + self.KEY)
+        self.assertFalse(any(endpoint == "work-target" for endpoint, _ in self.asked))
+
+    def test_a_button_asks_when_the_app_wants_it_to_and_says_what_came_of_it(self):
+        self.apps = [self.app(actions=[dict(id="measure", label="Measure & save", confirm="<i>Now?</i>"), dict(id="stop", label="Halt")])]
+        self.replies["client-app-action"] = dict(said="21 °C")
+        self.win.go("Cloud apps")
+        self.wait(lambda: "Measure && save" in self.buttons())
+        with patch.object(linux, "choose_plain", return_value=False) as ask:
+            self.buttons()["Measure && save"].click()
+        ask.assert_called_once_with("Weather", "Weather asks: <i>Now?</i>", "Measure & save")
+        self.assertFalse(any(endpoint == "client-app-action" for endpoint, _ in self.asked))
+        with patch.object(linux, "choose_plain", return_value=True):
+            self.buttons()["Measure && save"].click()
+            self.wait(lambda: self.win.notice.text() == "Weather: 21 °C")
+        self.assertIn(("client-app-action", dict(id=self.KEY, action="measure")), self.asked)
+        self.replies["client-app-action"] = ValueError("The app answered 500: broken")
+        self.buttons()["Halt"].click()
+        self.wait(lambda: "broken" in self.win.notice.text())
+
+    def test_states_that_need_somebody_and_ones_without_apps(self):
+        self.apps = [self.app(status="new", asks=True, opens=False), self.app(id=self.OTHER, status="exited", error="It ended")]
+        self.win.go("Cloud apps")
+        self.wait(lambda: "Waiting for you" in self.texts())
+        for words in ("Stopped", "It ended", "Waits for your decision on the dashboard."):
+            self.assertIn(words, self.texts())
+        self.assertNotIn("Open  ↗", self.buttons())
+        self.apps = []
+        self.win.load_apps()
+        self.wait(lambda: any("no apps yet" in words for words in self.texts()))
+        self.apps = ValueError("away")
+        self.win.load_apps()
+        self.wait(lambda: any("could not be read: away" in words for words in self.texts()))
+
+    def test_it_asks_only_while_somebody_looks(self):
+        self.win.apps_loaded = 0
+        self.win.monitor()
+        self.assertNotIn(("client-apps", None), self.asked)
+        self.win.go("Cloud apps")
+        self.wait(lambda: not self.win.apps_loading)
+        count = self.asked.count(("client-apps", None))
+        self.win.monitor()
+        self.assertEqual(self.asked.count(("client-apps", None)), count)
+        self.win.apps_loaded = 0
+        self.win.monitor()
+        self.wait(lambda: self.asked.count(("client-apps", None)) == count + 1)
+
+    def test_an_icon_is_fetched_once_and_a_strange_one_does_no_harm(self):
+        import base64
+
+        image = linux.G.QImage(300, 200, linux.G.QImage.Format.Format_RGB32)
+        image.fill(linux.C.Qt.GlobalColor.red)
+        store = linux.C.QBuffer()
+        store.open(linux.C.QIODevice.OpenModeFlag.WriteOnly)
+        image.save(store, "PNG")
+        self.replies["client-app-icon"] = dict(data=base64.b64encode(bytes(store.data())).decode())
+        self.apps = [self.app(icon="v1")]
+        self.win.go("Cloud apps")
+        self.wait(lambda: self.win.app_icons)
+        picture = self.win.app_icons[self.KEY, "v1"]
+        self.assertLessEqual(max(picture.width(), picture.height()), 28)
+        self.win.load_apps()
+        self.wait(lambda: not self.win.apps_loading)
+        self.assertEqual(sum(endpoint.startswith("client-app-icon") for endpoint, _ in self.asked), 1)
+        for data in (b"", b"no picture", b"\x89PNG\r\n\x1a\n" + b"\xff" * 60):
+            self.assertIsNone(linux.app_picture(data))
+        self.replies["client-app-icon"] = dict(data="%%%")
+        self.apps = [self.app(icon="v2")]
+        self.win.load_apps()
+        self.wait(lambda: (self.KEY, "v2") in self.win.app_icons)
+        self.assertIsNone(self.win.app_icons[self.KEY, "v2"])
+
+
+@unittest.skipUnless(
+    linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen",
+    "Run with PySide6 and QT_QPA_PLATFORM=offscreen",
+)
 class ServiceControlsTest(unittest.TestCase):
     def setUp(self):
         self.gui = linux.W.QApplication.instance() or linux.W.QApplication([])

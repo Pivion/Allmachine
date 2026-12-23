@@ -765,6 +765,50 @@ class Card(Functions):
         for request in (None, [], "x"):
             self.assertEqual(self.apps.from_app(self.key, request)["status"], 403)
 
+    def test_the_client_gets_what_it_shows_and_nothing_that_decides(self):
+        self.say("card", dict(info=[dict(label="Hall", value="21")], status="Fine"))
+        self.assertEqual(self.c.get("/api/client-info").json()["apps"], [])  # No address to open them at.
+        app = next(a for a in self.c.get("/api/client-apps").json()["apps"] if a["id"] == self.key)
+        self.assertEqual(
+            set(app), {"id", "name", "description", "status", "step", "error", "card", "said", "icon", "opens", "asks", "actions"}
+        )
+        self.assertEqual((app["card"]["status"], app["actions"][0]["label"]), ("Fine", "Measure now"))
+        with patch.object(self.apps, "address", lambda: True):
+            named = self.c.get("/api/client-info").json()["apps"]
+            self.assertIn(dict(id=self.key, name="Weather Station"), named)
+        self.answer = (200, b"Measured.")
+        press = dict(id=self.key, action="measure", op="delete", confirm="Weather Station")
+        self.assertEqual(self.post("client-app-action", press).json()["said"], "Measured.")
+        self.assertEqual(self.app_card()["name"], "Weather Station")
+        self.post("client-app-action", dict(id=self.key, action="none"), 400)
+        self.post("client-app-action", dict(id="x", action="measure"), 400)
+        self.assertEqual(self.c.get("/api/client-app-icon?id=" + self.key).status_code, 404)
+        # Not for other accounts, and gone with the feature.
+        self.post("manage", dict(op="create", name="olga", role="operator", password="a long enough password"))
+        other = self.browser()
+        self.post("login", dict(name="olga", password="a long enough password"), client=other)
+        self.assertIsNone(other.get("/api/client-info").json()["apps"])
+        self.assertEqual(other.get("/api/client-apps").status_code, 403)
+        self.post("client-app-action", press, 403, other)
+        self.post("apps", dict(op="configure", enabled=False, publishers=[]))
+        self.assertIsNone(self.c.get("/api/client-info").json()["apps"])
+        self.assertEqual(self.c.get("/api/client-apps").status_code, 403)
+
+    def test_a_restored_sign_in_sees_and_presses_but_decides_nothing(self):
+        from allmachine.accounts import RESTORED_PREFIX, digest, transaction
+
+        sid = RESTORED_PREFIX + "x" * 43
+        with transaction(self.app.state.control.accounts.path) as db:
+            db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(sid), "owner", time.time() + 600))
+        client = self.browser()
+        client.cookies.set("__Host-allmachine", sid)
+        self.assertEqual(client.get("/api/client-apps").status_code, 200)
+        self.answer = (200, b"ok")
+        self.post("client-app-action", dict(id=self.key, action="measure"), client=client)
+        for op in ("stop", "start", "permissions", "approve", "delete"):
+            self.post("apps", dict(op=op, id=self.key), 403, client)
+        self.assertEqual(client.get("/api/settings").status_code, 403)
+
     def test_a_button_reaches_the_app_and_its_answer_comes_back(self):
         self.answer = (200, b"Measured.\x1b[2J\nSecond line")
         press = dict(op="action", id=self.key, action="measure")

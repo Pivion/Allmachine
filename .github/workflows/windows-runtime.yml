@@ -30,7 +30,10 @@ jobs:
       - name: Check that it runs the client's files
         run: |
           build/runtime/Scripts/python.exe -I -c "import PySide6.QtWidgets, websockets.sync.client, terminado, paramiko, winpty"
-          build/runtime/Scripts/python.exe -c "from allmachine import client, linux, updates; print('client', updates.VERSION)"
+          if ($LASTEXITCODE) { exit 1 }
+          build/runtime/Scripts/python.exe deploy/windows/runtime/check.py
+          if ($LASTEXITCODE) { exit 1 }
+          build/runtime/Scripts/python.exe -c "from allmachine import client, headless, linux, updates; assert client.rfb_jpeg(bytes(4096), 32, 32, 80); print('client', updates.VERSION)"
       - name: Build the setup program
         run: deploy/windows/setup/build.ps1 setup.exe
       - name: Check that it runs, and installs nothing by itself

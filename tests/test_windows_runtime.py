@@ -5,6 +5,7 @@ tried here with this interpreter. The built bundle itself is checked by the
 workflow that builds it, on Windows.
 """
 
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,21 @@ class Entry(unittest.TestCase):
     def test_passes_on_how_the_program_ended(self):
         self.assertEqual(run("-c", "raise SystemExit(3)").returncode, 3)
         self.assertNotEqual(run().returncode, 0)
+
+    def test_the_build_checks_what_the_client_needs(self):
+        spec = importlib.util.spec_from_file_location("check", ROOT / "deploy/windows/runtime/check.py")
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        wanted = check.wanted()
+        for name in ("tomllib", "concurrent.futures", "PySide6.QtGui", "websockets.sync.client", "terminado"):
+            self.assertIn(name, wanted)
+        self.assertNotIn("fcntl", wanted)
+        workflow = (ROOT / ".github/workflows/windows-runtime.yml").read_text()
+        self.assertIn("runtime/check.py", workflow)
+        # Every file that a Windows PC can get is read.
+        from allmachine import updates
+
+        self.assertLessEqual({Path(name).stem for name in updates.MODULES}, set(check.FILES))
 
     def test_the_client_is_never_built_into_the_bundle(self):
         spec = (ROOT / "deploy/windows/runtime/allmachine.spec").read_text()

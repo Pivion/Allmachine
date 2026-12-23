@@ -15,9 +15,6 @@ import os
 import runpy
 import sys
 
-if False:  # Never run: tells the build what the client's files will import.
-    pass
-
 
 def main():
     for name in ("stdin", "stdout", "stderr"):

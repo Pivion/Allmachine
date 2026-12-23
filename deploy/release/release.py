@@ -84,6 +84,12 @@ def later(changes, version):
     return [entry for entry in changes if number(entry[0]) > number(version)]
 
 
+def unmentioned(text):
+    """@name as code: otherwise GitHub notifies whoever has that name there,
+    and lists them on the release as a contributor."""
+    return re.sub(r"(?<![\w`@/.])@[A-Za-z0-9][\w/-]*", r"`\g<0>`", text)
+
+
 def change_log(server, client):
     """Markdown for the release page: everything since these two versions."""
     parts = []
@@ -95,7 +101,8 @@ def change_log(server, client):
         if entries:
             parts.append(f"## {title}: changes since {since}")
         for version, notes in entries:
-            parts.append("\n".join([f"### {title} {version}", "", *("- " + note for note in notes)]))
+            lines = ("- " + unmentioned(note) for note in notes)
+            parts.append("\n".join([f"### {title} {version}", "", *lines]))
     return "\n\n".join(parts)
 
 

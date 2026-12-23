@@ -101,6 +101,13 @@ class ReleaseNotes(unittest.TestCase):
             text,
             "## Server: changes since 1.2.0\n\n### Server 1.10.0\n\n- Third.\n\n### Server 1.9.0\n\n- Second.\n- Also.",
         )
+        # A bare @name would notify a stranger and list them as a contributor.
+        self.assertEqual(
+            tool.unmentioned("@name asks (@ops-team), me@example.com and `@code` stay."),
+            "`@name` asks (`@ops-team`), me@example.com and `@code` stay.",
+        )
+        everything = tool.change_log("0.0.0", "0.0.0")
+        self.assertNotRegex(everything, r"(?<![\w`])@\w")
         for bad in ("0.14.0", "edge", "v1.0.0; true", "--help"):
             with self.assertRaises(SystemExit):
                 tool.versions_at(bad)

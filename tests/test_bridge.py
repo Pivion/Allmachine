@@ -169,6 +169,8 @@ class Bridge(unittest.IsolatedAsyncioTestCase):
             reached.append(1)
             writer.write(b'{"op": "x"}\n')
             await writer.drain()
+            await reader.read()  # until the other side is done
+            writer.close()
 
         server = await asyncio.start_unix_server(relay, str(self.bus / OTHER / "control.sock"))
         self.addAsyncCleanup(server.wait_closed)

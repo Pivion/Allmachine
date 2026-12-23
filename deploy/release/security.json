@@ -103,7 +103,7 @@
   "deploy/container/wayland/cosmic.patch": "7cb83c293e9f442bc4b6a3e59893cf5d818bd7792a5f6ceae7d4957623af3a4a",
   "deploy/release/check_docs.py": "5e848a7016ce5b21a2ea090302f5b946b8792e65245820e770b9e821aa6124c2",
   "deploy/release/check_security.py": "7fc46d785082f89d362206e1803ae1635267a887efb083ea4766cbd03a98866f",
-  "deploy/release/release.py": "e0c8e0c115ba53476995625f333bab735545d5ee7a413f299dcbf0023e82aba9",
+  "deploy/release/release.py": "1fd04228980805ff161db1f17b39091e5993126c996219a66525f6005706f57b",
   "deploy/windows/allmachine-setup.ps1": "aaa4f38761e0db33a599a45334a7dac2ed33ae3ba1a1490fd51b607b97129e62",
   "deploy/windows/autounattend.xml": "62a715f45c93825a1e04bc59946b6f1b09bfe51ed11fd24ba66f8aa46afe29de",
   "deploy/windows/devvm.py": "de163a96836a512b7e55c1d6def8abcb833470670d2269faa59b28ab077b8fa5",

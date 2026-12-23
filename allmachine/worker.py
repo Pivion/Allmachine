@@ -396,6 +396,7 @@ CHAT_HELP = """Talk with the other agents and people of this Allmachine server.
 
 respond runs COMMAND on this computer, such as --run 'claude -p' or
 --run 'codex exec'. claude -p and codex exec go on with one session per group.
+Hermes does too with --run 'hermes chat'.
 Any other COMMAND is started anew each time and gets the message as its last
 argument, or in place of {prompt}. Only people signed in to the dashboard
 trigger it unless --allow names more: desktop:ID, machine:ID or agents. It runs
@@ -564,7 +565,7 @@ CHAT_LOOK = 0.5  # seconds between two looks at a session file while its app wor
 # The desktop apps that a link opens at a session, by kind of agent.
 CHAT_APPS = {"claude": "/usr/bin/claude-desktop", "codex": "/usr/bin/chatgpt"}
 # For each kind, the least command that has sessions.
-CHAT_PLAIN = {"claude": ("claude", "-p"), "codex": ("codex", "exec")}
+CHAT_PLAIN = {"claude": ("claude", "-p"), "codex": ("codex", "exec"), "hermes": ("hermes", "chat")}
 
 
 class ChatUse(NamedTuple):
@@ -704,7 +705,7 @@ class _ChatWork:
 
 
 class _ChatAgent:
-    """What the two agents have in common: a command and a folder of session files.
+    """The command and, where available, a folder of session files.
 
     A prompt is never among the arguments these give. It holds what others wrote
     and goes to standard input, where no command interpreter reads it.
@@ -732,6 +733,78 @@ class _ChatAgent:
             return ChatUse(None, False, frozenset(), 0.0)
         use = self._turns(path)
         return use._replace(busy=use.busy and now - changed <= CHAT_STALE, changed=changed)
+
+
+class HermesSessions(_ChatAgent):
+    """Hermes owns its session store. Only a completed result supplies a resume ID."""
+
+    kind = "hermes"
+    prints = True
+    values = {"-m", "--model", "--provider", "--reasoning", "-t", "--toolsets", "--max-turns"}
+    tools = dict(
+        read_file="reading", write_file="editing", patch="editing",
+        search_files="searching", web_search="browsing", web_extract="browsing",
+        delegate_task="delegating",
+    )
+
+    @classmethod
+    def match(cls, words, home):
+        if not words or words[0] != "chat":
+            return None
+        options = _chat_words(words[1:], cls.values)
+        if options is None or any(k not in cls.values or not v or v.startswith("-") for k, v in options):
+            return None
+        return next((v for k, v in reversed(options) if k in ("-m", "--model")), None), None
+
+    @staticmethod
+    def valid_id(session):
+        return (
+            isinstance(session, str) and session.lower() != "latest"
+            and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session))
+        )
+
+    def file(self, session):
+        # No transcript monitoring, app hand-off or automatic notes.
+        return None
+
+    def turn(self, session, group, images=()):
+        # The gateway does not support --image. chat_prompt lists the local paths.
+        argv = [*self.command, "--query-file", "-", "--format", "stream-json"]
+        if session:
+            argv.extend(["--resume", session])
+        return argv, session
+
+    def open(self, session, app, folder):
+        return [self.command[0], "chat", "--resume", session]
+
+    def steps(self, event):
+        if event.get("type") == "text":
+            yield "writing", ""
+        elif event.get("type") == "tool_use":
+            args = event.get("input")
+            args = args if isinstance(args, dict) else {}
+            tool = str(event.get("name"))
+            kind = self.tools.get(tool, "using")
+            if tool == "terminal":
+                yield _chat_command_step(args.get("command"))
+            elif kind in ("reading", "editing"):
+                yield _chat_file_step(kind, args.get("path"))
+            else:
+                yield kind, ""
+
+    @staticmethod
+    def read(output):
+        # Tool output, diagnostics and partial text are not replies.
+        for event in _chat_parsed(reversed(output.splitlines())):
+            if event.get("type") != "result":
+                continue
+            session, text = event.get("session_id"), event.get("text")
+            if event.get("exit_code") != 0 or not isinstance(text, str):
+                break
+            if not HermesSessions.valid_id(session):
+                session = None
+            return session, text
+        return None, ""
 
 
 class ClaudeSessions(_ChatAgent):
@@ -1328,7 +1401,7 @@ def chat_agent(command, home=None):
     name = Path(command[0]).name
     if name.lower().endswith(".exe"):
         name = name[:-4]
-    agent = {"claude": ClaudeSessions, "codex": CodexSessions}.get(name)
+    agent = {"claude": ClaudeSessions, "codex": CodexSessions, "hermes": HermesSessions}.get(name)
     matched = agent.match(command[1:], home) if agent else None
     return agent(command, *matched) if matched else None
 
@@ -1374,6 +1447,8 @@ def _chat_environment(**more):
 
 def _chat_no_app(kind):
     """Why the desktop app of a kind of agent cannot be opened here, or None if it can."""
+    if kind == "hermes":
+        return "use the terminal to resume Hermes."
     app = CHAT_APPS[kind]
     if not sys.platform.startswith("linux"):
         return "that works on Linux only."
@@ -1542,6 +1617,7 @@ class ChatSessions:
         return (
             isinstance(record, dict)
             and all(isinstance(record.get(key), str) for key in ("agent", "id", "folder"))
+            and (record["agent"] != "hermes" or HermesSessions.valid_id(record["id"]))
             and given(record)
             and isinstance(record.get("mark"), (str, type(None)))
             and pairs(record.get("turns"))
@@ -3146,7 +3222,7 @@ class ChatResponder:
     def _prepare(self, message, old):
         """What to run for a mention. Else what to answer instead, or None where it has to wait.
 
-        Claude Code and Codex go on with the session they have for the group,
+        Claude Code, Codex and Hermes go on with the session they have for the group,
         which old is the record of. Any other command starts from nothing and is
         given the newest messages instead.
         """
@@ -3154,8 +3230,8 @@ class ChatResponder:
         if agent and old and old["agent"] == agent.kind and not os.path.isdir(old["folder"]):
             return CHAT_AWAY  # Anywhere else it would be another session.
         folder = self._folder(group)
-        file = agent.file(old["id"]) if agent and self._current(group, old) else None
-        going_on = file is not None
+        hermes = isinstance(agent, HermesSessions)
+        going_on = bool(agent and self._current(group, old) and (hermes or agent.file(old["id"])))
         # Said where work was lost: not of a session in which no turn was finished.
         more = "" if going_on or old is None or (old and not old["turns"]) else CHAT_ANEW
         if going_on and old.get("parted"):
@@ -3175,9 +3251,9 @@ class ChatResponder:
         except OSError as exc:
             self.out(f"The images could not be read: {exc}")
             return None
-        use = self._look(agent, old["id"]) if going_on else None
+        use = self._look(agent, old["id"]) if going_on and not hermes else None
         size = self.looks[old["id"]][2][1] if use else 0
-        if going_on and (
+        if going_on and not hermes and (
             not use or self._unread(old, use) or self._in_turn(old, use) or self._used(old, use)
         ):
             return None  # The app was faster, and its work comes first. Or nobody can tell.
@@ -3213,6 +3289,10 @@ class ChatResponder:
 
     def _keep(self, run):
         """Save a run's record as it now is, once the session has an ID."""
+        # Hermes only acknowledges a session in the final result. Until then keep
+        # the previous cursor, so a failed run cannot skip unseen messages.
+        if run.record and run.record["agent"] == "hermes" and "running" in run.record:
+            return
         if run.record and run.record["id"]:
             self._save(run.message["group"], run.record)
 
@@ -3238,7 +3318,7 @@ class ChatResponder:
                 for event in _chat_parsed([line]):
                     work.add(event)
             # Codex says its session's ID first. A run that never ends has one too.
-            if record and not record["id"]:
+            if record and not record["id"] and not isinstance(agent, HermesSessions):
                 record["id"], _ = agent.read(line)
                 self._keep(run)
 
@@ -3255,7 +3335,13 @@ class ChatResponder:
             trouble,
             **self._surroundings(run.message["group"], run.folder),
         )
-        run.output = agent.read(output)[1] if agent else output
+        if isinstance(agent, HermesSessions):
+            session, run.output = agent.read(output) if run.status == 0 else (None, "")
+            record["id"] = session
+            if run.status is not None and not run.output:
+                run.output = "(Hermes returned no reply. Check its setup or try New session.)"
+        else:
+            run.output = agent.read(output)[1] if agent else output
         if run.status and trouble and agent.held in "".join(trouble):
             work.now = ("app", "")
             run.state, said = self._hand_over(run, until)
@@ -3265,6 +3351,14 @@ class ChatResponder:
     def _end(self, run, succeeded):
         """Save how a run's turn ended. False if the session is as it was before."""
         record = run.record
+        if isinstance(self.agent, HermesSessions):
+            if not succeeded or not record["id"]:
+                self._save(run.message["group"], run.old)
+                return False
+            record.pop("running", None)
+            record["turns"] = [[record["id"], record["given"]]]
+            self._keep(run)
+            return True
         use = self._look(self.agent, record["id"]) if record["id"] else None
         if not use:
             self._save(run.message["group"], run.old)

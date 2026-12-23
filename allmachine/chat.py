@@ -406,7 +406,7 @@ class Chat:
             )
 
         if (
-            agent not in (None, "claude", "codex")
+            agent not in (None, "claude", "codex", "hermes")
             or not (groups is None or listed(groups))
             or not listed(sessions)
             or type(app) is not bool

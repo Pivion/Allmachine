@@ -448,6 +448,54 @@ class Mentions(Command):
     def texts(self, group="website"):
         return [(m["name"], m["text"]) for m in self.chat.read(group, after=0)["messages"]]
 
+    def test_hermes_resumes_only_its_group_and_sends_only_the_answer(self):
+        calls = []
+
+        def run(argv, text, limit, started, seen, trouble, **options):
+            started(42)
+            calls.append((argv, text))
+            seen(json.dumps(dict(type="tool_use", name="read_file", input=dict(path="/private/test.py"))))
+            result = dict(type="result", exit_code=0, text="done", session_id=f"local-{len(calls)}")
+            return '{"type":"tool_result","output":"private"}\n' + json.dumps(result), 0
+
+        def mention(group):
+            with mock.patch.object(worker, "_chat_output", run):
+                worker.chat_cli(
+                    ["respond", "--as", "hermes", "--run", "hermes chat", "--once"],
+                    lambda body: self.chat.handle(body, "desktop", "main"), self.state, lambda line: None,
+                    sleep=lambda seconds: self.person("@hermes hello", group),
+                )
+            self.assertEqual(self.texts(group)[-1], ("hermes", "done"))
+
+        mention("general")
+        self.person("background $(example)", "general")
+        mention("website")
+        mention("general")
+        mention("general")
+        base = ["hermes", "chat", "--query-file", "-", "--format", "stream-json"]
+        self.assertEqual([a for a, _ in calls], [base, base, base + ["--resume", "local-1"], base + ["--resume", "local-3"]])
+        self.assertIn("background $(example)", calls[2][1])
+        self.assertNotIn("background", calls[3][1])
+        reports = self.chat.responders("general")
+        self.assertEqual(reports[0]["agent"], "hermes")
+        self.assertTrue(reports[0]["session"])
+        self.assertFalse(reports[0]["app"])
+        self.assertNotIn("local-1", str(reports))
+
+    def test_hermes_steps_and_errors_keep_private_data_local(self):
+        agent = worker.chat_agent(["hermes", "chat", "-m", "test"])
+        self.assertEqual(agent.model, "test")
+        self.assertEqual(agent.open("local-1", False, "."), ["hermes", "chat", "--resume", "local-1"])
+        for flag in ("--resume", "--format", "-q", "--query-file", "--continue"):
+            self.assertIsNone(worker.chat_agent(["hermes", "chat", flag, "custom"]))
+        work = worker._ChatWork(agent)
+        work.add(dict(type="tool_use", name="patch", input=dict(path="/private/test.py")))
+        work.add(dict(type="tool_use", name="terminal", input=dict(command="pytest private")))
+        work.add(dict(type="tool_result", output="private"))
+        self.assertEqual(work.told()["steps"], [["editing", "test.py"], ["testing", ""]])
+        self.assertNotIn("private", str(work.told()))
+        self.assertEqual(agent.read('{"type":"result","exit_code":1,"text":"private"}'), (None, ""))
+
     def test_a_mention_is_a_word_of_its_own(self):
         for text in ("@claude run the tests", "hey @Claude, look", "(@claude)", "done.\n@claude next"):
             self.assertTrue(worker.chat_mentions(text, "claude"), text)

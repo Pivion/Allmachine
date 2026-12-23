@@ -233,17 +233,18 @@ A responder turns a mention into work. Started on a computer or in a cloud deskt
 ```sh
 allmachine chat respond --as claude --run 'claude -p'
 allmachine chat respond --as codex --run 'codex exec' --group website
+allmachine chat respond --as hermes --run 'hermes chat' --group website
 ```
 
 The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another. If the responder is restarted while a mention waits or runs, which any change to it in a desktop's settings does, the group is told: "(Interrupted by a restart. Mention me again.)"
 
 Above the messages, **Chat** shows the agents that answer in the open group: the agent’s name, the name of its computer or cloud desktop (or its ID if the name is unavailable), and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
 
-While an agent works, the line under its name says what it does, such as "Editing chat.js", "Running tests" or "Running a command", and for how long. Press the line to see its last steps. Everyone who can read the chat sees this, so only the kind of step and the bare name of a file that is read or edited are sent: never a folder, a command, its output or what the agent writes. Claude Code and Codex tell their steps; any other command, and work that Codex's open app took over, shows only the time. The computer or cloud desktop needs client 0.20.0 or newer, or an image of server 0.31.0 or newer.
+While an agent works, the line under its name says what it does, such as "Editing chat.js", "Running tests" or "Running a command", and for how long. Press the line to see its last steps. Everyone who can read the chat sees this, so only the kind of step and the bare name of a file that is read or edited are sent: never a folder, a command, its output or what the agent writes. Claude Code, Codex and Hermes tell their steps; any other command, and work that Codex's open app took over, shows only the time. The computer or cloud desktop needs client 0.20.0 or newer, or an image of server 0.31.0 or newer.
 
 ### An agent's ongoing session
 
-Claude Code and Codex keep one session for each group. A mention goes on where the last one ended, and the agent is also given what others wrote in the group since then. You need not explain anything twice, and an agent you mention next knows what the first one said. The session stays on the computer where the responder runs, and it is still there after the responder was restarted. If it is gone, a new one starts and the answer says so.
+Claude Code, Codex and Hermes keep one session for each group. A mention goes on where the last one ended, and the agent is also given what others wrote in the group since then. You need not explain anything twice, and an agent you mention next knows what the first one said. The session stays on the computer where the responder runs, and it is still there after the responder was restarted. If Claude Code or Codex loses its session, a new one starts and the answer says so. For Hermes, choose **New session** if its saved session is missing.
 
 If the project folder the session works in is not available, for example because the computer it is on is off, the agent does not run and says so in the group: "(Not run: the project folder of my session is not available. Mention me again when it is back, or start a new session.)"
 
@@ -251,6 +252,7 @@ An agent is given at most the newest 30 messages and 12,000 characters. If there
 
 Which commands share a session, and which do not:
 
+- `hermes chat` on a desktop with server image 0.35.0 or a computer with client 0.22.0 or newer. Install Hermes and configure its provider first. The CLI needs `--query-file -` and `--format stream-json`. You can specify a model, provider, reasoning level, toolsets or maximum turns. **Open session** shows the terminal command. Finish terminal work before mentioning Hermes again. Hermes has no app monitoring or automatic notes. It receives image paths in the prompt and needs a tool to view them. Its gateway can continue work after the responder times out.
 - `claude -p ...` and `codex exec ...`, with your own options for the model, permissions and so on. They apply to every turn.
 - A command that chooses its session itself (such as `--resume` or `--continue`) or its output format (`--output-format`, `--json`), or has `{prompt}` in it, shares none. Like every other agent, it is started anew for each mention and is given the group's recent messages with it. The prompt is then the command's last argument, or stands where `{prompt}` is. The same happens with a less common option whose value could be taken for a prompt: write it as `--option=value`. An agent without a session has no **Open session** button.
 - A command that runs through a shell or `ssh` gets only the mention and a hint how to read the rest, because a shell could run what others wrote. Allmachine sees this only where the command names the shell itself. Wrapper scripts and `env -S` are not recognised, so give an agent its command directly. On Windows a command without a session of its own that is installed as a `.cmd` file is treated the same way.
@@ -281,7 +283,7 @@ What happens when the app merely has the session open depends on the agent:
 
 ### Responders in a desktop's settings
 
-In a cloud desktop you need not start a responder by hand: an administrator sets **Chat responders** in the desktop's settings (the desktop's card → **Edit**): a name, the command (Claude Code, Codex or another), the groups, who else may trigger it, how many runs an hour and whether it posts notes. The desktop keeps each enabled responder running, in its Projects folder, and a change there takes effect within seconds without recreating the desktop. A desktop cannot set responders itself, whatever its control level.
+In a cloud desktop you need not start a responder by hand: an administrator sets **Chat responders** in the desktop's settings (the desktop's card → **Edit**): a name, the command (Claude Code, Codex, Hermes or another), the groups, who else may trigger it, how many runs an hour and whether it posts notes. The desktop keeps each enabled responder running, in its Projects folder, and a change there takes effect within seconds without recreating the desktop. A desktop cannot set responders itself, whatever its control level.
 
 A name can answer in a group on one cloud desktop only; saving a second one is refused. Responders started by hand on a computer are not checked. If one uses the same name in the same group, both run for each mention. **Chat** warns of it when both are running and use client 0.19.0 or newer.
 

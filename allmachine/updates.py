@@ -15,9 +15,13 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.21.0"
+VERSION = "0.22.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.22.0",
+        ("Chat: hermes chat resumes each group's session and reports progress.",),
+    ),
     (
         "0.21.0",
         (

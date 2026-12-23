@@ -421,3 +421,17 @@ test("the chat's settings are shown only while it is switched on", async () => {
     assert.equal(web.run("readResponders")()[0].name, "claude");
   }
 });
+
+test("the Hermes responder preset keeps the command and hides app notes", () => {
+  const web = page("app.js", "admin.js", "desktops.js");
+  web.run("addResponder")({enabled: true, name: "hermes", run: "hermes chat"});
+  const [field] = web.run("responderFields");
+  const notes = web.$("#responderRows").children[0].children.find(node => node.textContent === "Notes");
+  assert.equal(field.preset.value, "hermes chat");
+  assert.equal(field.run.hidden, true);
+  assert.equal(notes.hidden, true);
+  assert.equal(web.run("readResponders")()[0].run, "hermes chat");
+  field.preset.value = "claude -p";
+  field.preset.onchange();
+  assert.equal(notes.hidden, false);
+});

@@ -108,7 +108,7 @@ function desktopEditor(item){
 }
 // Chat responders of the desktop being edited: the fields are kept here.
 let responderFields=[];
-const RESPONDER_COMMANDS=[["Claude Code","claude -p"],["Codex","codex exec --skip-git-repo-check"]];
+const RESPONDER_COMMANDS=[["Claude Code","claude -p"],["Codex","codex exec --skip-git-repo-check"],["Hermes","hermes chat"]];
 function addResponder(item){
   const field=(type,value,label,width)=>{
     const input=el("input");
@@ -130,7 +130,12 @@ function addResponder(item){
   notes.title="Post a note to the group about work done in the app";
   notes.append(fields.notes,"Notes");
   fields.run.hidden=known;
-  preset.onchange=()=>{fields.run.hidden=preset.value!=="";if(preset.value)fields.run.value=preset.value;};
+  preset.onchange=()=>{
+    fields.run.hidden=preset.value!=="";
+    if(preset.value)fields.run.value=preset.value;
+    notes.hidden=preset.value==="hermes chat";
+  };
+  preset.onchange();
   const remove=el("button","Remove");remove.type="button";
   const row=el("div",undefined,"row");
   remove.onclick=()=>{responderFields=responderFields.filter(x=>x!==fields);row.remove();};

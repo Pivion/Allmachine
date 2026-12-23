@@ -168,8 +168,10 @@ Each app needs **its own origin**. On the desktop address, an app's page could a
 
 - A new host setting, `APP_URL=https://allmachine-app-*.example.com`, where `*` becomes the app's ID. `stream.py`'s single-use tickets hand the browser over, and each app address has its own cookie.
 - The proxy streams answers and WebSockets, and never passes Allmachine's own cookie to the app.
+- Pages of an app get a content policy from the proxy: they load, call, frame and send forms to their own address only. Without it, a page could do through the visitor's browser what the container without a network cannot. An app therefore brings its scripts and fonts along.
+- The proxy refuses requests that another page makes through the visitor's browser (`Sec-Fetch-Site`, `Origin`), takes `Domain` off the app's cookies, and passes on neither the visitor's address nor anything named `X-Allmachine-`.
 - Without `APP_URL`, apps cannot be opened, and the page says what to set. A LAN address without a hostname cannot tell apps apart, so apps are not offered there in this version.
-- On this server, DNS and the certificate for `*.example.com` already cover such names (checked 2026-12-23). Whether the reverse proxy passes them on is not checked.
+- On this server, DNS and the certificate for `*.example.com` already cover such names (checked 2026-12-23). The reverse proxy passes them on since a `*.example.com` host was added there the same day. nginx takes a `*` only as a whole first part, so it cannot be `allmachine-app-*` there; exact names still win.
 
 ### Calling Allmachine
 
@@ -222,4 +224,5 @@ Each step can be tried on its own. Nothing is deployed to the live server before
 - The manager does one thing at a time, so publishing waits while a desktop is being prepared.
 - Docker's local volumes have no size limit, so an app can fill the disk with its data. The page shows how much it uses.
 - A new version that turns out broken has already run with the app's data before the old one returns. What it changed there stays changed.
+- Apps share the parent domain with whatever else is on it. A script can still set a cookie for the whole domain and send the visitor to another page there. A domain used for nothing else, as `APP_URL`, closes that.
 - The container is the boundary, as it is for desktops: a kernel flaw would cross it.

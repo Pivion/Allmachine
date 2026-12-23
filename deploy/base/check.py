@@ -37,7 +37,8 @@ def differences(old, new):
     """What a program started from the new image would find changed."""
     old, new = old["Config"], new["Config"]
     found = []
-    for key in ("User", "WorkingDir", "Entrypoint", "Cmd", "ExposedPorts", "Volumes", "StopSignal"):
+    # Not the health check: the Dockerfile of Allmachine has its own.
+    for key in ("User", "WorkingDir", "Entrypoint", "Cmd", "ExposedPorts", "Volumes", "StopSignal", "OnBuild"):
         if (old.get(key) or None) != (new.get(key) or None):
             found.append(f"{key}: {old.get(key)} became {new.get(key)}")
     if sorted(old.get("Env") or []) != sorted(new.get("Env") or []):

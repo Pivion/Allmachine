@@ -464,7 +464,8 @@ class PortTunnels(unittest.TestCase):
         server = echo_tcp()
         self.addCleanup(server.close)
         port, public = server.getsockname()[1], 21000 + os.getpid() % 1000
-        busy = socket.create_server(("127.0.0.1", 0))
+        # Below the ports that systems give out by themselves, so nobody takes it meanwhile.
+        busy = socket.create_server(("127.0.0.1", 23000 + os.getpid() % 1000))
         self.addCleanup(busy.close)
         local = busy.getsockname()[1]
         self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public)]))
@@ -475,6 +476,80 @@ class PortTunnels(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.answers(local), tunnels.RETRY + 4))
         self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "open"))
         self.assertIsNone(self.broker.again)  # Nothing is left to try.
+
+    def test_trying_again_leaves_everybody_else_in_peace(self):
+        """Two ports of a computer that never answers, and one that has nothing to do with it."""
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public = server.getsockname()[1], 22000 + os.getpid() % 1000
+        alpha, seen, _ = self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public)]))
+        mute = Socket()
+        mute.frames = lambda frame: None
+        uses = [dict(machine="alpha", public=public, proto="tcp", local=free_port()) for _ in range(2)]
+        uses[1]["proto"] = "udp"
+        publish = [dict(port=port, public=public, proto=proto) for proto in ("tcp", "udp")]
+        real, asked = asyncio.wait_for, []
+
+        def soon(waiter, seconds):
+            if seconds == 10:
+                asked.append(time.monotonic())
+                seconds = 0.2
+            return real(waiter, seconds)
+
+        with patch.object(tunnels.asyncio, "wait_for", soon), patch.object(tunnels, "RETRY", 0.1), patch.object(tunnels, "RETRY_AT_MOST", 0.4):
+            alpha.update(worker.tunnel_config(dict(enabled=True, publish=publish)))
+            settings = worker.tunnel_config(dict(enabled=True, use=uses))
+            hello = dict(machine="mute", key="key", ports=[], settings=settings)
+            self.loop.call_soon_threadsafe(mute.inbox.put_nowait, dict(text=json.dumps(hello)))
+            asyncio.run_coroutine_threadsafe(self.broker.machine(mute), self.loop)
+            self.assertTrue(self.wait(lambda: len(asked) >= 2))
+            told = len(seen["status"])
+            self.assertTrue(self.wait(lambda: len(asked) >= 5))
+            # Asked once in each round and not once for each port, and less often each time.
+            states = self.broker.links[("machine", "mute")].states
+            self.assertEqual({state for state, _ in states.values()}, {"failed"})
+            gaps = [b - a for a, b in zip(asked, asked[1:], strict=False)]
+            self.assertGreater(gaps[-1], gaps[0] + 0.1, gaps)
+            # Nothing changed for the other computer, so it was told nothing.
+            self.assertEqual(len(seen["status"]), told)
+        self.loop.call_soon_threadsafe(mute.inbox.put_nowait, None)
+        self.assertTrue(self.wait(lambda: ("machine", "mute") not in self.broker.links))
+
+    def test_a_withdrawn_port_is_closed_without_waiting_for_anybody(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public, local = server.getsockname()[1], 24000 + os.getpid() % 1000, 25000 + os.getpid() % 1000
+        publish = [dict(port=port, public=public)]
+        alpha, _, _ = self.client("alpha", dict(enabled=True, publish=publish))
+        self.client("beta", dict(enabled=True, use=[dict(machine="alpha", public=public, local=local)]))
+        self.assertTrue(self.wait(lambda: self.answers(local)))
+        # A third computer is asked for a port and says nothing. That takes ten seconds.
+        mute = Socket()
+        mute.frames = lambda frame: None
+        settings = worker.tunnel_config(dict(enabled=True, use=[dict(machine="alpha", public=public, local=26000)]))
+        hello = dict(machine="mute", key="key", ports=[], settings=settings)
+        self.loop.call_soon_threadsafe(mute.inbox.put_nowait, dict(text=json.dumps(hello)))
+        asyncio.run_coroutine_threadsafe(self.broker.machine(mute), self.loop)
+        self.assertTrue(self.wait(lambda: ("machine", "mute") in self.broker.links and self.broker.links[("machine", "mute")].waiting))
+        with socket.create_connection(("127.0.0.1", local), 2) as open_before:
+            open_before.settimeout(3)
+            open_before.sendall(b"ping")
+            self.assertEqual(open_before.recv(100), b"ping")
+            began = time.monotonic()
+            alpha.update(worker.tunnel_config(dict(enabled=True)))
+            self.assertEqual(open_before.recv(100), b"")
+            self.assertLess(time.monotonic() - began, 3)
+        self.loop.call_soon_threadsafe(mute.inbox.put_nowait, None)
+
+    def test_something_new_is_looked_at_before_the_next_try(self):
+        async def look():
+            self.broker.pause = tunnels.RETRY_AT_MOST
+            self.broker.retry()
+            late = self.broker.again
+            self.broker.changed()
+            return late.cancelled(), self.broker.again, self.broker.pause
+
+        self.assertEqual(self.run_async(look()), (True, None, tunnels.RETRY))
 
     def test_the_dashboard_changes_settings_only_where_the_computer_allows_it(self):
         server = echo_tcp()

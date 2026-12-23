@@ -61,6 +61,10 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
     install -Dm644 container/allmachine.png /usr/share/pixmaps/allmachine.png && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
     install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop
+LABEL org.opencontainers.image.title="Allmachine" \
+      org.opencontainers.image.description="Browser access to Linux desktops, shared project folders and registered computers" \
+      org.opencontainers.image.source="https://github.com/Pivion/Allmachine" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8790
 HEALTHCHECK --interval=20s --timeout=6s --start-period=45s --retries=4 CMD ["python3","/opt/allmachine/container/health.py"]

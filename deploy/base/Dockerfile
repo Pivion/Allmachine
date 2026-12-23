@@ -15,7 +15,8 @@ RUN sh /tmp/trim.sh && rm /tmp/trim.sh
 FROM scratch
 COPY --from=trimmed / /
 # A copy has the files only. These are the settings of the image above;
-# check.py compares them, so a new version cannot change one unnoticed.
+# check.py compares them, so a new version cannot change one unnoticed. Its
+# health check is left out: Allmachine's own Dockerfile has another.
 ENV PATH=/usr/local/nvidia/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     PASSWD=mypasswd \
     LANG=en_US.UTF-8 \

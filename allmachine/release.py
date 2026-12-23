@@ -49,7 +49,8 @@ SERVER_CHANGES = (
         (
             "Google Chrome and the RAR archiver are no longer part of the image, since their terms do not allow passing them on. Cloud desktops that have Chrome keep it: it is downloaded from Google when the desktop is recreated.",
             "New cloud desktops start with Firefox. Google Chrome can be chosen as before.",
-            "Fixed: a port tunnel whose local port was busy for a moment stayed closed until something was changed. It is tried again every few seconds.",
+            "Fixed: a port tunnel whose local port was busy for a moment stayed closed until something was changed. It is tried again by itself.",
+            "A port that a computer no longer publishes is closed at once, also while another computer is slow to answer.",
             "Fixed: Chrome could fail to start in a cloud desktop, or ask for a keyring, after Update apps had renewed it.",
         ),
     ),

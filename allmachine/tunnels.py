@@ -46,7 +46,8 @@ from .worker import (
 )
 
 SOCKET = Path("/opt/allmachine/workspace/tunnel.sock")
-RETRY = 3  # seconds until a port that could not be taken is tried again
+# Seconds until a port that could not be taken is tried again: soon at first, then less often.
+RETRY, RETRY_AT_MOST = 3, 30
 FRAME = 1024 * 1024
 TUNNELS = 64
 STREAMS = 256
@@ -67,6 +68,7 @@ class Link:
     settings: dict | None = None
     remote: bool = False
     states: dict = field(default_factory=dict)
+    told: tuple | None = None  # the catalog and uses it was last sent
 
     @property
     def key(self):
@@ -91,6 +93,10 @@ class Tunnel:
 
 class Refused(ValueError):
     pass
+
+
+class Silent(Refused):
+    """A computer that was asked and did not answer."""
 
 
 def ranges_text(ranges):
@@ -141,6 +147,7 @@ class Tunnels:
         self.dirty = False
         self.task = None
         self.again = None  # the timer for ports that could not be taken
+        self.pause = RETRY
 
     def enabled(self):
         return self.sites.general["tunnel_access"] != "off"
@@ -370,7 +377,9 @@ class Tunnels:
         except (TimeoutError, Refused) as exc:
             await self.end(tunnel, "")
             where = "here" if listen is holder and holder.kind == "desktop" else "on " + listen.name
-            raise Refused(f"Could not listen {where}. {exc if isinstance(exc, Refused) else 'No answer.'}") from None
+            if isinstance(exc, Refused):
+                raise Refused(f"Could not listen {where}. {exc}") from None
+            raise Silent(f"Could not listen {where}. No answer.") from None
         finally:
             listen.waiting.pop(tunnel.id, None)
         tunnel.state = "open"
@@ -380,6 +389,13 @@ class Tunnels:
 
     def changed(self):
         """Something about the computers changed: bring the lasting tunnels in line."""
+        self.pause = RETRY
+        if self.again:
+            self.again.cancel()  # It is looked at now, and soon again if that fails.
+            self.again = None
+        self.look()
+
+    def look(self):
         self.dirty = True
         if not self.task or self.task.done():
             self.task = asyncio.get_running_loop().create_task(self.settle())
@@ -396,17 +412,23 @@ class Tunnels:
 
             def now():
                 self.again = None
-                self.changed()
+                self.look()
 
-            self.again = asyncio.get_running_loop().call_later(RETRY, now)
+            self.again = asyncio.get_running_loop().call_later(self.pause, now)
+            self.pause = min(2 * self.pause, RETRY_AT_MOST)
 
-    async def reconcile(self):
-        machines = [link for link in list(self.links.values()) if link.kind == "machine"]
+    def wanted(self):
+        """What the settings of the connected computers ask for."""
         wanted = {}
-        for link in machines:
-            if link.settings and link.settings["enabled"]:
+        for link in list(self.links.values()):
+            if link.kind == "machine" and link.settings and link.settings["enabled"]:
                 for use in link.settings["use"]:
                     wanted[(link.name, use["machine"], use["public"], use["proto"])] = (link, use)
+        return wanted
+
+    async def withdraw(self):
+        """End what is no longer published or asked for. Waits for no computer."""
+        wanted = self.wanted()
         for tunnel in list(self.tunnels.values()):
             if tunnel.key is None:
                 continue
@@ -418,9 +440,15 @@ class Tunnels:
                 or not offers(tunnel.serve, tunnel.port, tunnel.proto)
             ):
                 await self.end(tunnel, "")
+
+    async def reconcile(self):
+        await self.withdraw()
+        machines = [link for link in list(self.links.values()) if link.kind == "machine"]
+        wanted = self.wanted()
         have = {tunnel.key for tunnel in self.tunnels.values() if tunnel.key}
         for link in machines:
             link.states = {k: v for k, v in link.states.items() if (link.name, *k) in wanted}
+        silent, failed = set(), False
         for key, (link, use) in wanted.items():
             if not link.alive:
                 continue
@@ -434,6 +462,9 @@ class Tunnels:
                 link.states[key[1:]] = ("failed", "That is this computer's own port.")
             elif not source or not offers(source, use["public"], use["proto"]):
                 link.states[key[1:]] = ("waiting", "Not published right now.")
+            elif link.name in silent:
+                # One that does not answer holds up everybody else only once.
+                link.states[key[1:]] = ("failed", f"Could not listen on {link.name}. No answer.")
             else:
                 try:
                     await self.establish(
@@ -442,15 +473,19 @@ class Tunnels:
                     link.states[key[1:]] = ("open", "")
                 except Refused as exc:
                     link.states[key[1:]] = ("failed", str(exc))
-                    self.retry()
+                    failed = True
+                    if isinstance(exc, Silent):
+                        silent.add(link.name)
+        if failed:
+            self.retry()
         catalog = self.catalog()
         for link in machines:
             if link.alive and link.settings is not None:
-                await self.tell(
-                    link,
-                    catalog=[item for item in catalog if item["machine"] != link.name],
-                    uses=self.uses(link),
-                )
+                news = ([item for item in catalog if item["machine"] != link.name], self.uses(link))
+                # Only what is new: a client draws its page again for each.
+                if news != link.told:
+                    link.told = news
+                    await self.tell(link, catalog=news[0], uses=news[1])
 
     def catalog(self):
         return [
@@ -570,6 +605,8 @@ class Tunnels:
                 if "settings" in message:
                     link.settings = tunnel_config(message["settings"])
                     link.remote = message.get("remote") is True
+                    # At once, and not after a round that may wait for somebody.
+                    await self.withdraw()
                     self.changed()
                 if waiter and not waiter.done():
                     if "refused" in message:

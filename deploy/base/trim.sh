@@ -19,15 +19,25 @@ test "$(readlink -f /usr/bin/x-www-browser)" = "$(readlink -f /usr/bin/firefox)"
 #   the two Intel video drivers: open, with parts that come without source
 #   libnvidia-egl-gbm1, nvtop: open, only of use with a driver that is not
 allowed=" unrar i965-va-driver-shaders intel-media-va-driver-non-free libnvidia-egl-gbm1 nvtop "
-dpkg-query -W -f='${Package} ${Section}\n' | while read -r name section; do
-    case "$section" in
-        non-free/* | non-free-firmware/* | contrib/* | multiverse/* | restricted/*)
-            case "$allowed" in
-                *" $name "*) ;;
-                *) echo "$name ($section) is not under an open licence. Review it." >&2; exit 1 ;;
-            esac ;;
+# Which part of Ubuntu a package is from is said by its index only. It is read
+# into a folder of its own, so nothing of it stays in the image.
+index=$(mktemp -d)
+chmod 755 "$index"
+mkdir -p "$index/lists/partial" "$index/cache/archives/partial"
+set -- -o "Dir::State::lists=$index/lists" -o "Dir::Cache=$index/cache" -o Dir::Etc::sourceparts=- \
+    -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+apt-get "$@" -o Acquire::Retries=3 update --error-on=any > /dev/null
+dpkg-query -W -f='${Package}\n' | sort -u | xargs apt-cache "$@" show 2> /dev/null |
+    awk '/^Package: /{name=$2} /^Filename: pool\/(multiverse|restricted)\//{print name}' | sort -u > "$index/found"
+# Without a known one in it, the index was not read.
+grep -qx unrar "$index/found"
+while read -r name; do
+    case "$allowed" in
+        *" $name "*) ;;
+        *) echo "$name is not under an open licence. Review it." >&2; exit 1 ;;
     esac
-done
+done < "$index/found"
+rm -rf "$index"
 # From somewhere other than Ubuntu.
 dpkg-query -W -f='${Package} ${Origin} ${Maintainer}\n' | grep -viE 'ubuntu|debian|canonical' | while read -r name rest; do
     case "$name" in

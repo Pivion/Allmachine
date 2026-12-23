@@ -231,7 +231,7 @@ test("port tunnels are shown per computer and changed only where the computer al
   web.run("renderTunnels")(data);
   const [alpha, beta, old] = web.$("#tunnelMachines").children;
   // Read-only where remote configuration is not allowed, or the client is older.
-  assert.match(alpha.textContent, /On · publishes 8080 as 18080 · web · takes nothing\./);
+  assert.match(alpha.textContent, /On · publishes 8080 as 18080 · web · uses nothing\./);
   assert.match(alpha.textContent, /allow remote configuration on that computer/);
   assert.match(old.textContent, /Its client is older/);
   assert.equal(alpha.children.some(node => node.tagName === "BUTTON"), false);

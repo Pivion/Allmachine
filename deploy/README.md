@@ -91,7 +91,7 @@ All settings are environment variables on the one container. Changing one and ru
 | `APP_URL` | off | The addresses cloud apps are opened from: `https`, with one `*` in the first part of the name, such as `https://allmachine-app-*.example.com`. |
 | `LAN_IP` | off | A private IPv4 address of the host. Turns on the direct HTTPS listener for your network. |
 | `PGID` | `1000` | Numeric group that owns your project folders. The dashboard and the desktops are given this group. |
-| `TZ` | UTC | Time zone name. |
+| `TZ` | UTC | Time zone name, such as `Europe/Vilnius`, for the dashboard and for cloud desktops. A desktop gets it when it is created, recreated or given an image update. |
 | `HTTP_PORT` | `8790` | Host port for plain HTTP. |
 | `HTTPS_PORT` | `8791` | Host port for the direct HTTPS listener. |
 | `DESKTOP_PORT` | `8792` | Host port cloud desktops are opened from over direct HTTPS. |

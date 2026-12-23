@@ -156,6 +156,28 @@ def vendor_source(folder, name, key_url, fingerprint, url, suite):
     )
 
 
+ZONES = Path("/usr/share/zoneinfo")
+CLOCK = Path("/etc/localtime")
+
+
+def set_clock():
+    """The server's time zone for everything here, also for what does not read TZ.
+
+    Without one the image's stays, which is UTC."""
+    zone = os.environ.get("TZ", "")
+    file = ZONES / zone
+    if ".." in file.parts or not file.is_relative_to(ZONES) or not file.is_file():
+        return
+    try:
+        new = CLOCK.with_name("localtime.new")
+        new.unlink(missing_ok=True)
+        new.symlink_to(file)
+        new.replace(CLOCK)
+        CLOCK.with_name("timezone").write_text(zone + "\n")
+    except OSError as exc:  # A wrong clock is no reason not to start.
+        print("Time zone not set:", type(exc).__name__, flush=True)
+
+
 CHROME = Path("/opt/google/chrome/google-chrome")
 CHROME_FLAGS = Path("/usr/share/selkies/google-chrome.sh")
 

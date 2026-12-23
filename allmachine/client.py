@@ -2307,7 +2307,7 @@ class TunnelShare:
         taken = sum(1 for use in self.uses if use.get("state") == "open")
         return (
             f"On · {len(self.settings['publish'])} published · "
-            f"{taken} of {len(self.settings['use'])} taken ports open"
+            f"{taken} of {len(self.settings['use'])} used ports open"
         )
 
     def serve(self, machine, cert, notify):
@@ -2320,15 +2320,9 @@ class TunnelShare:
             end = None
             try:
                 with folder_connection(machine["server"], cert, "/api/tunnel-host") as ws:
+                    said = dict(settings=self.settings, remote=self.remote)
                     ws.send(
-                        json.dumps(
-                            dict(
-                                machine=machine["machine"],
-                                key=machine["token"],
-                                settings=self.settings,
-                                remote=self.remote,
-                            )
-                        )
+                        json.dumps(dict(machine=machine["machine"], key=machine["token"], **said))
                     )
                     if ws.recv(timeout=8) != "ready":
                         raise ConnectionError("Port tunnels are switched off on the server.")
@@ -2340,6 +2334,8 @@ class TunnelShare:
                             ws.send(frame)
 
                     self.send = send
+                    if said != dict(settings=self.settings, remote=self.remote):
+                        self.announce()  # Changed while the connection was made.
                     end = worker.TunnelEnd(send, self.permits)
                     notify(self.summary())
                     while not (self.stop_event.is_set() or end.ended or self.reconnect):

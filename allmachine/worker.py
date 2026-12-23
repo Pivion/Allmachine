@@ -877,6 +877,24 @@ def tunnel_config(data):
     return result
 
 
+def stop_listening(sock, proto):
+    """Wake the thread that waits on a listening socket. It closes the socket itself.
+
+    Closed from here, its number could go to the next socket while the thread
+    still waits on it, and the wait would keep a port taken until somebody
+    connects. The caller has taken it off the list of listeners by now.
+    """
+    with suppress(OSError):
+        if proto == "udp":
+            # Nothing else ends this wait everywhere. Lost, it ends by itself soon.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as knock:
+                knock.sendto(b"", sock.getsockname())
+        elif os.name == "nt":
+            sock.close()  # Windows wakes a thread in accept() by this only.
+        else:
+            sock.shutdown(socket.SHUT_RDWR)
+
+
 class _TunnelStream:
     def __init__(self, proto):
         self.proto = proto
@@ -925,9 +943,8 @@ class TunnelEnd:
             self.ended = True
             streams, listeners = list(self.streams), list(self.listeners.values())
             self.listeners.clear()
-        for sock, _ in listeners:
-            with suppress(OSError):
-                sock.close()
+        for sock, proto in listeners:
+            stop_listening(sock, proto)
         for sid in streams:
             self.drop(sid)
 
@@ -1005,8 +1022,7 @@ class TunnelEnd:
             with self.lock:
                 found = self.listeners.pop(message["unlisten"], None)
             if found:
-                with suppress(OSError):
-                    found[0].close()
+                stop_listening(*found)
         return message
 
     def listen(self, tunnel, proto, port):
@@ -1049,6 +1065,7 @@ class TunnelEnd:
             try:
                 sock, _ = listener.accept()
             except OSError:
+                listener.close()
                 return
             sid, stream = self.begin("tcp")
             if not stream:
@@ -1067,12 +1084,12 @@ class TunnelEnd:
             except TimeoutError:
                 data = None
             except OSError:
-                # Windows reports an unreachable answer here; a closed socket ends it.
-                if listener.fileno() < 0:
-                    for sid in peers.values():
-                        self.drop(sid, tell=True)
-                    return
-                continue
+                data = None  # Windows reports an unreachable answer here.
+            if self.listeners.get(tunnel, (None,))[0] is not listener:
+                listener.close()
+                for sid in peers.values():
+                    self.drop(sid, tell=True)
+                return
             now = time.monotonic()
             for known, sid in list(peers.items()):
                 stream = self.streams.get(sid)

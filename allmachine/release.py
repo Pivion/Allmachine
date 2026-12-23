@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.41.0"
+SERVER_VERSION = "0.41.1"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.41.1",
+        (
+            "Cloud desktops have the time zone of the TZ setting. Until now it reached the dashboard only, and desktops ran on UTC. It applies when a desktop is recreated or gets an image update.",
+            "Port tunnels: the pages and commands say that a computer uses a published port. Any number of computers can use the same one.",
+            "Fixed: a computer that no longer read its port tunnels could hold up others that use tunnels.",
+            "Client 0.26.3 fixes port tunnels that did not come back after a port was withdrawn and published again.",
+        ),
+    ),
     (
         "0.41.0",
         (

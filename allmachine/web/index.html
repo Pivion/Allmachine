@@ -144,11 +144,11 @@
         <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Everyone who can open such a desktop can use them. Disabled closes every tunnel.</small>
       </div>
       <h4>By computer</h4>
-      <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
+      <p>What each connected computer publishes, and which published ports of others it uses. Any number of computers can use the same port. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
       <p id="tunnelMachinesNone">No connected computer has port tunnels on or allows remote configuration.</p>
       <div id="tunnelMachines"></div>
       <h4>Open now</h4>
-      <p id="tunnelNone">None. A tunnel is open while a computer takes a published port, or while an <code>allmachine tunnel</code> command runs in a cloud desktop.</p>
+      <p id="tunnelNone">None. A tunnel is open while a computer uses a published port of another one, or while an <code>allmachine tunnel</code> command runs in a cloud desktop.</p>
       <div id="tunnelList" class="controls"></div>
     </section>
     <div class="savebar"><button class="primary" form="generalForm">Save general settings</button></div>

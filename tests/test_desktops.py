@@ -263,6 +263,35 @@ class EngineBoundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.spec(software=1)
 
+    def test_a_desktop_has_the_clock_of_the_server(self):
+        import os
+
+        from deploy.container import app_setup
+
+        self.assertFalse([e for e in self.spec()["Env"] if e.startswith("TZ=")])
+        for zone, passed in (("Europe/Vilnius", True), ("../../etc/passwd", False), ("", False), ("a b", False)):
+            server = dict(self.server, Config=dict(self.server["Config"], Env=[*self.server["Config"]["Env"], "TZ=" + zone]))
+            with patch.object(self, "server", server):
+                self.assertEqual("TZ=" + zone in self.spec()["Env"], passed, zone)
+        with tempfile.TemporaryDirectory() as tmp:
+            etc, zones = Path(tmp) / "etc", Path(tmp) / "zones"
+            (zones / "Europe").mkdir(parents=True)
+            etc.mkdir()
+            (zones / "Europe/Vilnius").write_text("zone")
+            (Path(tmp) / "secret").write_text("no zone")
+            (etc / "localtime").symlink_to(zones / "UTC")
+            with patch.object(app_setup, "ZONES", zones), patch.object(app_setup, "CLOCK", etc / "localtime"):
+                for zone in ("", "Mars/Base", "../secret", "/etc/passwd", "Europe"):
+                    with patch.dict(os.environ, TZ=zone):
+                        app_setup.set_clock()
+                    self.assertEqual(os.readlink(etc / "localtime"), str(zones / "UTC"), zone)
+                for _ in range(2):
+                    with patch.dict(os.environ, TZ="Europe/Vilnius"):
+                        app_setup.set_clock()
+                self.assertEqual((etc / "localtime").read_text(), "zone")
+                self.assertEqual((etc / "timezone").read_text(), "Europe/Vilnius\n")
+                self.assertEqual(sorted(p.name for p in etc.iterdir()), ["localtime", "timezone"])
+
     def test_added_packages_return_after_recreation(self):
         import json
         import os

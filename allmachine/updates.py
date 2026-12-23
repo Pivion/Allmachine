@@ -15,9 +15,16 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.2"
+VERSION = "0.26.3"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.3",
+        (
+            "Fixed: the local port of a tunnel stayed occupied after the port was withdrawn on the other computer, so the tunnel did not come back when it was published again.",
+            "Fixed: port tunnel settings changed in the moment the client connected were not told to the server.",
+        ),
+    ),
     (
         "0.26.2",
         (

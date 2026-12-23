@@ -99,6 +99,7 @@ async def relay(reader, writer):
 
 async def main():
     try:
+        app_setup.set_clock()
         app_setup.configure(desk)
     except Exception as exc:
         step = (

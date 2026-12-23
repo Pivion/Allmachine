@@ -444,7 +444,7 @@ function tunnelMachine(machine,catalog,embedded){
   }
   const uses=machine.use.map(u=>u.machine+":"+portLabel(u)+" on 127.0.0.1:"+u.local+(u.state==="open"?"":" ("+(u.error||"waiting")+")"));
   if(!machine.remote){
-    box.append(el("p",(machine.enabled?"On":"Off")+" · publishes "+(machine.publish.map(p=>p.port+" as "+portLabel(p)).join(", ")||"nothing")+" · takes "+(uses.join(", ")||"nothing")+"."));
+    box.append(el("p",(machine.enabled?"On":"Off")+" · publishes "+(machine.publish.map(p=>p.port+" as "+portLabel(p)).join(", ")||"nothing")+" · uses "+(uses.join(", ")||"nothing")+"."));
     box.append(el("small","Changed on the computer itself. To change it here, allow remote configuration on that computer."));
     return box;
   }

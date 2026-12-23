@@ -365,6 +365,8 @@ def specification(project, image, server, key, params, home, bus, profile):
         ENABLE_HERMES="1" if "hermes" in params["apps"] else "0",
         GRAPHICS=json.dumps({k: params[k] for k in ("node", "render", "encode")}),
     )
+    if re.fullmatch("[A-Za-z0-9_+/-]{1,64}", config.get("TZ", "")):
+        environment["TZ"] = config["TZ"]  # the clock of the server, also here
     host = dict(
         Init=True,
         NetworkMode="bridge",

@@ -95,7 +95,7 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 | Agent commands | Allow agents to run commands on this PC, and set the command time limit. |
 | Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |
 | Remote desktop | Install VNC tools, enable or disable screen sharing, read connection events. |
-| Port tunnels | [Publish ports of this PC and take published ports of others](#port-tunnels). |
+| Port tunnels | [Publish ports of this PC and use published ports of others](#port-tunnels). |
 | Preferences | **Connection:** server address, route and usage mode. **Registration:** register this PC or import a registration file. **Client:** appearance, editor, tray behaviour and status reporting. **Folder shortcuts.** **Machine:** automatic startup, remote configuration and dashboard updates. |
 | Updates | Installed version, check for a newer one, install it, and read the change log. |
 
@@ -237,13 +237,15 @@ On a headless machine:
 
 ```sh
 allmachine tunnels on --publish 8080:18080=web --publish 5432
-allmachine tunnels            # settings, what others publish, state of taken ports
+allmachine tunnels            # settings, what others publish, state of the ports used here
 allmachine tunnels --unpublish 18080
 ```
 
-### Take a published port on a computer
+### Use a published port on other computers
 
-The same page lists what other computers publish under **Published by other computers**. Tick a port and save, and it answers on `127.0.0.1` of this computer, on the local port shown, which you can change if that number is in use. It stays until you untick it: the tunnel comes back by itself after a restart of either computer or the server, and waits while the other computer is away. Headless: `allmachine tunnels --use build-box:18080` or `--use build-box:18080:8080` for another local port, and `--unuse build-box:18080`.
+**Any number of computers can use the same published port at the same time.** It is published once, and every computer that wants it chooses it for itself. What one computer chooses changes nothing for the others.
+
+The same page lists what other computers publish under **Published by other computers**. Tick a port and save, and it answers on `127.0.0.1` of this computer, on the local port shown. That number only matters on this computer: change it if another program here has it. It stays until you untick it: the tunnel comes back by itself after a restart of either computer or the server, and waits while the other computer is away. Headless: `allmachine tunnels --use build-box:18080` or `--use build-box:18080:8080` for another local port, and `--unuse build-box:18080`.
 
 ### From a cloud desktop
 
@@ -262,7 +264,7 @@ Port 8080 is used inside every cloud desktop, so choose another number with `--l
 
 ### From the dashboard
 
-**Configure** on a machine's card has **Port tunnels** with the machine's other services, and its ports below once it is on, and **Settings → General → Port tunnels → By computer** shows what each connected computer publishes and takes, if it has tunnels on or allows remote configuration. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open now** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. The commands above work for everyone who can open a cloud desktop attached to the shared workspace. **Available to** set to **Disabled**, then **Save general settings**, switches the function off for the whole server. A machine's card shows what it publishes.
+**Configure** on a machine's card has **Port tunnels** with the machine's other services, and its ports below once it is on, and **Settings → General → Port tunnels → By computer** shows what each connected computer publishes and uses, if it has tunnels on or allows remote configuration. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should use. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open now** lists every tunnel and closes those opened by a command; a tunnel between two computers is ended by unticking the port. The commands above work for everyone who can open a cloud desktop attached to the shared workspace. **Available to** set to **Disabled**, then **Save general settings**, switches the function off for the whole server. A machine's card shows what it publishes.
 
 A temporary machine has no tunnels. UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
 

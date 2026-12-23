@@ -1459,9 +1459,9 @@ def parser(*, graphical=False):
     sub.add_parser("logout", help="Revoke the saved folder sign-in on this machine")
     p = sub.add_parser(
         "tunnels",
-        help="Port tunnels: publish ports of this machine, take ports other computers publish",
+        help="Port tunnels: publish ports of this machine, use ports other computers publish",
         description="Without arguments, show the settings, what other computers publish and "
-        "the state of the ports taken here. A running client picks a change up in a few seconds.",
+        "the state of the ports used here. A running client picks a change up in a few seconds.",
     )
     p.add_argument("state", nargs="?", choices=("on", "off"))
     p.add_argument(
@@ -1478,7 +1478,7 @@ def parser(*, graphical=False):
     )
     p.add_argument(
         "--unuse", action="append", default=[], metavar="MACHINE:PUBLIC[/udp]",
-        help="Stop taking that port",
+        help="Stop using that port",
     )
     sub.add_parser("notes", help="Share notes and what you are doing with the other agents of the server", add_help=False)
     sub.add_parser("roots", help="List approved parent directories")

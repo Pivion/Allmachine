@@ -52,6 +52,7 @@ class Socket:
         self.frames = None
         self.closed = False
         self.wire = None
+        self.deaf = False  # as when the other side stopped reading
 
     async def accept(self):
         pass
@@ -70,6 +71,8 @@ class Socket:
     async def send_bytes(self, data):
         # What a client's connection to the server accepts in one message.
         assert len(data) <= 65536, len(data)
+        if self.deaf:
+            await asyncio.sleep(60)
         self.frames(data)
 
     async def close(self, code=1000):
@@ -154,6 +157,7 @@ class PortTunnels(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name) / "tunnel.sock"
         self.sites = Sites()
+        self.sockets = {}  # of the computers that run the client's code
         self.broker = tunnels.Tunnels(self.sites, types.SimpleNamespace(machines={}))
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
@@ -217,7 +221,7 @@ class PortTunnels(unittest.TestCase):
         )
 
         def connect(origin, pem, endpoint):
-            ws = Socket()
+            ws = self.sockets[name] = Socket()
             wire = Wire(self.loop, ws)
             asyncio.run_coroutine_threadsafe(self.broker.machine(ws), self.loop)
             return wire
@@ -444,7 +448,7 @@ class PortTunnels(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.answers(local)))
         self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "open"), beta.uses)
         self.assertEqual(beta.catalog, [dict(machine="alpha", public=public, proto="tcp", name="")])
-        self.assertIn("1 of 1 taken ports open", beta.summary())
+        self.assertIn("1 of 1 used ports open", beta.summary())
         tunnel = self.broker.describe()["tunnels"][0]
         self.assertTrue(tunnel["lasting"])
         # Not closed from the dashboard: it would only come back.
@@ -506,10 +510,9 @@ class PortTunnels(unittest.TestCase):
             told = len(seen["status"])
             self.assertTrue(self.wait(lambda: len(asked) >= 5))
             # Asked once in each round and not once for each port, and less often each time.
-            states = self.broker.links[("machine", "mute")].states
-            self.assertEqual({state for state, _ in states.values()}, {"failed"})
-            gaps = [b - a for a, b in zip(asked, asked[1:], strict=False)]
-            self.assertGreater(gaps[-1], gaps[0] + 0.1, gaps)
+            link = self.broker.links[("machine", "mute")]
+            self.assertTrue(self.wait(lambda: {state for state, _ in link.states.values()} == {"failed"}))
+            self.assertEqual(self.broker.pause, 0.4)
             # Nothing changed for the other computer, so it was told nothing.
             self.assertEqual(len(seen["status"]), told)
         self.loop.call_soon_threadsafe(mute.inbox.put_nowait, None)
@@ -540,6 +543,158 @@ class PortTunnels(unittest.TestCase):
             self.assertEqual(open_before.recv(100), b"")
             self.assertLess(time.monotonic() - began, 3)
         self.loop.call_soon_threadsafe(mute.inbox.put_nowait, None)
+
+    def test_a_port_is_free_as_soon_as_it_is_given_up(self):
+        def free(kind, port):
+            try:
+                with socket.socket(socket.AF_INET, kind) as sock:
+                    sock.bind(("127.0.0.1", port))
+                    return True
+            except OSError:
+                return False
+
+        for proto, kind in (("tcp", socket.SOCK_STREAM), ("udp", socket.SOCK_DGRAM)):
+            for how in ("unlisten", "close"):
+                with self.subTest(proto=proto, how=how):
+                    end = worker.TunnelEnd(lambda frame: None, lambda proto, port: True)
+                    self.addCleanup(end.close)
+                    port = end.listen("t", proto, 31000 + os.getpid() % 700)
+                    time.sleep(0.1)  # Its thread waits for somebody to connect. Nobody does.
+                    if how == "close":
+                        end.close()
+                    else:
+                        end.control(dict(unlisten="t"))
+                    self.assertTrue(self.wait(lambda p=port, k=kind: free(k, p), 1))
+
+    def test_a_port_withdrawn_and_published_again_comes_back(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public, local = server.getsockname()[1], 26100 + os.getpid() % 800, 27000 + os.getpid() % 900
+        publish = worker.tunnel_config(dict(enabled=True, publish=[dict(port=port, public=public)]))
+        alpha, _, _ = self.client("alpha", publish)
+        beta, _, _ = self.client("beta", dict(enabled=True, use=[dict(machine="alpha", public=public, local=local)]))
+        for _ in range(3):
+            self.assertTrue(self.wait(lambda: beta.uses and beta.uses[0]["state"] == "open"), beta.uses)
+            alpha.update(worker.tunnel_config(dict(enabled=True)))
+            self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "waiting"), beta.uses)
+            alpha.update(publish)  # Nobody connected in between.
+        self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "open", 2), beta.uses)
+        self.assertTrue(self.answers(local))
+
+    def test_a_computer_that_stopped_reading_holds_up_nobody_who_withdraws(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public = server.getsockname()[1], 28000 + os.getpid() % 900
+        publish = [dict(port=port, public=public)]
+        alpha, _, _ = self.client("alpha", dict(enabled=True, publish=publish), remote=True)
+        locals_ = {name: 29000 + place * 1000 + os.getpid() % 900 for place, name in enumerate(("beta", "gamma"))}
+        for name, local in locals_.items():
+            self.client(name, dict(enabled=True, use=[dict(machine="alpha", public=public, local=local)]))
+        for local in locals_.values():
+            self.assertTrue(self.wait(lambda p=local: self.answers(p)))
+
+        self.sockets["beta"].deaf = True
+        # More is on its way to it than one queue for all could hold.
+        link = self.broker.links[("machine", "beta")]
+
+        async def pile():
+            for _ in range(2):  # One is taken off at once, and then no more.
+                while link.queue.qsize() < 600 and not link.queue.full():
+                    link.queue.put_nowait(b"")
+                await asyncio.sleep(0.05)
+
+        self.run_async(pile())
+        with socket.create_connection(("127.0.0.1", locals_["gamma"]), 2) as before:
+            before.settimeout(3)
+            before.sendall(b"ping")
+            self.assertEqual(before.recv(100), b"ping")
+            began = time.monotonic()
+            # Changed from the dashboard: the answer comes, and gamma's connection ends.
+            self.run_async(self.broker.configure("alpha", dict(enabled=True)))
+            self.assertEqual(before.recv(100), b"")
+            self.assertLess(time.monotonic() - began, 3)
+
+    def test_a_computer_that_stopped_reading_is_disconnected(self):
+        with patch.object(tunnels, "STALLED", 0.5):
+            self.client("alpha", dict(enabled=True))
+            link = self.broker.links[("machine", "alpha")]
+            self.sockets["alpha"].deaf = True
+            self.run_async(self.broker.tell(link, catalog=[], uses=[]))
+            self.assertTrue(self.wait(lambda: not link.alive))
+
+            # And before that no more is kept for it than fits.
+            async def pile():
+                full = tunnels.Link("machine", "full")
+                self.broker.links[full.key] = full
+                for _ in range(3):
+                    await self.broker.send(full, b"x" * 50)
+                return full
+
+            with patch.object(tunnels, "HELD", 60):
+                full = self.run_async(pile())
+            self.assertEqual((full.alive, full.held), (False, 100))
+
+    def test_any_number_of_computers_use_the_same_published_port(self):
+        server = echo_tcp(b"server:")
+        self.addCleanup(server.close)
+        port, public = server.getsockname()[1], 24100 + os.getpid() % 800
+        publish = worker.tunnel_config(dict(enabled=True, publish=[dict(port=port, public=public)]))
+        first = 31700 + os.getpid() % 350 * 3
+        # The same number on two of them, as on two real computers, cannot be shown on one.
+        users = {name: first + place for place, name in enumerate(("laptop", "tower", "console"))}
+        shares = {}
+        for name, local in users.items():
+            use = dict(machine="nas", public=public, local=local)
+            shares[name], _, _ = self.client(name, dict(enabled=True, use=[use]))
+        nas, _, _ = self.client("nas", publish)
+
+        def works(*names):
+            return all(self.answers(users[name], b"hi", b"server:hi") for name in names)
+
+        self.assertTrue(self.wait(lambda: works(*users)))
+        with socket.create_connection(("127.0.0.1", users["laptop"]), 2) as one, socket.create_connection(
+            ("127.0.0.1", users["tower"]), 2
+        ) as two:
+            for conn in (one, two, one, two):  # At the same time, and each its own.
+                conn.settimeout(3)
+                conn.sendall(b"hi")
+                self.assertEqual(conn.recv(100), b"server:hi")
+        # One that does not want it any more takes it from nobody else.
+        shares["tower"].update(worker.tunnel_config(dict(enabled=True)))
+        self.assertTrue(self.wait(lambda: not works("tower")))
+        self.assertTrue(works("laptop", "console"))
+        # Nobody forgets it while the computer that publishes it is away.
+        nas.stop()
+        self.assertTrue(self.wait(lambda: ("machine", "nas") not in self.broker.links))
+        self.assertTrue(self.wait(lambda: shares["laptop"].uses[0]["state"] == "waiting"))
+        self.client("nas", publish)
+        self.assertTrue(self.wait(lambda: works("laptop", "console")))
+
+    def test_settings_changed_while_connecting_are_told(self):
+        publish = worker.tunnel_config(dict(enabled=True, publish=[dict(port=80)]))
+        share = client.TunnelShare(worker.tunnel_config(dict(enabled=True)), Path(self.folder.name))
+        self.addCleanup(share.stop)
+        real = Socket.accept
+
+        async def accept(ws):
+            await real(ws)
+            await asyncio.sleep(0.2)
+            share.update(publish)  # After the client said its settings, before it hears "ready".
+
+        def connect(origin, pem, endpoint):
+            ws = Socket()
+            wire = Wire(self.loop, ws)
+            asyncio.run_coroutine_threadsafe(self.broker.machine(ws), self.loop)
+            return wire
+
+        machine = dict(server=SITE.origin, machine="alpha", token="key")
+        with patch.object(Socket, "accept", accept), patch.object(client, "folder_connection", connect), patch.object(
+            client, "websocket_client", lambda: True
+        ):
+            threading.Thread(target=share.serve, args=(machine, None, lambda text: None), daemon=True).start()
+            self.assertTrue(self.wait(lambda: ("machine", "alpha") in self.broker.links))
+            link = self.broker.links[("machine", "alpha")]
+            self.assertTrue(self.wait(lambda: link.settings == publish, 3), link.settings)
 
     def test_something_new_is_looked_at_before_the_next_try(self):
         async def look():

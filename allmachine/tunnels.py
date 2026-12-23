@@ -51,6 +51,9 @@ RETRY, RETRY_AT_MOST = 3, 30
 FRAME = 1024 * 1024
 TUNNELS = 64
 STREAMS = 256
+# What may wait for one end: frames, bytes, and frames when a datagram is dropped.
+FRAMES, HELD, DATAGRAMS = 8192, 64 * 1024 * 1024, 512
+STALLED = 20  # seconds an end may take nothing at all
 
 
 @dataclass(eq=False)
@@ -58,7 +61,8 @@ class Link:
     kind: str
     name: str
     ports: list = field(default_factory=list)
-    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(512))
+    queue: asyncio.Queue = field(default_factory=asyncio.Queue)
+    held: int = 0  # bytes in queue
     streams: dict = field(default_factory=dict)
     waiting: dict = field(default_factory=dict)
     next: int = 2
@@ -148,31 +152,36 @@ class Tunnels:
         self.task = None
         self.again = None  # the timer for ports that could not be taken
         self.pause = RETRY
+        self.withdrawing = set()  # tasks: only a reference keeps one running
 
     def enabled(self):
         return self.sites.general["tunnel_access"] != "off"
 
-    # Sending. A full queue means the far end stopped reading: its link ends
-    # rather than hold everything else up.
+    # Sending. Each end has a queue of its own, so one that stopped reading holds
+    # up nobody else: what may be on its way in a stream is limited by its window,
+    # and an end that takes nothing for a while is disconnected.
 
     async def send(self, link, frame, datagram=False):
-        if not link.alive:
+        if datagram and link.queue.qsize() >= DATAGRAMS:
             return
-        if datagram:
-            with suppress(asyncio.QueueFull):
-                link.queue.put_nowait(frame)
-            return
-        try:
-            await asyncio.wait_for(link.queue.put(frame), 20)
-        except TimeoutError:
-            await self.drop(link)
+        until = time.monotonic() + STALLED
+        # More than a sender that keeps to the windows brings about.
+        while link.alive and (link.queue.qsize() >= FRAMES or link.held > HELD):
+            if time.monotonic() > until:
+                await self.drop(link)
+                return
+            await asyncio.sleep(0.02)
+        if link.alive:
+            link.held += len(frame)
+            link.queue.put_nowait(frame)
 
     async def write(self, link, transport):
         while True:
             frame = await link.queue.get()
             if frame is None:
                 return
-            await transport(frame)
+            await asyncio.wait_for(transport(frame), STALLED)
+            link.held -= len(frame)
 
     async def tell(self, link, **message):
         await self.send(link, tunnel_frame(TUNNEL_CONTROL, 0, message))
@@ -325,8 +334,7 @@ class Tunnels:
         for tunnel in list(self.tunnels.values()):
             if link in (tunnel.serve, tunnel.listen, tunnel.holder):
                 await self.end(tunnel, f"{link.name.split('#')[0]} disconnected.")
-        with suppress(asyncio.QueueFull):
-            link.queue.put_nowait(None)
+        link.queue.put_nowait(None)
         if link.kind == "machine":
             self.changed()
 
@@ -427,8 +435,8 @@ class Tunnels:
         return wanted
 
     async def withdraw(self):
-        """End what is no longer published or asked for. Waits for no computer."""
-        wanted = self.wanted()
+        """End what is no longer published or asked for, each without waiting for the others."""
+        wanted, over = self.wanted(), []
         for tunnel in list(self.tunnels.values()):
             if tunnel.key is None:
                 continue
@@ -439,7 +447,8 @@ class Tunnels:
                 or not tunnel.serve.alive
                 or not offers(tunnel.serve, tunnel.port, tunnel.proto)
             ):
-                await self.end(tunnel, "")
+                over.append(self.end(tunnel, ""))
+        await asyncio.gather(*over)
 
     async def reconcile(self):
         await self.withdraw()
@@ -528,12 +537,20 @@ class Tunnels:
     async def end(self, tunnel, reason):
         if self.tunnels.pop(tunnel.id, None) is None:
             return
-        await self.tell(tunnel.listen, unlisten=tunnel.id)
-        for link in (tunnel.listen, tunnel.serve):
-            for sid, entry in list(link.streams.items()):
-                if entry[3] is tunnel:
-                    link.streams.pop(sid, None)
-                    await self.send(link, tunnel_frame(TUNNEL_CLOSE, sid, b"The tunnel was closed."))
+        # Nothing passes from here on, whoever is slow to hear of it.
+        streams = [
+            (link, sid)
+            for link in (tunnel.listen, tunnel.serve)
+            for sid, entry in list(link.streams.items())
+            if entry[3] is tunnel
+        ]
+        for link, sid in streams:
+            link.streams.pop(sid, None)
+        closed = b"The tunnel was closed."
+        await asyncio.gather(
+            self.tell(tunnel.listen, unlisten=tunnel.id),
+            *(self.send(link, tunnel_frame(TUNNEL_CLOSE, sid, closed)) for link, sid in streams),
+        )
         if reason:
             await self.tell(tunnel.holder, closed=tunnel.id, reason=reason)
 
@@ -605,8 +622,11 @@ class Tunnels:
                 if "settings" in message:
                     link.settings = tunnel_config(message["settings"])
                     link.remote = message.get("remote") is True
-                    # At once, and not after a round that may wait for somebody.
-                    await self.withdraw()
+                    # At once, and not after a round that may wait for somebody. Nor
+                    # does this computer wait for those that used its ports.
+                    task = asyncio.create_task(self.withdraw())
+                    self.withdrawing.add(task)
+                    task.add_done_callback(self.withdrawing.discard)
                     self.changed()
                 if waiter and not waiter.done():
                     if "refused" in message:

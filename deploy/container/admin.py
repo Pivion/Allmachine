@@ -113,6 +113,12 @@ def main(argv):
     top = argparse.ArgumentParser(
         prog="allmachine admin",
         description="Manage Allmachine from this cloud desktop, within its control level.",
+        epilog="desktop apply NAME makes a desktop anew from the server's current image and keeps its home: "
+        "this is what 'image update available' in status asks for. desktop update-apps NAME does the same and "
+        "also updates its apps. Stopping, restarting or updating a desktop closes its windows, also your own session if it "
+        "is this one, and is refused while a job runs on any machine. deploy takes a full 40-character commit hash of "
+        "the host's configured checkout, makes a backup, restarts the dashboard, and goes back by itself if "
+        "the new one does not work. Ask the user first for each of these.",
     )
     sub = top.add_subparsers(dest="action", required=True)
     sub.add_parser("level", help="This desktop's control level and what it allows")

@@ -47,6 +47,7 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
+from .notes import Notes
 from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
 from .proxmox import USER as PROXMOX_USER
 from .proxmox import Proxmox, Refused
@@ -381,6 +382,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     desktops = Desktops(accounts, sites, queue)
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
     tunnels = Tunnels(sites, queue)
+    notes = queue.notes = Notes(
+        db_path, lambda: {key: item["project"] for key, item in queue.project_catalog().items()}
+    )
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
@@ -399,6 +403,10 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     )
     if managed:
         managed.start()
+        # Looked up once: a purge can take it away at any moment.
+        queue.desktop_exists = lambda key: (
+            not managed.items.get(key, dict(deleted=True)).get("deleted")
+        )
     # Filled in once the application exists; the API reaches it through here.
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
@@ -754,6 +762,14 @@ rm -f "$f"
                 return RedirectResponse(app_proxy.link(sid, key), 303)
             if not user:
                 raise HTTPException(401)
+            if action == "notes" and not demo:
+                if not admin:
+                    raise HTTPException(403, "Only an administrator reads the notes here.")
+                reply = await run_in_threadpool(notes.overview, request.query_params.get("words", ""))
+                for entry in reply["working"] + reply["notes"]:
+                    known = queue.machines if entry["kind"] == "machine" else managed.items if managed else {}
+                    entry["origin_name"] = known.get(entry["origin"], {}).get("name", entry["origin"])
+                return JSONResponse(reply)
             if action == "app-icon" and apps:
                 found = (
                     await run_in_threadpool(apps.icon, request.query_params.get("id"))
@@ -961,6 +977,7 @@ rm -f "$f"
                         else [],
                         apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
+                        can_notes=bool(admin and not demo),
                         client_version=VERSION,
                         server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),
@@ -1071,10 +1088,11 @@ rm -f "$f"
             raise HTTPException(405)
         if action == "chat-machine":
             # Clients before 0.23.0 still have the command. This ends it, with a reason.
-            raise HTTPException(410, "The chat was removed from Allmachine.")
+            # They read it from JSON.
+            return JSONResponse(dict(detail="The chat was removed from Allmachine."), 410)
         # A registered computer's own calls carry its key, not a browser's
         # session, so there is no page whose origin could be checked.
-        if action != "worker" and request.headers.get("origin") != site.origin:
+        if action not in ("worker", "notes-machine") and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
@@ -1095,6 +1113,15 @@ rm -f "$f"
                     queue.tick, body, request.headers.get("authorization")
                 )
             )
+        if action == "notes-machine" and not demo:
+            # An agent on a registered computer, known by that computer's key.
+            machine = body.get("machine")
+            info = queue.machines.get(machine) if label(machine) else None
+            if not registry.authorized(info, request.headers.get("authorization")):
+                raise HTTPException(403, "Registration revoked.")
+            if info.get("expires"):
+                raise HTTPException(403, "A temporary machine takes no part in the notes.")
+            return JSONResponse(await run_in_threadpool(notes.handle, body, "machine", machine))
         if action in ("resume-launcher", "forget-launcher") and not demo:
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to restore a client session.")
@@ -1254,6 +1281,12 @@ rm -f "$f"
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
             )
+        if action == "notes" and not demo:
+            if not admin:
+                raise HTTPException(403, "Only an administrator deletes notes here.")
+            if body.get("op") != "remove":
+                raise HTTPException(400, "Notes can only be deleted here.")
+            return JSONResponse(await run_in_threadpool(notes.remove, body))
         if action == "tunnel-config" and not demo:
             # A computer's own settings, changed by asking that computer. It
             # agrees only where its owner allowed remote configuration.
@@ -1482,6 +1515,8 @@ rm -f "$f"
             "theme.js",
             "terminal.html",
             "terminal.js",
+            "notes.html",
+            "notes.js",
             "remote.html",
             "remote.js",
             "style.css",

@@ -2155,6 +2155,26 @@ def terminal_requirements():
     return missing
 
 
+def notes_command(argv, machine):
+    """allmachine notes on a registered computer: its key says where a note is from."""
+
+    def ask(body):
+        # Asked only now, so that --help works on any computer.
+        if not machine or not machine.get("token"):
+            raise ValueError("Register this computer first: the notes belong to its server.")
+        try:
+            return worker.machine_post(
+                machine["server"], "notes-machine", machine["token"],
+                dict(body, machine=machine["machine"]), machine.get("certificate"),
+            )  # fmt: skip
+        except ValueError as exc:
+            if str(exc) == "Unexpected site":
+                raise ValueError("This server is older and has no notes. Update it first.") from None
+            raise
+
+    return worker.notes_cli(argv, ask)
+
+
 def forget_chat(folder):
     """Delete what the removed `allmachine chat` kept here: how far each name had
     read, the records of its agents' sessions, and the images it saved."""

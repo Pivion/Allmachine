@@ -265,6 +265,12 @@ class AgentJobs:
             if body.get("op") == "responders":
                 return dict(responders=[])
             raise HTTPException(410, "The chat was removed from Allmachine.")
+        if isinstance(body, dict) and body.get("action") == "notes":
+            # Notes run nothing, so they do not need agent commands to be on.
+            exists = getattr(queue, "desktop_exists", lambda key: key == "main")
+            if not label(desktop) or not exists(desktop):
+                raise HTTPException(403, "Unknown desktop.")
+            return queue.notes.handle(body, "desktop", desktop)
         if not permitted(queue.sites):
             raise HTTPException(
                 403,

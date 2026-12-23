@@ -93,7 +93,24 @@ def parser():
     top = argparse.ArgumentParser(
         prog="allmachine vm",
         description="Virtual machines and containers on the Proxmox host this Allmachine is connected to.",
-        epilog="What works depends on the Proxmox permissions an administrator gave this desktop. Without the permission to act on existing guests, only those created here can be changed.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+What works depends on the permissions an administrator gave this desktop. A
+refused command names the one it needs. Without the permission to act on
+existing guests, only those created here can be changed.
+
+Look first: hosts, status, list, templates. Then for example
+  allmachine vm create build-box --template 9000 --cores 4 --memory 8192
+  allmachine vm create win --iso local:iso/win11.iso --ostype win11 --disk 80 \\
+      --cores 4 --memory 8192
+
+A guest made from an ISO still has to be installed. With --unattend and an ISO
+that holds an answer file (put on a storage with upload) it installs itself.
+Otherwise somebody clicks through it in the Proxmox console, which you cannot
+open: tell the user.
+
+Take a snapshot before a risky change. delete is for good and wants --confirm
+with the guest's name. With api, read with GET before you change anything.""",
     )
     top.add_argument("--json", action="store_true", help="Print the reply as JSON")
     top.add_argument(

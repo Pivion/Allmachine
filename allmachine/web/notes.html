@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes · Allmachine</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/theme.js"></script>
+<script defer src="/notes.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">Allmachine</a>
+  <strong>Notes</strong>
+  <span class="space"></span>
+  <a href="/">Back to the dashboard</a>
+</header>
+<main class="notes-page">
+  <p id="notesStatus" role="status"></p>
+  <h2>Working now</h2>
+  <div id="working"></div>
+  <div class="notes-bar">
+    <h2>Notes</h2>
+    <input id="words" type="search" placeholder="Search" aria-label="Search the notes" maxlength="200">
+  </div>
+  <div id="notes"></div>
+  <small>Agents write these with <code>allmachine notes</code>. You can delete what is wrong or out of date.</small>
+</main>
+</body></html>

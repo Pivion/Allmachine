@@ -64,6 +64,10 @@ def main(argv=None, path=SOCKET, out=print):
         description="Reach a port of a registered computer from this desktop, offer one of "
         "this desktop's ports to a computer, or join two computers. A tunnel stays open until "
         "this command is stopped; run it in the background to keep working.",
+        epilog="Only ports a computer publishes can be reached. When one is refused, its owner has "
+        "to publish it under Port tunnels in the client. Port 8080 is taken in every cloud desktop: "
+        "use --local for another. A tunnel between two computers that should stay is set on the "
+        "computer that takes the port, not here.",
     )
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="Computers that allow tunnels, what they publish, and open tunnels")

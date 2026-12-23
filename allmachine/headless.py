@@ -1467,6 +1467,7 @@ def parser(*, graphical=False):
         "--unuse", action="append", default=[], metavar="MACHINE:PUBLIC[/udp]",
         help="Stop taking that port",
     )
+    sub.add_parser("notes", help="Share notes and what you are doing with the other agents of the server", add_help=False)
     sub.add_parser("roots", help="List approved parent directories")
     p = sub.add_parser(
         "approve-root",
@@ -1740,6 +1741,12 @@ def tunnels_command(args):
 
 
 def main():
+    if sys.argv[1:2] == ["notes"]:
+        # Its own options, passed on as they are.
+        try:
+            raise SystemExit(client.notes_command(sys.argv[2:], key() if KEY.exists() else None))
+        except (OSError, ValueError) as exc:
+            raise SystemExit("Allmachine: " + str(exc)) from None
     args = parser().parse_args()
     try:
         return dispatch(args)

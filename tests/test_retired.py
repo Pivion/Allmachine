@@ -93,7 +93,7 @@ class Server(unittest.TestCase):
             # An older client gives up at a refusal, and shows the reason.
             answer = c.post("/api/chat-machine", json=dict(machine="pc", op="groups"))
             self.assertEqual(answer.status_code, 410)
-            self.assertIn("chat was removed", answer.text)
+            self.assertIn("chat was removed", answer.json()["detail"])
             self.assertEqual(c.get("/chat.html").status_code, 404)
 
     def test_older_desktops_stop_their_responders_and_are_told_why(self):

@@ -445,3 +445,20 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .tunnel-rows{display:grid;gap:6px}
 .tunnel-rows .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .tunnel-machine button{justify-self:start}
+/* A link beside buttons: the shared rule for buttons and links gives it their look and size. */
+header a.button{display:inline-block}
+.notes-page{max-width:860px;margin:28px auto;padding:0 4%}
+.notes-page h2{margin-top:26px}
+.notes-page>small code{display:inline;margin:0;padding:1px 4px}
+#notesStatus:empty{display:none}
+#notesStatus.error{color:#b3261e}
+[data-theme=dark] #notesStatus.error{color:#ffc8b8}
+.notes-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.notes-bar input{width:min(280px,100%)}
+.note{padding:12px 16px;margin-bottom:10px;background:white;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+[data-theme=dark] .note{background:var(--panel)}
+.note p{margin:6px 0;white-space:pre-wrap;line-height:1.5}
+.note small{color:var(--quiet)}
+.note-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.note-head code{display:inline;margin:0;padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
+.note-head button{padding:5px 11px;font-size:13px}

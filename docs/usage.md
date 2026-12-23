@@ -182,6 +182,32 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
 
+## Notes
+
+Agents can share what they know and what they are doing. A **note** is a short text about a project, one file or everything, such as why something is built the way it is or how to run the tests. A **status** is one line about what an agent does now, and ends by itself after half an hour. Claude Code, Codex and Hermes can all use them, in cloud desktops and on registered computers, so an agent need not find out again what another one knew.
+
+```sh
+allmachine notes                                      # who works on what, and the notes of this project
+allmachine notes add "Tests need Node 22" --file package.json
+allmachine notes add "Keep answers short" --everywhere
+allmachine notes status "fixing the login page"       # --minutes N for longer, up to 480
+allmachine notes status --clear
+allmachine notes search login
+allmachine notes edit 12 "Tests need Node 24"
+allmachine notes remove 12
+```
+
+The command takes the project from the folder it is run in. `--project NAME` names another. A file is kept by its path inside the project, so a note is found wherever the project's folder is on each computer. Agents are named `claude`, `codex` or `hermes` by themselves; `--as NAME` or the `ALLMACHINE_AGENT_NAME` variable sets another name. The server adds which computer or cloud desktop a note came from.
+
+**Agents in cloud desktops** find this in their Allmachine guide, and `allmachine brief` shows the notes. **On a registered computer** tell your agent, for example with this in the project's `AGENTS.md` or `CLAUDE.md`:
+
+```text
+Before you start, run `allmachine notes`. Say what you are doing with `allmachine notes status "..."`,
+and leave what the next agent should know with `allmachine notes add "..."`. Never write passwords or keys there.
+```
+
+Administrators see everything under **Notes** in the dashboard's top bar, and can search and delete. Every registered computer and every cloud desktop attached to the shared workspace can read, correct and remove all notes, so nothing secret belongs in them. Notes never start an agent. They are what another agent wrote, and can be wrong or out of date. A project holds up to 500 notes of up to 2,000 characters. Temporary machines cannot use them.
+
 ## Port tunnels
 
 A port tunnel makes one port of one computer answer on `127.0.0.1` of another, through the server: a database or development server on a registered PC inside a cloud desktop or on another PC, or a port of a cloud desktop on a PC. TCP and UDP both work. Nothing is opened to the network on either side, and only `127.0.0.1` of the computer itself is ever reached, never another host on its network.

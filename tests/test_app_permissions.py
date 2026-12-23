@@ -462,7 +462,24 @@ class Permissions(test_apps.Functions):
         done = self.post("apps", dict(op="history", id=self.key)).json()["history"]
         self.assertNotIn("private", json.dumps(done))
         self.assertEqual([(d["action"], d["count"]) for d in done][-1], ("files.write write in photos", 3))
-        self.assertEqual(len(done), 3)
+        self.assertEqual(done[0]["action"], "files.read list in photos")
+        self.assertEqual(len(done), 4)
+
+    def test_reading_does_not_push_out_what_an_app_changed(self):
+        self.permit("files.write", "files.read", "machines.read")
+        self.use("files.write", dict(op="write", path="s.txt", text="x"))
+        with patch("allmachine.app_calls.KEEP", 3):
+            for _ in range(4):
+                self.use("files.read", dict(op="list"))
+                self.use("machines.read")
+        done = [d["action"] for d in self.post("apps", dict(op="history", id=self.key)).json()["history"]]
+        self.assertEqual(done, ["machines.read", "files.read list in photos", "machines.read", "files.write write in photos"])
+
+    def test_each_permission_has_a_short_description_that_names_its_target(self):
+        for one in self.card()["permissions"]:
+            self.assertLessEqual(len(one["brief"]), 80, one)
+            for limit in app_spec.PERMISSIONS[one["use"]][0]:
+                self.assertIn(one[limit], one["brief"])
 
     def test_calls_are_limited(self):
         self.permit("machines.read")

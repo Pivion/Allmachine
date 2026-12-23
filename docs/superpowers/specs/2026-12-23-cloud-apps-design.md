@@ -184,7 +184,7 @@ Each app needs **its own origin**. On the desktop address, an app's page could a
 - A project for `commands.run` is where the program starts, not a limit: it can reach whatever the account of that machine's client can. The page says so.
 - Taking `commands.run` back also ends what the app still has running.
 - `files.*` covers projects on the server's storage, not folders that a computer publishes.
-- Calls that change something are logged with app, function and target, never with contents, and shown under "What it has done". Each app can make 600 calls a minute, and start 20 commands or desktop changes.
+- Calls are logged with app, function and target, never with contents, and shown under "Logs", tab "API". Reading is kept apart, so that it cannot push out what an app changed. The tab "App" shows what the app printed. Each app can make 600 calls a minute, and start 20 commands or desktop changes.
 
 ### Where the code goes
 

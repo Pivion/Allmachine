@@ -38,6 +38,7 @@ from .app_spec import (
     PACKED,
     PERMISSIONS,
     arguments,
+    brief_permission,
     describe_permission,
     fits,
     high_risk,
@@ -408,6 +409,7 @@ class Apps:
             dict(
                 one,
                 key=permission_key(one),
+                brief=brief_permission(one),
                 means=describe_permission(one),
                 high=high_risk(one),
                 allowed=permission_key(one) in item.get("grants", {}),
@@ -721,7 +723,7 @@ class Apps:
     def trust(self, key, body, confirmed):
         trusted = body.get("trusted")
         if type(trusted) is not bool:
-            raise ValueError("Choose whether new versions install themselves.")
+            raise ValueError("Choose whether auto update is on.")
         if trusted and not confirmed:
             raise PermissionError(CONFIRM)
         self.update(key, trusted=trusted)

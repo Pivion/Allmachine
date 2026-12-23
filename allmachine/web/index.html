@@ -276,7 +276,7 @@
 </dialog>
 <dialog id="newsDialog" aria-labelledby="newsTitle">
   <h2 id="newsTitle">What’s new</h2>
-  <div id="newsTabs" role="tablist" aria-label="What’s new">
+  <div id="newsTabs" class="tabs" role="tablist" aria-label="What’s new">
     <button type="button" role="tab" id="newsServerTab" aria-controls="newsBody" aria-selected="true">Server</button>
     <button type="button" role="tab" id="newsClientTab" aria-controls="newsBody" aria-selected="false">Client</button>
   </div>
@@ -393,6 +393,15 @@
     <small>This signs the user out on every device.</small>
     <div><button type="button" id="cancelReset">Cancel</button> <button class="primary">Reset password</button></div>
   </form>
+</dialog>
+<dialog id="cloudAppLogs" aria-labelledby="cloudAppLogsTitle">
+  <h2 id="cloudAppLogsTitle">Logs</h2>
+  <div class="tabs" role="tablist" aria-labelledby="cloudAppLogsTitle">
+    <button type="button" role="tab" id="cloudAppLogsApi" aria-controls="cloudAppLogsBody" aria-selected="true">API</button>
+    <button type="button" role="tab" id="cloudAppLogsApp" aria-controls="cloudAppLogsBody" aria-selected="false">App</button>
+  </div>
+  <div id="cloudAppLogsBody" role="tabpanel" tabindex="0"></div>
+  <div class="controls"><button type="button" id="cloudAppLogsClose" class="primary">Close</button></div>
 </dialog>
 <dialog id="cloudAppDialog" aria-labelledby="cloudAppTitle">
   <h2 id="cloudAppTitle">Cloud apps</h2>

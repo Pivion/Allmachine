@@ -447,8 +447,43 @@ const button = (node, label) => node.querySelectorAll("button").find(item => ite
 test("what an app says about itself is shown as text", () => {
   const card = appPage().run("cloudAppCard")(APP, DESKTOPS);
   assert.match(card.textContent, /<b>Board<\/b>/);
-  assert.match(card.textContent, /<img src=x>/);
   assert.equal(card.querySelectorAll("b").length + card.querySelectorAll("img").length, 0);
+});
+
+test("a card leaves out the description, the version, who published it and its functions", () => {
+  const card = appPage().run("cloudAppCard")({...APP, version: 7}, DESKTOPS);
+  assert.doesNotMatch(card.textContent, /<img src=x>|7|[Vv]ersion|published|agents|check/);
+});
+
+test("buttons and menu entries of an app have short names", () => {
+  const web = appPage();
+  const high = ASKED.map(item => ({...item, allowed: true}));
+  const settings = [{key: "t", label: "T", type: "text", value: "", description: ""}];
+  for (const more of [{}, {status: "new"}, {status: "exited"}, {trusted: true}, {waiting: {version: 5, permissions: high}}]) {
+    const card = web.run("cloudAppCard")({...APP, permissions: high, settings, ...more}, DESKTOPS);
+    for (const item of card.querySelectorAll("button")) assert.ok(item.textContent.split(" ").length <= 3 && item.textContent.length <= 16, item.textContent);
+  }
+});
+
+test("the logs of an app have a tab for its API calls and one for what it printed", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")(APP, DESKTOPS);
+  web.reply(200, {history: [
+    {time: 1766500000, action: "internet GET <b>api.example.com</b>", status: 200, count: 3},
+    {time: 1766400000, action: "files.read list in photos", status: 400, count: 1}]});
+  await button(card, "Logs").onclick();
+  const body = web.$("#cloudAppLogsBody");
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "history", id: "a1"}));
+  assert.match(body.textContent, /internet GET <b>api\.example\.com<\/b> ×3/);
+  assert.match(body.textContent, /files\.read list in photos · failed/);
+  assert.equal(body.querySelectorAll("b").length, 0);
+  assert.equal(web.$("#cloudAppLogsApi").getAttribute("aria-selected"), "true");
+  web.reply(200, {text: "started <i>", failed: ""});
+  await web.$("#cloudAppLogsApp").onclick();
+  assert.equal(JSON.stringify(web.sent[1].body), JSON.stringify({op: "logs", id: "a1"}));
+  assert.match(body.textContent, /started <i>/);
+  assert.doesNotMatch(body.textContent, /api\.example/);
+  assert.equal(web.$("#cloudAppLogsApp").getAttribute("aria-selected"), "true");
 });
 
 test("a new app is started only after a person confirmed it", async () => {
@@ -456,7 +491,7 @@ test("a new app is started only after a person confirmed it", async () => {
   const card = web.run("cloudAppCard")({...APP, status: "new"}, DESKTOPS);
   assert.equal(button(card, "Stop"), undefined);
   web.run("ask=async message=>{globalThis.asked=message;return false;}");
-  await button(card, "Look at it and start").onclick();
+  await button(card, "Review").onclick();
   assert.match(web.run("asked"), /nobody has checked its code/);
   assert.equal(web.sent.length, 0);
 });
@@ -464,7 +499,7 @@ test("a new app is started only after a person confirmed it", async () => {
 test("a desktop is chosen for an app's functions, and its own is not offered", async () => {
   const web = appPage();
   const card = web.run("cloudAppCard")(APP, DESKTOPS);
-  await button(card, "Who may use its functions").onclick();
+  await button(card, "Access").onclick();
   const labels = web.$("#cloudAppDesktops").children;
   assert.deepEqual(labels.map(label => label.textContent), ["Other"]);
   labels[0].children[0].checked = true;
@@ -545,22 +580,25 @@ test("an app is opened at its address, or the card says what is missing", () => 
 });
 
 const ASKED = [
-  {key: "k1", use: "machines.read", means: "See all machines.", reason: "<b>trust me</b>", high: false, allowed: true, new: false, optional: false, problem: ""},
-  {key: "k2", use: "files.write", means: "Change files.", reason: "Needed", high: true, allowed: false, new: true, optional: true, problem: "There is no project x."},
+  {key: "k1", use: "machines.read", brief: "See all machines.", means: "See the names of all machines.", reason: "<b>trust me</b>", high: false, allowed: true, new: false, optional: false, problem: ""},
+  {key: "k2", use: "files.write", brief: "Change files.", means: "Create, change and delete files.", reason: "Needed", high: true, allowed: false, new: true, optional: true, problem: "There is no project x."},
 ];
 const submit = async web => {
   web.$("#cloudAppForm").onsubmit({preventDefault() {}});
   await new Promise(resolve => setImmediate(resolve));
 };
 
-test("a permission shows Allmachine's meaning, the app's reason as text, and is never ticked by itself", async () => {
+test("a permission shows its API name and a short description, and is never ticked by itself", async () => {
   const web = appPage();
   const card = web.run("cloudAppCard")({...APP, permissions: ASKED, wants: true}, DESKTOPS);
   assert.match(card.textContent, /Wants permission/);
   await button(card, "Permissions").onclick();
   const list = web.$("#cloudAppFields");
-  assert.match(list.textContent, /See all machines\..*The app says: “<b>trust me<\/b>”/);
-  assert.match(list.textContent, /High risk.*New.*It can do without.*There is no project x/);
+  assert.deepEqual(list.querySelectorAll("code").map(item => item.textContent), ["machines.read", "files.write"]);
+  assert.match(list.textContent, /machines\.read.*See all machines\..*files\.write.*High risk.*New.*Change files\..*There is no project x/);
+  // The full meaning and the app's own reason are one hover away.
+  assert.doesNotMatch(list.textContent, /trust me|See the names/);
+  assert.match(list.children[0].title, /See the names of all machines\. The app says: “<b>trust me<\/b>”/);
   assert.equal(list.querySelectorAll("b").length, 0);
   const boxes = list.querySelectorAll("input");
   assert.deepEqual(boxes.map(box => !!box.checked), [true, false]);
@@ -575,7 +613,7 @@ test("a permission shows Allmachine's meaning, the app's reason as text, and is 
 test("a new app that asks for something is started with what was ticked for that version", async () => {
   const web = appPage();
   const card = web.run("cloudAppCard")({...APP, status: "new", version: 1, permissions: ASKED.map(item => ({...item, allowed: false}))}, DESKTOPS);
-  await button(card, "Look at it and start").onclick();
+  await button(card, "Review").onclick();
   assert.match(web.$("#cloudAppNote").textContent, /nobody has checked its code/);
   assert.equal(web.sent.length, 0);
   web.reply(200, {id: "a1"});
@@ -586,21 +624,26 @@ test("a new app that asks for something is started with what was ticked for that
 test("a version that waits is looked at by its number, or discarded", async () => {
   const web = appPage();
   const card = web.run("cloudAppCard")({...APP, permissions: ASKED, waiting: {version: 5, permissions: ASKED}}, DESKTOPS);
-  assert.match(card.textContent, /Version 5 waits/);
-  await button(card, "Look at version 5").onclick();
+  assert.match(card.textContent, /Update waiting/);
+  await button(card, "Review").onclick();
+  assert.match(web.$("#cloudAppTitle").textContent, /Version 5/);
   web.reply(200, {id: "a1"});
   await submit(web);
   assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "approve", id: "a1", version: 5, allowed: ["k1"]}));
-  assert.ok(button(card, "Discard version 5"));
+  assert.ok(button(card, "Discard"));
 });
 
-test("letting versions install themselves is offered only with a high-risk permission, and asked about", async () => {
+test("auto update is offered only with a high-risk permission, asked about, and shows its state", async () => {
   const web = appPage();
-  const label = "Let new versions install themselves";
-  assert.equal(button(web.run("cloudAppCard")({...APP, permissions: ASKED}, DESKTOPS), label), undefined);
-  const card = web.run("cloudAppCard")({...APP, permissions: ASKED.map(item => ({...item, allowed: true}))}, DESKTOPS);
+  const off = "Auto update: off", on = "Auto update: on";
+  assert.equal(button(web.run("cloudAppCard")({...APP, permissions: ASKED}, DESKTOPS), off), undefined);
+  const permissions = ASKED.map(item => ({...item, allowed: true}));
+  const card = web.run("cloudAppCard")({...APP, permissions}, DESKTOPS);
   web.run("ask=async message=>{globalThis.asked=message;return false;}");
-  await button(card, label).onclick();
+  await button(card, off).onclick();
   assert.match(web.run("asked"), /without anyone looking at it first/);
   assert.equal(web.sent.length, 0);
+  web.reply(200, {id: "a1"});
+  await button(web.run("cloudAppCard")({...APP, permissions, trusted: true}, DESKTOPS), on).onclick();
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "trust", id: "a1", trusted: false}));
 });

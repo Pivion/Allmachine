@@ -192,6 +192,19 @@ MEANS = {
     "chat.post": "Write in the chat group {group}, under the app's name.",
     "chat.mention": "Address others with @name in the chat group {group}, which can start an agent.",
 }
+# The same in a few words, for a list of them.
+BRIEF = {
+    "viewer.read": "See the visitor's name and role",
+    "machines.read": "See all machines and their load",
+    "files.read": "Read files in {project}",
+    "files.write": "Change and delete files in {project}",
+    "commands.run": "Run any program on {machine}",
+    "desktops.control": "Start and stop {desktop}",
+    "internet": "Exchange data with {host}",
+    "chat.read": "Read the chat group {group}",
+    "chat.post": "Write in the chat group {group}",
+    "chat.mention": "Address agents with @name in {group}",
+}
 
 
 def high_risk(item):
@@ -204,10 +217,14 @@ def permission_key(item):
 
 
 def describe_permission(item):
-    said = MEANS[item["use"]].format(**{k: v for k, v in item.items() if k != "use"})
+    said = MEANS[item["use"]].format(**item)
     if item["use"] == "commands.run" and item["project"]:
         said += f" It starts in the project {item['project']}, which does not hold it there."
     return said
+
+
+def brief_permission(item):
+    return BRIEF[item["use"]].format(**item)
 
 
 def host_name(value):

@@ -1,7 +1,7 @@
 "use strict";
 
 // Cloud apps on the home page. What an app says about itself (its name, its
-// description, its functions) was written by an agent: text only, never markup.
+// card, its functions) was written by an agent: text only, never markup.
 const cloudAppDialog=$("#cloudAppDialog");
 let cloudAppSave=null;
 function cloudAppStatus(value){
@@ -46,19 +46,53 @@ function cloudAppField(field){
   if(field.description)node.append(el("small",field.description));
   return {key:field.key,node,read};
 }
-// One thing an app asks for. What it means is Allmachine's text, the reason is
-// the app's and is marked as such. Nothing is ticked that was not allowed before.
+// One thing an app asks for, by the name of the API and in Allmachine's words.
+// The full meaning and the app's own reason are in the tooltip. Nothing is
+// ticked that was not allowed before.
 function cloudAppPermission(item){
-  const node=el("div",undefined,"app-permission"),label=el("label",undefined,"check"),box=el("input"),means=el("span",item.means);
+  const node=el("div",undefined,"app-permission"),label=el("label",undefined,"check"),box=el("input"),name=el("span");
   box.type="checkbox";
   box.checked=item.allowed;
-  if(item.high)means.append(" ",el("strong","High risk","app-risk"));
-  if(item.new)means.append(" ",el("strong","New","app-new"));
-  label.append(box,means);
-  node.append(label,el("small","The app says: “"+item.reason+"”"+(item.optional?" It can do without.":"")));
+  name.append(el("code",item.use));
+  if(item.high)name.append(" ",el("strong","High risk","app-risk"));
+  if(item.new)name.append(" ",el("strong","New","app-new"));
+  label.append(box,name);
+  node.title=item.means+" The app says: “"+item.reason+"”"+(item.optional?" It can do without.":"");
+  node.append(label,el("small",item.brief));
   if(item.problem)node.append(el("small",item.problem,"app-error"));
   return {key:item.key,node,box};
 }
+// Two logs of an app: what it had Allmachine do, and what it printed.
+let cloudAppLogsShown=0;
+async function cloudAppShowLogs(app,own){
+  const mine=++cloudAppLogsShown,body=$("#cloudAppLogsBody");
+  $("#cloudAppLogsApi").setAttribute("aria-selected",String(!own));
+  $("#cloudAppLogsApp").setAttribute("aria-selected",String(own));
+  body.setAttribute("aria-labelledby",own?"cloudAppLogsApp":"cloudAppLogsApi");
+  body.replaceChildren(el("p","Loading…"));
+  let rows;
+  try{
+    const said=await request("apps",{op:own?"logs":"history",id:app.id});
+    rows=own?[said.failed&&"The last version that did not start:\n"+said.failed,said.text].filter(Boolean).map(text=>el("pre",text))
+      :said.history.map(item=>{
+        const row=el("div",undefined,"log-row");
+        row.append(el("time",new Date(item.time*1000).toLocaleString()),el("span",item.action+(item.count>1?" ×"+item.count:"")+(item.status===200?"":" · failed")));
+        return row;
+      });
+  }catch(error){rows=[el("p",error.message,"app-error")];}
+  // Another tab or app may have been opened while this was on its way.
+  if(mine!==cloudAppLogsShown)return;
+  body.replaceChildren(...(rows.length?rows:[el("p",own?"Nothing printed yet.":"No API calls yet.")]));
+  body.scrollTop=own?body.scrollHeight:0;
+}
+function cloudAppLogs(app){
+  $("#cloudAppLogsTitle").textContent="Logs of "+app.name;
+  $("#cloudAppLogsApi").onclick=()=>cloudAppShowLogs(app,false);
+  $("#cloudAppLogsApp").onclick=()=>cloudAppShowLogs(app,true);
+  $("#cloudAppLogs").showModal();
+  return cloudAppShowLogs(app,false);
+}
+$("#cloudAppLogsClose").onclick=()=>$("#cloudAppLogs").close();
 function cloudAppCallers(app,desktops){
   if(!app.apis.length)return "";
   const names=desktops.filter(desktop=>desktop.id===app.publisher||app.callers.includes(desktop.id)).map(desktop=>desktop.name);
@@ -66,7 +100,7 @@ function cloudAppCallers(app,desktops){
 }
 function cloudAppAllow(app,desktops){
   cloudAppAsk({
-    title:"What "+app.name+" may use",
+    title:"Permissions of "+app.name,
     note:"It can use only what you tick, and you can take it back here at any time."+cloudAppCallers(app,desktops),
     confirm:"Save",permissions:app.permissions,
     save:({allowed})=>cloudAppRequest({op:"permissions",id:app.id,version:app.version,allowed})
@@ -79,7 +113,7 @@ function cloudAppReview(app,desktops){
     note:(waiting?"An agent in "+(app.desktop||"a cloud desktop")+" published this version, and nobody has checked its code. Version "+app.version+" stays until you decide."
       :app.name+" was written by an agent in "+(app.desktop||"a cloud desktop")+", and nobody has checked its code. It runs in a container of its own and can use only what you tick.")
       +" Later versions wait for you if they ask for more, or if you allow something marked high risk."+cloudAppCallers(app,desktops),
-    confirm:waiting?"Use version "+waiting.version:"Start",permissions:(waiting||app).permissions,
+    confirm:waiting?"Update":"Start",permissions:(waiting||app).permissions,
     save:({allowed})=>cloudAppRequest({op:"approve",id:app.id,version:(waiting||app).version,allowed})
   });
 }
@@ -165,12 +199,9 @@ function cloudAppCard(app,desktops){
   const start=()=>cloudAppRequest({op:"start",id:app.id});
   const menu=[];
   if(!idle&&app.status!=="new")menu.push(act("Stop",()=>cloudAppRequest({op:"stop",id:app.id})));
-  menu.push(actionButton("Output",async()=>{
-    const said=await request("apps",{op:"logs",id:app.id});
-    await ask("What "+app.name+" printed"+(said.failed?". The last version that did not start comes first.":"."),"Done",null,[said.failed,said.text].filter(Boolean).join("\n\n")||"Nothing.");
-  }));
-  if(app.apis.length)menu.push(act("Who may use its functions",()=>cloudAppAsk({
-    title:"Functions of "+app.name,
+  menu.push(actionButton("Logs",()=>cloudAppLogs(app)));
+  if(app.apis.length)menu.push(act("Access",()=>cloudAppAsk({
+    title:"Access to "+app.name,
     note:"Agents in the desktops you tick can call: "+app.apis.map(item=>item.name).join(", ")+". Whatever this app was allowed to do, they can then have it do. The desktop that published it always can.",
     confirm:"Save",label:"Desktops that may call them",desktops:desktops.filter(desktop=>desktop.id!==app.publisher),chosen:app.callers,
     save:({desktops})=>cloudAppRequest({op:"callers",id:app.id,desktops})
@@ -182,21 +213,16 @@ function cloudAppCard(app,desktops){
   })));
   if(app.permissions.length&&app.status!=="new"){
     menu.push(actionButton("Permissions",()=>cloudAppAllow(app,desktops)));
-    menu.push(actionButton("What it has done",async()=>{
-      const {history}=await request("apps",{op:"history",id:app.id});
-      await ask("What "+app.name+" has done with its permissions.","Done",null,history.map(item=>
-        new Date(item.time*1000).toLocaleString()+"  "+item.action+(item.count>1?" ×"+item.count:"")+(item.status===200?"":" (not done)")).join("\n")||"Nothing that is recorded. Reading is not.");
-    }));
-    if(app.trusted)menu.push(act("Hold back new versions",()=>cloudAppRequest({op:"trust",id:app.id,trusted:false})));
-    else if(app.permissions.some(item=>item.high&&item.allowed))menu.push(act("Let new versions install themselves",async()=>{
-      if(await ask("Let new versions of "+app.name+" install themselves? Code that an agent in "+(app.desktop||"its cloud desktop")+" writes then gets everything you allowed this app, without anyone looking at it first. A version that asks for more still waits.","Let them"))
+    if(app.trusted)menu.push(act("Auto update: on",()=>cloudAppRequest({op:"trust",id:app.id,trusted:false})));
+    else if(app.permissions.some(item=>item.high&&item.allowed))menu.push(act("Auto update: off",async()=>{
+      if(await ask("Turn on auto update for "+app.name+"? Code that an agent in "+(app.desktop||"its cloud desktop")+" writes then gets everything you allowed this app, without anyone looking at it first. A version that asks for more still waits.","Turn on"))
         await cloudAppRequest({op:"trust",id:app.id,trusted:true});
     }));
   }
-  if(app.waiting)menu.push(act("Discard version "+app.waiting.version,()=>cloudAppRequest({op:"discard",id:app.id,version:app.waiting.version})));
+  if(app.waiting)menu.push(act("Discard",()=>cloudAppRequest({op:"discard",id:app.id,version:app.waiting.version})));
   menu.push(act("Delete",()=>cloudAppAsk({
     title:"Delete "+app.name+"?",note:"This removes the app, all its versions and the data it has saved. It cannot be undone.",
-    confirm:"Delete permanently",name:app.name,save:({name})=>cloudAppRequest({op:"delete",id:app.id,confirm:name})
+    confirm:"Delete",name:app.name,save:({name})=>cloudAppRequest({op:"delete",id:app.id,confirm:name})
   }),"remove"));
   const card=cardShell("app-symbol",app.name,cloudAppStatus(app.status),"cloudapp:"+app.id,menu);
   if(app.icon){
@@ -205,27 +231,24 @@ function cloudAppCard(app,desktops){
     icon.alt="";
     card.children[0].replaceChildren(icon,...[...card.children[0].children].slice(1));
   }
-  if(app.description)card.append(line(app.description));
-  card.append(line("Version "+app.version+(app.desktop?" · published by "+app.desktop:"")));
-  if(app.apis.length)card.append(line("For agents: "+app.apis.map(item=>item.name).join(", ")));
   const own=cloudAppOwn(app);
   if(own)card.append(own);
   const allowed=app.permissions.filter(item=>item.allowed).length;
-  if(app.waiting)card.append(el("small","Version "+app.waiting.version+" waits for you to look at it.","app-wants"));
-  else if(app.wants&&app.status!=="new")card.append(el("small","Wants permission. See Permissions.","app-wants"));
+  if(app.waiting)card.append(el("small","Update waiting","app-wants"));
+  else if(app.wants&&app.status!=="new")card.append(el("small","Wants permission","app-wants"));
   else if(allowed)card.append(line(allowed===1?"1 permission":allowed+" permissions"));
-  if(app.trusted)card.append(line("New versions install themselves"));
+  if(app.trusted)card.append(line("Auto update"));
   if(app.step)card.append(line(app.step));
   if(app.error)card.append(el("small",app.error,"app-error"));
   const actions=el("div",undefined,"controls");
-  if(app.status==="new")actions.append(act("Look at it and start",async()=>{
+  if(app.status==="new")actions.append(act("Review",async()=>{
     if(app.permissions.length)return cloudAppReview(app,desktops);
-    if(await ask(app.name+" was written by an agent in "+(app.desktop||"a cloud desktop")+", and nobody has checked its code. It runs in a container of its own, without network access and without your files. Later versions install themselves, unless they ask for more. Start it?","Start"))await start();
+    if(await ask(app.name+" was written by an agent in "+(app.desktop||"a cloud desktop")+", and nobody has checked its code. It runs in a container of its own, without network access and without your files. Updates install by themselves, unless they ask for more. Start it?","Start"))await start();
   },"primary"));
   else if(idle)actions.append(act("Start",start,"primary"));
   else if(app.url)actions.append(link("Open ↗",app.url,"primary"));
   else if(!busy)actions.append(unavailable("Open","Apps need an address of their own. Set APP_URL on the Allmachine container."));
-  if(app.waiting)actions.append(act("Look at version "+app.waiting.version,()=>cloudAppReview(app,desktops)));
+  if(app.waiting)actions.append(act("Review",()=>cloudAppReview(app,desktops)));
   else if(app.wants&&app.status!=="new")actions.append(actionButton("Permissions",()=>cloudAppAllow(app,desktops)));
   if(actions.children.length)card.append(actions);
   for(const node of card.querySelectorAll("a,button"))node.dataset.key="cloudapp:"+app.id+":"+(node.getAttribute("aria-label")||node.textContent);

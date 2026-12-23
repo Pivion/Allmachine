@@ -31,7 +31,7 @@ from .share_fs import DIRECTORY, LIMIT, Folder
 
 PIECE = 1024 * 1024  # bytes of a file, an image or a web answer in one reply
 ENTRIES = 5000  # names of one folder in one reply
-KEEP = 100  # lines kept of what one app did
+KEEP = 100  # lines kept of what one app read, and as many of what it did
 DEADLINE = 25  # seconds a web request may take in all
 METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 # Set here, or able to change where one request ends and the next begins.
@@ -282,6 +282,8 @@ class Calls:
                 "CREATE TABLE IF NOT EXISTS app_log(id INTEGER PRIMARY KEY AUTOINCREMENT, "
                 "app TEXT, time INTEGER, action TEXT, status INTEGER, count INTEGER)"
             )
+            if "reading" not in [row["name"] for row in db.execute("PRAGMA table_info(app_log)")]:
+                db.execute("ALTER TABLE app_log ADD COLUMN reading INTEGER DEFAULT 0")
 
     def bind(self, item):
         """What a permission's target is right now, beyond its name.
@@ -326,7 +328,7 @@ class Calls:
 
     # What an app did
 
-    def record(self, app, action, status):
+    def record(self, app, action, status, reading=False):
         action = re.sub(r"[^\w .,:/+()-]", "?", action)[:160]
         now = int(time.time())
         with transaction(self.path) as db:
@@ -337,13 +339,14 @@ class Calls:
                 db.execute("UPDATE app_log SET count=count+1,time=? WHERE id=?", (now, last["id"]))
                 return
             db.execute(
-                "INSERT INTO app_log(app,time,action,status,count) VALUES(?,?,?,?,1)",
-                (app, now, action, status),
+                "INSERT INTO app_log(app,time,action,status,count,reading) VALUES(?,?,?,?,1,?)",
+                (app, now, action, status, reading),
             )
+            # Counted apart, so that an app cannot read until what it changed is gone.
             db.execute(
-                "DELETE FROM app_log WHERE app=? AND id NOT IN "
-                "(SELECT id FROM app_log WHERE app=? ORDER BY id DESC LIMIT ?)",
-                (app, app, KEEP),
+                "DELETE FROM app_log WHERE app=? AND reading=? AND id NOT IN "
+                "(SELECT id FROM app_log WHERE app=? AND reading=? ORDER BY id DESC LIMIT ?)",
+                (app, reading, app, reading, KEEP),
             )
 
     def history(self, app):
@@ -364,34 +367,31 @@ class Calls:
     # What an app can do
 
     def perform(self, app, name, item, body):
-        """Use one permission. Returns the answer; what changes something is recorded."""
+        """Use one permission. Returns the answer. Recorded without contents."""
         use, op = item["use"], body.get("op")
-        action = None
+        reading = use in ("machines.read", "files.read", "chat.read") or (
+            use in ("commands.run", "desktops.control") and op == "status"
+        )
+        said = str(op)[:12]
         if use == "machines.read":
-            return self.machines()
-        if use == "files.read":
-            with self.project(item) as folder:
-                return read_files(folder, body)
-        if use == "chat.read":
-            return self.read_chat(app, item["group"], body)
-        if use == "files.write":
-            action, work = f"{str(op)[:12]} in {item['project']}", self.write
+            action, work = "", self.machines
+        elif use == "files.read":
+            action, work = f" {said} in {item['project']}", self.read
+        elif use == "files.write":
+            action, work = f" {said} in {item['project']}", self.write
         elif use == "commands.run":
-            if op == "status":
-                return self.job(app, body)
             program = body.get("argv")
             program = Path(str(program[0])).name if isinstance(program, list) and program else ""
-            action = f"{'stop a command' if op == 'stop' else program[:60]} on {item['machine']}"
-            work = self.command
+            what = {"stop": "stop a command", "status": "status"}.get(op, program[:60])
+            action, work = f" {what} on {item['machine']}", self.command
         elif use == "desktops.control":
-            if op == "status":
-                state = self.desktops.status.get(self.bind(item)) or {}
-                return dict(state=state.get("state", "missing"), health=state.get("health", ""))
-            action, work = f"{str(op)[:12]} {item['desktop']}", self.desktop
+            action, work = f" {said} {item['desktop']}", self.desktop
         elif use == "internet":
-            action, work = f"{str(body.get('method', 'GET'))[:12]} {item['host']}", self.web
+            action, work = f" {str(body.get('method', 'GET'))[:12]} {item['host']}", self.web
+        elif use == "chat.read":
+            action, work = " in " + item["group"], self.read_chat
         elif use == "chat.post":
-            action, work = "in " + item["group"], self.post
+            action, work = " in " + item["group"], self.post
         else:
             raise ValueError("That cannot be called.")
         status = 200
@@ -404,9 +404,9 @@ class Calls:
             status = 400
             raise
         finally:
-            self.record(app, use + " " + action, status)
+            self.record(app, use + action, status, reading)
 
-    def machines(self):
+    def machines(self, app, name, item, body):
         return dict(
             machines=[
                 dict(
@@ -432,6 +432,10 @@ class Calls:
         finally:
             os.close(root)
 
+    def read(self, app, name, item, body):
+        with self.project(item) as folder:
+            return read_files(folder, body)
+
     def write(self, app, name, item, body):
         with self.project(item) as folder:
             return write_files(folder, body)
@@ -439,7 +443,7 @@ class Calls:
     def web(self, app, name, item, body):
         return fetch(item["host"], body)
 
-    def job(self, app, body, op="status"):
+    def job(self, app, body, op):
         number = body.get("id")
         with transaction(self.path) as db:
             if type(number) is not int or not db.execute(
@@ -450,8 +454,8 @@ class Calls:
 
     def command(self, app, name, item, body):
         op = body.get("op", "run")
-        if op == "stop":
-            return self.job(app, body, "stop")
+        if op in ("status", "stop"):
+            return self.job(app, body, op)
         if op != "run":
             raise ValueError("commands.run can run, status and stop.")
         started = self.queue.agents.request(
@@ -475,6 +479,9 @@ class Calls:
 
     def desktop(self, app, name, item, body):
         op = body.get("op")
+        if op == "status":
+            state = self.desktops.status.get(self.bind(item)) or {}
+            return dict(state=state.get("state", "missing"), health=state.get("health", ""))
         if op not in ("start", "stop", "restart"):
             raise ValueError("desktops.control can start, stop, restart and status.")
         self.desktops.change(dict(op=op, id=self.bind(item)))
@@ -485,7 +492,8 @@ class Calls:
         said = dict(op="post", group=item["group"], text=body.get("text"))
         return self.chat.handle(said, "app", app, name[:40].strip())
 
-    def read_chat(self, app, group, body):
+    def read_chat(self, app, name, item, body):
+        group = item["group"]
         if body.get("op") == "image":
             key, offset = body.get("id"), position(body.get("offset", 0))
             with transaction(self.path) as db:

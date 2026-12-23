@@ -355,6 +355,12 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .app-permission small{margin-left:30px}
 .app-permission .app-error{color:#a3372c}
 [data-theme=dark] .app-permission .app-error{color:#ffb4a8}
+.app-permission code{display:inline;margin:0;padding:0;background:none;font-weight:650}
+#cloudAppLogsBody{height:46vh;overflow:auto;margin:12px 0;font-size:13px}
+#cloudAppLogsBody pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.log-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;padding:6px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.log-row time{color:var(--quiet)}
+@media(max-width:560px){.log-row{grid-template-columns:1fr;gap:0}}
 .app-risk,.app-new{display:inline-block;padding:1px 7px;border-radius:6px;font-size:11px;font-weight:650;white-space:nowrap}
 .app-risk{background:#f9e3df;color:#8f2c22}
 .app-new{background:#dfeee7;color:#1f5f49}
@@ -425,9 +431,9 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #updateNotes:empty{display:none}
 #updateState{font-weight:550;margin:10px 0 4px}
 #newsLicense{font-size:12px;opacity:.75;margin:0 0 10px}
-#newsTabs{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}
-#newsTabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:8px 12px;font-weight:600;opacity:.7}
-#newsTabs button[aria-selected=true]{border-bottom-color:#1f9d78;opacity:1}
+.tabs{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}
+.tabs button[role=tab]{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:8px 12px;font-weight:600;opacity:.7}
+.tabs button[role=tab][aria-selected=true]{border-bottom-color:#1f9d78;opacity:1}
 #newsDialog .controls{display:flex;align-items:center;gap:10px}
 #newsSource{margin-left:auto}
 .hero #serverWarnings{color:#9a3412;font-weight:550}

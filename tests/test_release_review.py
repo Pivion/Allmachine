@@ -106,8 +106,19 @@ class ReleaseNotes(unittest.TestCase):
             tool.unmentioned("@name asks (@ops-team), me@example.com and `@code` stay."),
             "`@name` asks (`@ops-team`), me@example.com and `@code` stay.",
         )
+        for text, expected in (
+            # Inside code it is no mention, and marks around it would end the code there.
+            ("`run @name now`, says @name", "`run @name now`, says `@name`"),
+            ("``a ` @name``", "``a ` @name``"),
+            # A single mark is no code.
+            ("the ` key, @name", "the ` key, `@name`"),
+            ("see /@name or.@name", "see /`@name` or.`@name`"),
+            ("typing @ offers names", "typing @ offers names"),
+        ):
+            self.assertEqual(tool.unmentioned(text), expected)
         everything = tool.change_log("0.0.0", "0.0.0")
-        self.assertNotRegex(everything, r"(?<![\w`])@\w")
+        outside = re.sub(r"(`+)(?!`).+?(?<!`)\1(?!`)", "", everything)
+        self.assertNotRegex(outside, r"(?<!\w)@\w")
         for bad in ("0.14.0", "edge", "v1.0.0; true", "--help"):
             with self.assertRaises(SystemExit):
                 tool.versions_at(bad)

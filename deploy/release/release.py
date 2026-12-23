@@ -87,7 +87,13 @@ def later(changes, version):
 def unmentioned(text):
     """@name as code: otherwise GitHub notifies whoever has that name there,
     and lists them on the release as a contributor."""
-    return re.sub(r"(?<![\w`@/.])@[A-Za-z0-9][\w/-]*", r"`\g<0>`", text)
+    # What stands between code marks already is code, and is left alone.
+    parts = re.split(r"((?<!`)(`+)(?!`).+?(?<!`)\2(?!`))", text)
+    return "".join(
+        part if place % 3 else re.sub(r"(?<!\w)@[A-Za-z0-9][\w/-]*", r"`\g<0>`", part)
+        for place, part in enumerate(parts)
+        if place % 3 != 2  # the marks alone, which the pattern has to remember
+    )
 
 
 def change_log(server, client):

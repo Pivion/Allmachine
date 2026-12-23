@@ -85,10 +85,10 @@ function typed(){
   return found&&{word:found[1].toLowerCase(),start:field.selectionStart-found[1].length-1};
 }
 function known(){
-  // Agents first, those that are away after the others, then who else wrote here.
+  // Only current responders can answer. Old messages may carry retired agent names.
   const names=new Map();
-  const away=agent=>Number(agent.state==="offline");
-  for(const agent of [...agents].sort((a,b)=>away(a)-away(b))){
+  for(const agent of agents){
+    if(agent.state==="offline")continue;
     const key=agent.name.toLowerCase();
     if(!names.has(key))names.set(key,{name:agent.name,about:`${origin(agent)} · ${STATES[agent.state]||agent.state}`});
   }
@@ -281,7 +281,7 @@ async function refresh(){
     }
     box.append(...reply.messages.map(messageNode));
     for(const message of reply.messages){
-      if(!message.mine&&/^[A-Za-z0-9_.-]+$/.test(message.name))writers.set(message.name.toLowerCase(),{name:message.name,about:origin(message)});
+      if(message.kind==="person"&&!message.mine&&/^[A-Za-z0-9_.-]+$/.test(message.name))writers.set(message.name.toLowerCase(),{name:message.name,about:origin(message)});
     }
     last=reply.last;
     loaded=chosen;

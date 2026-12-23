@@ -309,15 +309,18 @@ function typing(web) {
   };
 }
 
-test("typing @ offers the agents and who wrote here", async () => {
+test("typing @ offers online responders and people who wrote here", async () => {
   const web = await open([agent({name: "away", state: "offline"}), agent(), agent({name: "codex", kind: "machine", origin: "pc"})]);
   const said = (id, name, more) => ({id, name, kind: "person", origin: name, time: 1, text: "hi", mine: false, ...more});
-  web.reply(200, {...chat([agent({name: "away", state: "offline"}), agent(), agent({name: "codex"})]), messages: [said(1, "anna"), said(2, "me", {mine: true}), said(3, "two words"), said(4, "Claude")]});
+  web.reply(200, {...chat([agent({name: "away", state: "offline"}), agent(), agent({name: "codex"})]), messages: [said(1, "anna"), said(2, "me", {mine: true}), said(3, "two words"), said(4, "Claude", {kind: "desktop"}), said(5, "retired", {kind: "desktop"}), said(6, "away", {kind: "machine"})]});
   await web.run("refresh")();
   const entry = typing(web);
   entry.type("@");
   // Oneself and names that cannot be mentioned are left out, and each name comes once.
-  assert.deepEqual(entry.names(), ["@claude", "@codex", "@away", "@anna"]);
+  assert.deepEqual(entry.names(), ["@claude", "@codex", "@anna"]);
+  await web.poll([agent({state: "offline"}), agent({name: "away"})]);
+  assert.deepEqual(entry.names(), ["@away", "@anna"]);
+  await web.poll([agent(), agent({name: "codex"})]);
   entry.type("ask @C");
   assert.deepEqual(entry.names(), ["@claude", "@codex"]);
   entry.type("mail anna@c");

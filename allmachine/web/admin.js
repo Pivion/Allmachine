@@ -59,9 +59,13 @@ function handleForm(selector,action){
 for(const key of ["desktop_access","command_access","client_access","share_access","remote_access","terminal_access","tunnel_access","chat_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
-    if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
+    if((value!=="viewer"||key==="client_access")&&(value!=="off"||key!=="chat_access"))select.add(new Option(name,value));
   }
 }
+function showChatSettings(){
+  $("#chatSettings").hidden=!controls("#generalForm","chat_enabled").checked;
+}
+controls("#generalForm","chat_enabled").onchange=showChatSettings;
 function configureBrowser(data){
   const enabled=!!(current.lan_desktop && data.fingerprint);
   $("#route").disabled=!enabled;
@@ -101,6 +105,7 @@ function renderAdmin(data){
     return link;
   }));
   loadValues("#generalForm",config.general);
+  showChatSettings();
   loadValues("#hostForm",data.container);
   if(data.desktops)renderDesktops(data.desktops);
   if(data.graphics)renderGraphics(data.graphics);

@@ -36,7 +36,7 @@ sys.path.insert(0, sys.argv[1])
 from allmachine import worker
 from allmachine.chat import Chat
 
-chat = Chat(sys.argv[2], lambda: ["website"], types.SimpleNamespace(general=dict(chat_access="operator")))
+chat = Chat(sys.argv[2], lambda: ["website"], types.SimpleNamespace(general=dict(chat_enabled=True)))
 worker.CHAT_LOOK = 0.02
 worker.chat_cli(["respond", "--run", "codex exec", "--as", "codex"], lambda body: chat.handle(body, "desktop", "main"),
                 sys.argv[3], sleep=lambda seconds: time.sleep(0.02))

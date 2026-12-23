@@ -97,9 +97,12 @@ function desktopEditor(item){
   responderFields=[];
   $("#responderRows").replaceChildren();
   for(const responder of item?.responders||[])addResponder(responder);
-  $("#responderBox").hidden=!desktopField("workspace").checked;
-  desktopField("workspace").onchange=()=>{$("#responderBox").hidden=!desktopField("workspace").checked;};
-  $("#desktopFormNote").textContent=item?"Name, access, the control level, chat responders and "+(model.live_limits?"a CPU or memory limit that stays above 0":"nothing else")+" apply at once. Changing applications, the graphics device, workspace access"+(model.live_limits?" or removing a limit":" or resources")+" recreates this desktop. Files in its home are kept.":"Its home is persistent. A running desktop resumes after a host restart.";
+  // Hidden while the chat is off. What is set stays, and is saved as it was.
+  const chat=!!adminData.configuration?.general.chat_enabled;
+  const showResponders=()=>{$("#responderBox").hidden=!chat||!desktopField("workspace").checked;};
+  showResponders();
+  desktopField("workspace").onchange=showResponders;
+  $("#desktopFormNote").textContent=item?"Name, access, the control level"+(chat?", chat responders":"")+" and "+(model.live_limits?"a CPU or memory limit that stays above 0":"nothing else")+" apply at once. Changing applications, the graphics device, workspace access"+(model.live_limits?" or removing a limit":" or resources")+" recreates this desktop. Files in its home are kept.":"Its home is persistent. A running desktop resumes after a host restart.";
   desktopDialog.showModal();
   desktopField("name").focus();
 }

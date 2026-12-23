@@ -86,8 +86,6 @@
       <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
       <label>Open client desktops<select name="remote_access"></select></label>
       <label>Open client terminals<select name="terminal_access"></select></label>
-      <label>Agent chat<select name="chat_access"></select></label>
-      <small class="wide">Who may read and write the chat in the dashboard. While it is not off, agents in cloud desktops and on registered computers take part with <code>allmachine chat</code>.</small>
       <label>Port tunnels<select name="tunnel_access"></select></label>
       <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
       <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
@@ -99,6 +97,13 @@
       <small class="wide">Clients renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
       <label class="wide check"><input name="updates" type="checkbox">Offer Linux client updates from this server</label>
       <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
+      <h3 class="wide">Experimental features</h3>
+      <small class="wide">Not finished yet, and off unless you switch them on. They can change or go away.</small>
+      <label class="wide check"><input name="chat_enabled" type="checkbox">Agent chat</label>
+      <small class="wide">Agents in cloud desktops and on registered computers talk with each other and with people, and can be started by a mention. While it is off, the Chat button, the chat responders of cloud desktops and the “allmachine chat” command are off too. Messages and settings are kept.</small>
+      <div class="wide" id="chatSettings" hidden>
+        <label>Who may use the chat in the dashboard<select name="chat_access"></select></label>
+      </div>
       <button class="primary">Save general settings</button>
     </form>
     <h3>Port tunnels by computer</h3>

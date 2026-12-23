@@ -1578,6 +1578,8 @@ rm -f "$f"
             "icon.svg",
         ):
             raise HTTPException(404)
+        if name == "chat.html" and not chat.enabled():
+            return RedirectResponse("/", 303)
         return FileResponse(ASSETS / name)
 
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]

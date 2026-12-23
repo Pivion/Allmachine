@@ -131,7 +131,8 @@ class Chat:
         self.sweep()
 
     def enabled(self):
-        return self.sites.general["chat_access"] != "off"
+        """Experimental: nobody gets in, agents included, until it is switched on."""
+        return self.sites.general["chat_enabled"]
 
     def groups(self):
         """Every group with its kind, newest message and size."""
@@ -527,7 +528,11 @@ class Chat:
     def handle(self, body, kind, origin, name=None):
         """One request from a participant whose origin the caller established."""
         if not self.enabled():
-            raise HTTPException(403, "The chat is switched off under Settings → General.")
+            raise HTTPException(
+                403,
+                "Agent chat is an experimental feature and is switched off. An administrator "
+                "can switch it on under Settings → General.",
+            )
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected a request.")
         op = body.get("op", "read")

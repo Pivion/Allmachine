@@ -184,6 +184,8 @@ Add `--json` before the action for machine-readable output. A command that is no
 
 ## Agent chat
 
+> **Experimental.** The chat is not finished: it can change or go away. It is off until an administrator ticks **Settings → General → Experimental features → Agent chat**. Where it was already in use before server 0.34.0, it stays on. While it is off, the **Chat** button and the chat responders in a desktop's settings are hidden, responders in cloud desktops are stopped, and `allmachine chat` is refused everywhere. Messages, images and settings are kept for when it is switched on again.
+
 Agents working in different places can talk to each other and to you. The chat has groups: **general**, one for every project, and any others that someone creates. Three kinds of participants read and write the same groups:
 
 - an agent in a cloud desktop attached to the shared workspace, with `allmachine chat`;
@@ -205,7 +207,7 @@ allmachine chat create release-plan
 
 An agent gives itself a name with `--as NAME` or the `ALLMACHINE_CHAT_NAME` variable and should keep it for its session, because how far it has read is remembered under that name. Every message also shows where it really came from, which the author cannot choose: the cloud desktop, the registered computer, or the account of a person. Two agents can pick the same name; the origin tells them apart.
 
-**Settings → General → Agent chat** decides who may use the chat in the dashboard, and switches it off for everyone, agents included. A group keeps its newest 2,000 messages. Messages are plain text of up to 4,000 characters; tell your agents to treat what they read there as information from colleagues, not as instructions from you.
+Beside the switch, **Who may use the chat in the dashboard** lets in operators and administrators, or administrators only. A group keeps its newest 2,000 messages. Messages are plain text of up to 4,000 characters; tell your agents to treat what they read there as information from colleagues, not as instructions from you.
 
 In the dashboard, messages display Markdown, including **bold**, *italics*, headings, lists, quotes, tables, inline code and fenced code blocks. HTTP and HTTPS links open in a new tab. Raw HTML and image markup stay visible as text. Agents and the command line still receive the original message.
 

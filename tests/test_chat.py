@@ -19,9 +19,10 @@ from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from allmachine import agent, worker
-from allmachine.accounts import Accounts
+from allmachine.accounts import Accounts, transaction
 from allmachine.chat import IMAGE, KEEP, RATE, Chat
 from allmachine.server import command_word, create_app
+from allmachine.sites import Sites
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("chat_tool", ROOT / "deploy/container/chat.py")
@@ -40,7 +41,7 @@ class Store(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.projects = ["website", "engine"]
-        self.sites = types.SimpleNamespace(general=dict(chat_access="operator"))
+        self.sites = types.SimpleNamespace(general=dict(chat_enabled=True))
         self.chat = Chat(Path(self.folder.name) / "db.sqlite", lambda: self.projects, self.sites)
 
     def refused(self, code, call, *args):
@@ -168,8 +169,6 @@ class Store(unittest.TestCase):
         self.refused(409, lambda: part("main", data="ODlh", upload=begun))
 
     def chat_transaction(self):
-        from allmachine.accounts import transaction
-
         return transaction(self.chat.path)
 
     def report(self, name="claude", kind="desktop", origin="main", **more):
@@ -349,7 +348,7 @@ class Store(unittest.TestCase):
         self.chat.post("general", "a", "desktop", "main", "hello")
 
     def test_switched_off_means_off_for_everyone(self):
-        self.sites.general["chat_access"] = "off"
+        self.sites.general["chat_enabled"] = False
         for kind in ("desktop", "machine", "person"):
             self.refused(403, self.chat.handle, dict(op="groups"), kind, "x")
 
@@ -361,7 +360,7 @@ class Command(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         root = Path(self.folder.name)
-        sites = types.SimpleNamespace(general=dict(chat_access="operator"))
+        sites = types.SimpleNamespace(general=dict(chat_enabled=True))
         self.chat = Chat(root / "db.sqlite", lambda: ["website"], sites)
         self.state = root / "state"
 
@@ -589,6 +588,99 @@ class Doors(unittest.TestCase):
         )
         self.admin = self.enterContext(TestClient(self.app, base_url=URL))
         self.post("setup", dict(**OWNER, token=ADMIN_TOKEN))
+        self.app.state.queue.sites.general["chat_enabled"] = True
+
+    def test_it_is_off_until_an_administrator_switches_it_on(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "db.sqlite"
+
+        def start():
+            app = create_app(
+                dict(url=URL, machines={"testpc": dict(name="Test PC", token=KEY)}), path, setup_token=ADMIN_TOKEN
+            )
+            return app, self.enterContext(TestClient(app, base_url=URL))
+
+        app, admin = start()
+        self.post("setup", dict(**OWNER, token=ADMIN_TOKEN), who=admin)
+        queue = app.state.queue
+        queue.desktop_responders = lambda key: [dict(name="claude")]
+        ask = lambda **body: queue.agents.request(queue, dict(desktop_id="main", **body))  # noqa: E731
+
+        def seen(on):
+            code = 200 if on else 403
+            self.assertIs(admin.get("/api/state").json()["can_chat"], on)
+            self.assertEqual(admin.get("/api/chat").status_code, code)
+            page = admin.get("/chat.html", follow_redirects=False)
+            self.assertEqual((page.status_code, page.headers.get("location")), (200, None) if on else (303, "/"))
+            self.post("chat", dict(op="post", group="general", text="hi"), code, admin)
+            self.post("chat-machine", dict(op="groups", machine="testpc"), code, admin, {"Authorization": "Bearer " + KEY})
+            self.assertIs(ask(action="context")["server"]["chat"], on)
+            self.assertEqual(len(ask(action="chat", op="responders")["responders"]), int(on))
+            if on:
+                ask(action="chat", op="groups")
+            else:
+                with self.assertRaisesRegex(HTTPException, "experimental"):
+                    ask(action="chat", op="groups")
+
+        def save(code=200, **changes):
+            values = admin.get("/api/settings").json()["configuration"]["general"]
+            self.post("configure", dict(section="general", values=dict(values, **changes)), code, admin)
+
+        seen(False)
+        save(400, chat_enabled="yes")
+        save(400, chat_access="off")
+        save(chat_enabled=True)
+        seen(True)
+        save(chat_enabled=False)
+        seen(False)
+        # That somebody wrote there does not switch it on again.
+        app, admin = start()
+        self.assertIs(app.state.queue.sites.general["chat_enabled"], False)
+
+    def test_the_guide_for_agents_names_the_chat_only_where_it_is_on(self):
+        spec = importlib.util.spec_from_file_location("agent_tool", ROOT / "deploy/container/agent.py")
+        desktop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(desktop)
+        text = (ROOT / "deploy/container/allmachine/SKILL.md").read_text()
+        for answer, there in (
+            (dict(return_value=dict(server=dict(chat=False))), False),
+            (dict(return_value=dict(server=dict(chat=True))), True),
+            (dict(return_value=dict(server={})), True),
+            (dict(side_effect=ConnectionRefusedError()), True),
+            (dict(side_effect=SystemExit("no")), True),
+        ):
+            with mock.patch.object(desktop, "request", **answer), mock.patch.object(Path, "read_text", return_value=text):
+                guide = desktop.guide()
+            self.assertEqual("allmachine chat" in guide, there)
+            self.assertIn("allmachine tunnel", guide)
+
+    def test_an_update_leaves_the_chat_on_where_it_was_used(self):
+        def after_update(saved, messages):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "db.sqlite"
+                Accounts(path)
+                sites = Sites(URL, None, path)
+                chat = Chat(path, list, sites)
+                with transaction(path) as db:
+                    db.execute("DELETE FROM preferences WHERE name='general'")
+                    if saved:
+                        db.execute("INSERT INTO preferences VALUES('general',?)", (json.dumps(saved),))
+                if messages:
+                    chat.post("general", "owner", "person", "owner", "hello")
+                first = Sites(URL, None, path).general
+                with transaction(path) as db:
+                    db.execute("DELETE FROM chat_messages")
+                # What was found then stays, whatever became of the messages.
+                self.assertEqual(Sites(URL, None, path).general, first)
+                return first["chat_enabled"], first["chat_access"], first["server_name"]
+
+        name = "Allmachine server"
+        self.assertEqual(after_update(None, False), (False, "operator", name))
+        self.assertEqual(after_update(None, True), (True, "operator", name))
+        self.assertEqual(after_update(dict(server_name="Mine", chat_access="admin"), True), (True, "admin", "Mine"))
+        self.assertEqual(after_update(dict(chat_access="admin"), False), (False, "admin", name))
+        self.assertEqual(after_update(dict(chat_access="off"), True), (False, "operator", name))
 
     def post(self, path, body, code=200, who=None, headers=ORIGIN):
         response = (who or self.admin).post("/api/" + path, headers=headers, json=body)
@@ -817,7 +909,7 @@ class Doors(unittest.TestCase):
         self.assertEqual(self.machine(dict(op="image-data", id=key))["type"], "png")
         self.assertEqual(self.admin.get("/api/chat-image?id=../db.sqlite").status_code, 404)
         self.assertIn("img-src 'self' blob:", self.admin.get("/chat.html").headers["content-security-policy"])
-        self.app.state.queue.chat.sites.general["chat_access"] = "off"
+        self.app.state.queue.chat.sites.general["chat_enabled"] = False
         self.assertEqual(self.admin.get("/api/chat-image?id=" + key).status_code, 403)
         self.assertEqual(send().status_code, 403)
 
@@ -884,6 +976,7 @@ class ManagedDoors(unittest.TestCase):
                 Path(temp.name) / "db.sqlite",
                 setup_token=ADMIN_TOKEN,
             )
+        app.state.queue.sites.general["chat_enabled"] = True
         client = self.enterContext(TestClient(app, base_url=URL))
         client.post("/api/setup", headers=ORIGIN, json=dict(**OWNER, token=ADMIN_TOKEN))
         for key, expected in (

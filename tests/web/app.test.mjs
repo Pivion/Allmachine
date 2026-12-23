@@ -398,3 +398,26 @@ test("the Windows option gives a PowerShell command and leaves out what Windows 
   web.run('installKind="temporary";integrationControls()');
   assert.match(web.$("#installHelp").textContent, /installs nothing/);
 });
+
+test("the chat's settings are shown only while it is switched on", async () => {
+  const web = page("app.js", "admin.js", "desktops.js", "integrations.js");
+  const field = web.$("#generalForm").elements.namedItem("chat_enabled");
+  assert.deepEqual(web.$("#generalForm").elements.namedItem("chat_access").options.map(option => option.value), ["operator", "admin"]);
+  field.checked = true;
+  field.onchange();
+  assert.equal(web.$("#chatSettings").hidden, false);
+  field.checked = false;
+  field.onchange();
+  assert.equal(web.$("#chatSettings").hidden, true);
+
+  const item = {id: "studio", name: "Studio", access: "admin", options: {apps: [], packages: [], workspace: true}, responders: [{enabled: true, name: "claude", run: "claude -p", groups: [], allow: [], max_per_hour: 20}]};
+  for (const on of [false, true]) {
+    web.run("model => { adminData = model; }")({configuration: {general: {chat_enabled: on}}, desktops: {nodes: [], catalog: {defaults: [], entries: []}, items: [item]}});
+    web.run("desktopForm").elements.namedItem("workspace").checked = true;
+    web.run("desktopEditor")(item);
+    assert.equal(web.$("#responderBox").hidden, !on);
+    assert.equal(/chat responders/.test(web.$("#desktopFormNote").textContent), on);
+    // Hidden, but saved as they were.
+    assert.equal(web.run("readResponders")()[0].name, "claude");
+  }
+});

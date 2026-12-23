@@ -757,7 +757,7 @@ class Responding(unittest.TestCase):
         for name in ("claude", "codex"):
             self.program(name, AGENT)
         os.chdir(self.work)
-        sites = types.SimpleNamespace(general=dict(chat_access="operator"))
+        sites = types.SimpleNamespace(general=dict(chat_enabled=True))
         self.chat = Chat(self.root / "db.sqlite", lambda: ["website"], sites)
         self.asked, self.seen = [], []
         self.ahead = 0

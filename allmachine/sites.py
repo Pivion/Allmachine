@@ -79,6 +79,8 @@ DEFAULTS = dict(
     remote_access="admin",
     terminal_access="admin",
     tunnel_access="admin",
+    # Experimental, so somebody has to switch it on.
+    chat_enabled=False,
     chat_access="operator",
     agent_commands=True,
     agent_context=True,
@@ -112,7 +114,8 @@ def validate_general(data):
         "tunnel_access",
         "chat_access",
     ):
-        roles = ("operator", "admin", "off")
+        # The chat has a switch of its own, which also counts for agents.
+        roles = ("operator", "admin") if key == "chat_access" else ("operator", "admin", "off")
         if data[key] not in roles and not (
             key == "client_access" and data[key] == "viewer"
         ):
@@ -124,6 +127,8 @@ def validate_general(data):
         raise HTTPException(400, "Choose whether to enable agent commands.")
     if type(data["renew_launchers"]) is not bool:
         raise HTTPException(400, "Choose whether to renew Linux client sessions.")
+    if type(data["chat_enabled"]) is not bool:
+        raise HTTPException(400, "Choose whether to switch on agent chat.")
     if type(data["updates"]) is not bool:
         raise HTTPException(400, "Choose whether to offer client updates.")
     if data["client_address"] not in ("current", "primary"):
@@ -186,6 +191,8 @@ class Sites:
         # Preserve any existing restrictions on agent commands during upgrade.
         if "task_access" in saved:
             saved.setdefault("command_access", saved.pop("task_access"))
+        if "chat_enabled" not in saved:
+            self._keep_chat(saved)
         self.general = {**DEFAULTS, **saved}
         network = stored.get("network", {})
         # A change in the deployment URL is an explicit host-side recovery path.
@@ -195,7 +202,27 @@ class Sites:
             )
         self.network = network
 
+    def _keep_chat(self, saved):
+        """The chat was on before it became an experimental feature. It stays on
+        where it was in use, and that is kept, whatever is deleted there later."""
+        off = saved.get("chat_access") == "off"
+        if off:
+            del saved["chat_access"]
+        with transaction(self.path) as db:
+            there = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'"
+            ).fetchone()
+            used = there and db.execute("SELECT 1 FROM chat_messages LIMIT 1").fetchone()
+            if not off and not used:
+                return
+            saved["chat_enabled"] = not off
+            db.execute(
+                "INSERT OR REPLACE INTO preferences VALUES ('general',?)", (json.dumps(saved),)
+            )
+
     def permits(self, key, user):
+        if key == "chat_access" and not self.general["chat_enabled"]:
+            return False
         role = self.general[key]
         return bool(
             user

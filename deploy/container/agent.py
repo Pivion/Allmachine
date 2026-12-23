@@ -22,6 +22,19 @@ def request(body):
     return data
 
 
+def guide():
+    """The guide for agents, without the chat where it is switched off."""
+    text = Path("/opt/allmachine/container/allmachine/SKILL.md").read_text()
+    try:
+        off = request(dict(action="context"))["server"].get("chat") is False
+    except (OSError, ValueError, KeyError, SystemExit):
+        off = False  # Nobody can tell now, and the guide says how to find out.
+    if off:
+        parts = text.split("\n\n")
+        text = "\n\n".join(p for p in parts if not p.startswith("To coordinate with other agents"))
+    return text
+
+
 def main():
     if sys.argv[1:2] == ["software"]:
         # Ubuntu packages for this desktop: search, install, remove, update.
@@ -88,7 +101,7 @@ def main():
         if not args["argv"]:
             run.error("Supply a command after --")
     if args["action"] in ("guide", "brief"):
-        print(Path("/opt/allmachine/container/allmachine/SKILL.md").read_text())
+        print(guide())
         if args["action"] == "guide":
             return
         if os.environ.get("SHARED_WORKSPACE") == "0":

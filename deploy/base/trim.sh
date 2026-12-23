@@ -11,7 +11,8 @@ printf 'repo_add_once="false"\nrepo_reenable_on_distupgrade="false"\n' > /etc/de
 test -s /etc/apt/sources.list.d/google-linux.sources
 test -s /etc/apt/keyrings/google-chrome.asc
 test -s /usr/share/selkies/google-chrome.sh
-update-alternatives --set x-www-browser /usr/bin/firefox
+# Firefox takes over by itself, and Chrome again where it is installed later.
+test "$(readlink -f /usr/bin/x-www-browser)" = "$(readlink -f /usr/bin/firefox)"
 
 # Reviewed and passed on, with their terms in THIRD-PARTY.md:
 #   unrar: may be included in other software free of charge

@@ -73,7 +73,8 @@ jobs:
           docker run --rm --user 0 --entrypoint sh -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE" -c '
             set -e
             python3 -c "from deploy.container import app_setup; app_setup.install({\"google-chrome-stable\"})"
-            grep -q selkies/google-chrome.sh /opt/google/chrome/google-chrome
+            grep -q selkies/google-chrome.sh /opt/google/chrome/google-chrome || { echo "Chrome was not fitted to the desktop."; exit 1; }
+            test "$(readlink -f /usr/bin/x-www-browser)" = /opt/google/chrome/google-chrome || { echo "Chrome is not the browser."; exit 1; }
             su ubuntu -s /bin/bash -c "HOME=/tmp/try google-chrome-stable --headless --dump-dom data:text/html,works" | grep -q works'
       - name: Publish
         run: |

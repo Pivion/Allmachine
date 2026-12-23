@@ -70,10 +70,12 @@ GROUPS = {
 NAMES = {k: v for apps in GROUPS.values() for k, v in apps.items()}
 # Only desktop applications in our image can be targets for removal.
 BASE = frozenset(
-    {"google-chrome-stable", "firefox", "vim", "gnome-text-editor", *GROUPS["Desktop"]}
+    {"firefox", "vim", "gnome-text-editor", *GROUPS["Desktop"]}
 )
-BUNDLED = frozenset(GROUPS["Agents"])
-VENDOR = BUNDLED | {"code", "google-chrome-stable", "firefox"}
+# Chosen per desktop and fetched from their vendor there. They may not be passed
+# on with the image, so they are never in it.
+BUNDLED = frozenset({*GROUPS["Agents"], "google-chrome-stable"})
+VENDOR = BUNDLED | {"code", "firefox"}
 MAX_APPS = 64
 UBUNTU = "/etc/apt/sources.list.d/ubuntu.sources"
 APT_OPTIONS = [

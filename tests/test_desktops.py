@@ -1,5 +1,6 @@
 """Desktop provisioning crosses an explicit dashboard / Docker trust boundary."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -202,6 +203,8 @@ class EngineBoundary(unittest.TestCase):
             env = dict(
                 DESKTOP_UPDATE_APPS="1",
                 DESKTOP_APPS=json.dumps(["chatgpt", "hermes", "firefox"]),
+                # Not those of the desktop the tests run in.
+                DESKTOP_PACKAGES="[]",
             )
             installed = {
                 "chatgpt",
@@ -431,6 +434,32 @@ class EngineBoundary(unittest.TestCase):
         remove, missing = plan(["firefox", "code", "micro"], installed)
         self.assertEqual(remove, {"google-chrome-stable", "chatgpt"})
         self.assertEqual(missing, {"code", "micro"})
+        # A desktop that has Chrome keeps it: it is fetched where the image has none.
+        self.assertEqual(plan(["google-chrome-stable"], {"bash"}), (set(), {"google-chrome-stable"}))
+
+    def test_a_fresh_chrome_is_fitted_to_the_desktop_once(self):
+        from deploy.container import app_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, flags = Path(tmp) / "google-chrome", Path(tmp) / "flags.sh"
+            flags.write_text("SELKIES_CHROME_FLAGS=(--one --two)\n")
+            (Path(tmp) / "chrome").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            (Path(tmp) / "chrome").chmod(0o755)
+            launcher.write_text('#!/bin/bash\nHERE="`dirname "$0"`"\nexec -a "$0" "$HERE/chrome" "$@"\n')
+            launcher.chmod(0o755)
+            with patch.object(app_setup, "CHROME", launcher), patch.object(app_setup, "CHROME_FLAGS", flags):
+                app_setup.fit_chrome()
+                fitted = launcher.read_text()
+                app_setup.fit_chrome()
+                self.assertEqual(launcher.read_text(), fitted)
+                said = subprocess.run([launcher, "a page"], capture_output=True, text=True, check=True).stdout
+                self.assertEqual(said.split("\n"), ["--one", "--two", "a page", ""])
+                # One that Google changed is left as it is.
+                launcher.write_text("exec something else\n")
+                app_setup.fit_chrome()
+                self.assertEqual(launcher.read_text(), "exec something else\n")
+                launcher.unlink()
+                app_setup.fit_chrome()
 
 
 def asyncio_status(channel, key, request):
@@ -1293,7 +1322,11 @@ class DesktopIntegration(unittest.TestCase):
             self.post("desktops", app, 400)
         prefs = self.c.get("/api/settings").json()["desktops"]
         self.assertIn("micro", [x["id"] for x in prefs["catalog"]["entries"]])
-        self.assertIn("google-chrome-stable", prefs["catalog"]["defaults"])
+        # Offered, but not in the image and so not chosen by itself.
+        self.assertIn("firefox", prefs["catalog"]["defaults"])
+        self.assertNotIn("google-chrome-stable", prefs["catalog"]["defaults"])
+        offered = {x["id"]: x["included"] for x in prefs["catalog"]["entries"]}
+        self.assertIs(offered["google-chrome-stable"], False)
         create = dict(
             op="create",
             access="admin",

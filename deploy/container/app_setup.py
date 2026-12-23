@@ -156,6 +156,37 @@ def vendor_source(folder, name, key_url, fingerprint, url, suite):
     )
 
 
+CHROME = Path("/opt/google/chrome/google-chrome")
+CHROME_FLAGS = Path("/usr/share/selkies/google-chrome.sh")
+
+
+def fit_chrome():
+    """Have Google's launcher start Chrome with what it needs in a container.
+
+    The desktop image keeps those options in a file that the launcher reads
+    just before it starts the browser. A package from Google, new or updated,
+    comes with a launcher that does not.
+    """
+    if not CHROME.is_file() or not CHROME_FLAGS.is_file():
+        return
+    text = CHROME.read_text()
+    start = 'exec -a "$0" "$HERE/chrome" "$@"'
+    if str(CHROME_FLAGS) in text:
+        return
+    if text.count(start) != 1:
+        print("Chrome's launcher has changed. It may not start in this desktop.", flush=True)
+        return
+    new = CHROME.with_name("google-chrome.new")
+    new.write_text(
+        text.replace(
+            start,
+            f'. {CHROME_FLAGS}\nexec -a "$0" "$HERE/chrome" "${{SELKIES_CHROME_FLAGS[@]}}" "$@"',
+        )
+    )
+    new.chmod(0o755)
+    new.replace(CHROME)
+
+
 def install(missing):
     with tempfile.TemporaryDirectory(prefix="desktop-packages-", dir="/var/tmp") as tmp:
         folder = Path(tmp)
@@ -242,6 +273,8 @@ def install(missing):
                 raise ValueError("Package unavailable")
         run(*opts, "install", "--no-install-recommends", "--no-remove", "-y", *args)
         run("apt-get", "clean")
+        if "google-chrome-stable" in missing:
+            fit_chrome()
 
 
 def plan(apps, installed):

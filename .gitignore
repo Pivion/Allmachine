@@ -31,3 +31,6 @@ migration-plan.md
 .clean-test.sh
 .clean-test-down.sh
 .dev-test-*.sh
+
+# Private list of what is next. Never published.
+/agenda.md

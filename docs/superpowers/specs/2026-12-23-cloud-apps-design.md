@@ -216,6 +216,8 @@ A new feature: server 0.36.0. The client does not change. The host needs the new
 5. Chat: `chat.read`, `chat.post`, `chat.mention`.
 6. Updates and going back, guides, the agents' SKILL.md.
 
+Built so far: 1 to 5, and holding new versions back from 6. Left: the guide for people, and the release.
+
 Each step can be tried on its own. Nothing is deployed to the live server before step 3.
 
 ## Verification

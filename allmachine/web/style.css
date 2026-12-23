@@ -350,7 +350,9 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #cloudAppFields{display:grid;gap:14px}
 #cloudAppFields>div{display:grid;gap:6px}
 .app-permission{padding:10px 12px;border:1px solid var(--line);border-radius:9px}
-.app-permission small{margin-left:26px}
+.app-permission .check{align-items:flex-start}
+.app-permission input{flex:none;width:18px;height:18px;margin:2px 0 0}
+.app-permission small{margin-left:30px}
 .app-permission .app-error{color:#a3372c}
 [data-theme=dark] .app-permission .app-error{color:#ffb4a8}
 .app-risk,.app-new{display:inline-block;padding:1px 7px;border-radius:6px;font-size:11px;font-weight:650;white-space:nowrap}

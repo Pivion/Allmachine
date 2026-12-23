@@ -3092,19 +3092,25 @@ class Window(W.QWidget if W else object):
         )
         self.management_status = text("Register this machine first.", "notice")
         p.addWidget(self.management_status)
-        self.manage_save = button(
-            "Apply machine preferences", self.save_management, True
-        )
-        p.addLayout(row(self.manage_save, None))
         p.addStretch()
         self.load_management()
 
-    def load_management(self):
+    def management_choices(self):
+        """Startup, remote configuration and updates, as saved for this machine."""
         state = self.machine.get("managed", {})
         grants = state.get("grants", {})
-        self.autostart.setChecked(state.get("settings", {}).get("autostart", False))
-        self.management.setChecked(grants.get("remote_config", False))
-        self.remote_updates.setChecked(grants.get("remote_updates", False))
+        return (
+            state.get("settings", {}).get("autostart", False),
+            grants.get("remote_config", False),
+            grants.get("remote_updates", False),
+        )
+
+    def load_management(self):
+        state = self.machine.get("managed", {})
+        for control, value in zip(
+            (self.autostart, self.management, self.remote_updates), self.management_choices(), strict=True
+        ):
+            control.setChecked(value)
         self.management_status.setText(
             "Services enabled for this registration can start before sign-in."
             if state
@@ -3114,7 +3120,11 @@ class Window(W.QWidget if W else object):
         )
 
     def save_management(self):
-        if not self.machine:
+        """Part of Save preferences. Nothing is touched where nothing was changed:
+        saving turns the registration into one the dashboard's settings apply to.
+        """
+        chosen = tuple(c.isChecked() for c in (self.autostart, self.management, self.remote_updates))
+        if not self.machine or chosen == self.management_choices():
             return
         old = self.machine.get("managed", {})
         config = self.management.isChecked()
@@ -3129,6 +3139,7 @@ class Window(W.QWidget if W else object):
             "Remote configuration allows future control of this Linux account, including terminal, desktop and agent commands. Remote updates install new code from this server. Approve the selected permissions?",
         ):
             self.load_management()
+            self.report("Preferences saved, without the changes on the Machine tab.")
             return
         settings = dict(
             worker=True,
@@ -3162,7 +3173,6 @@ class Window(W.QWidget if W else object):
             if not config:
                 self.apply_folders({}, {}, {})
             self.last_sync = 0
-            self.report("Machine preferences saved.")
         except OSError as exc:
             self.failed(exc)
 
@@ -3718,7 +3728,9 @@ class Window(W.QWidget if W else object):
             self.terminal_blocker()
             or "Registered  ·  Server allows remote terminal"
         )
-        self.manage_save.setEnabled(registered and available)
+        for control in (self.autostart, self.management, self.remote_updates):
+            control.setEnabled(registered and available)
+        self.prefs_save.setEnabled(available)
         if not self.terminal:
             self.terminal_state.setText("Paused" if terminal_on else "Disabled")
         enabled = self.service_enabled("desktop")
@@ -4081,7 +4093,8 @@ class Window(W.QWidget if W else object):
             layout.setSpacing(9)
             setup(layout)
             self.pref_index[title] = tabs.addTab(panel, title)
-        p.addLayout(row(button("Save preferences", self.save_prefs, True), None))
+        self.prefs_save = button("Save preferences", self.save_prefs, True)
+        p.addLayout(row(self.prefs_save, None))
         p.addStretch()
 
     def updates_page(self, p):
@@ -4289,6 +4302,7 @@ class Window(W.QWidget if W else object):
                         f"Preferences saved. Could not remove old shortcut. {exc}", True
                     )
         self.scan()
+        self.save_management()
 
     def update_origin(self):
         return self.site.get("updates_url", self.site["url"])

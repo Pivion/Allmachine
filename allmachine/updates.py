@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.25.0"
+VERSION = "0.25.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.25.1",
+        (
+            "Preferences: Save preferences also saves the Machine tab, which had a button of its own.",
+        ),
+    ),
     (
         "0.25.0",
         (

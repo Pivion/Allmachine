@@ -51,7 +51,8 @@ function formValues(form){
 function handleForm(selector,action){
   $(selector).onsubmit=async e=>{
     e.preventDefault();
-    const form=e.currentTarget,button=form.querySelector("button:not([type=button])");
+    // The button can stand outside its form, below what else belongs to the page.
+    const form=e.currentTarget,button=e.submitter||form.querySelector("button:not([type=button])");
     button.disabled=true;
     try{await action(formValues(form));}catch(e){failure(e);}finally{button.disabled=false;}
   };
@@ -107,6 +108,7 @@ function renderAdmin(data){
   if(data.graphics)renderGraphics(data.graphics);
   editLocation(null);
   renderNfs();
+  $("#locationsNone").hidden=data.locations.length>0;
   $("#locationList").replaceChildren(...data.locations.map((loc,i)=>{
     const row=el("div",undefined,"member");
     const info=el("div",undefined,"entryInfo");

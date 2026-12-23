@@ -1089,7 +1089,7 @@ class ServiceControlsTest(unittest.TestCase):
         w = self.win
         self.accept = True
         w.remote_updates.setChecked(True)
-        w.manage_save.click()
+        w.prefs_save.click()
         from unittest.mock import Mock
 
         w.tunnels["Mounted"] = Mock()
@@ -1128,11 +1128,11 @@ class ServiceControlsTest(unittest.TestCase):
         w = self.win
         self.accept = False
         w.management.setChecked(True)
-        w.manage_save.click()
+        w.prefs_save.click()
         self.assertNotIn("managed", w.machine)
         self.accept = True
         w.management.setChecked(True)
-        w.manage_save.click()
+        w.prefs_save.click()
         self.assertTrue(w.machine["managed"]["grants"]["remote_config"])
         self.assertFalse(w.machine["managed"]["grants"]["remote_updates"])
         pending = dict(w.machine["managed"])
@@ -1144,8 +1144,43 @@ class ServiceControlsTest(unittest.TestCase):
             self.assertEqual(self.jobs[0]["timeout"], 0)
             self.assertEqual(w.machine["managed"]["applied"], 1)
         w.management.setChecked(False)
-        w.manage_save.click()
+        w.prefs_save.click()
         self.assertFalse(w.machine["managed"]["grants"]["remote_config"])
+
+    def test_one_button_saves_all_preferences(self):
+        w = self.win
+        w.refresh_controls()
+        page = w.pref_tabs.parentWidget()
+        saving = [b.text() for b in page.findChildren(linux.W.QPushButton) if "references" in b.text()]
+        self.assertEqual(saving, ["Save preferences"])
+        # What is not changed on the Machine tab is not asked about or touched.
+        before = dict(w.machine)
+        w.startup_check.setChecked(True)
+        w.prefs_save.click()
+        self.assertTrue(json.loads(w.path.read_text())["check_updates"])
+        self.assertEqual((w.machine, self.questions), (before, []))
+        # A no to more access keeps the other changes.
+        self.accept = False
+        w.startup_check.setChecked(False)
+        w.management.setChecked(True)
+        w.prefs_save.click()
+        self.assertFalse(json.loads(w.path.read_text())["check_updates"])
+        self.assertEqual((w.machine, w.management.isChecked(), len(self.questions)), (before, False, 1))
+        self.assertIn("without the changes on the Machine tab", w.notice.text())
+        # Neither is saved where one of the preferences is wrong.
+        self.accept = True
+        w.management.setChecked(True)
+        w.editor.setText("/no/such/program")
+        w.prefs_save.click()
+        self.assertEqual(w.machine, before)
+        w.editor.setText("")
+        w.prefs_save.click()
+        self.assertTrue(w.machine["managed"]["grants"]["remote_config"])
+        self.assertEqual(w.notice.text(), "Preferences saved.")
+        w.machine = {}
+        w.refresh_controls()
+        self.assertFalse(w.management.isEnabled())
+        self.assertTrue(w.prefs_save.isEnabled())
 
     def test_every_service_has_a_page_a_marker_and_a_tray_switch(self):
         w = self.win

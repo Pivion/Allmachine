@@ -325,6 +325,20 @@ test("Clients has a tab for each platform and comes back to the Linux type that 
   assert.equal(web.$("#integrationsTitle").textContent, "Configure PC");
 });
 
+test("a settings form is sent by a button outside it too", async () => {
+  const web = page("app.js", "admin.js", "desktops.js", "apps.js", "integrations.js", "settings.js");
+  const form = web.$("#generalForm"), save = web.run("el")("button", "Save");
+  Object.assign(form.elements.namedItem("server_name"), {name: "server_name", value: " Mine "});
+  form.querySelector = () => null;
+  const sent = form.onsubmit({preventDefault() {}, currentTarget: form, submitter: save});
+  assert.equal(save.disabled, true);
+  await sent;
+  assert.equal(save.disabled, false);
+  const body = web.sent.find(item => item.body).body;
+  assert.equal(body.section, "general");
+  assert.equal(body.values.server_name, "Mine");
+});
+
 test("cloud apps are switched on in Settings, with the desktops that may publish", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "apps.js", "integrations.js", "settings.js");
   const desktops = [{id: "main", name: "<b>Dev</b>"}, {id: "d1", name: "Test"}], form = web.$("#cloudAppsForm");

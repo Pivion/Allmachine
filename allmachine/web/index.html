@@ -61,110 +61,154 @@
   </nav>
   <section class="pane" id="webPane" hidden>
     <h2>Web access</h2>
-    <p>Use a hostname you control. Point your HTTPS proxy to Allmachine on port 8790 and enable WebSockets.</p>
-    <form id="networkForm" class="fields">
-      <label class="wide">Primary HTTPS address<input name="primary" required placeholder="https://work.example.com" autocapitalize="off" spellcheck="false"></label>
-      <label class="wide">Additional addresses · one per line<textarea name="aliases" rows="2" placeholder="other.example.com" autocapitalize="off" spellcheck="false"></textarea></label>
-      <small class="wide">Changing the address here updates Allmachine immediately. Configure DNS and your proxy separately. Keep the current address until you have signed in at the new one.</small>
-      <div class="wide" id="addressList"></div>
-      <h3 class="wide">Direct LAN access</h3>
-      <label class="check wide"><input name="lan_enabled" type="checkbox">Allow direct LAN access</label>
-      <label class="check wide"><input name="lan_http" type="checkbox">Also allow the unencrypted LAN dashboard on port 8790</label>
-      <small class="wide" id="lanInfo"></small>
-      <button class="primary">Save web access</button>
+    <form id="networkForm">
+      <section class="group fields">
+        <h3 class="wide">Web address</h3>
+        <p class="wide">Use a hostname you control. Point your HTTPS proxy to Allmachine on port 8790 and enable WebSockets.</p>
+        <label class="wide">Primary HTTPS address<input name="primary" required placeholder="https://work.example.com" autocapitalize="off" spellcheck="false"></label>
+        <label class="wide">Additional addresses · one per line<textarea name="aliases" rows="2" placeholder="other.example.com" autocapitalize="off" spellcheck="false"></textarea></label>
+        <small class="wide">Changing the address here updates Allmachine immediately. Configure DNS and your proxy separately. Keep the current address until you have signed in at the new one.</small>
+        <div class="wide" id="addressList"></div>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Direct LAN access</h3>
+        <label class="check wide"><input name="lan_enabled" type="checkbox">Allow direct LAN access</label>
+        <label class="check wide"><input name="lan_http" type="checkbox">Also allow the unencrypted LAN dashboard on port 8790</label>
+        <small class="wide" id="lanInfo"></small>
+      </section>
+      <div class="savebar"><button class="primary">Save web access</button></div>
     </form>
   </section>
   <section class="pane" id="generalPane" hidden>
     <h2>General</h2>
-    <form id="generalForm" class="fields">
-      <label>Server name<input name="server_name" required maxlength="128"></label>
-      <label>New session length in hours<input name="session_hours" type="number" min="1" max="168" required></label>
-      <label>Recent jobs to show<input name="history_limit" type="number" min="5" max="100" required></label>
-      <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
-      <label>Shared cloud desktop<select name="desktop_access"></select></label>
-      <label>Agent command access<select name="command_access"></select></label>
-      <label>Download clients<select name="client_access"></select></label>
-      <label>Mount folders through Allmachine<select name="share_access"></select></label>
-      <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
-      <label>Open client desktops<select name="remote_access"></select></label>
-      <label>Open client terminals<select name="terminal_access"></select></label>
-      <label>Port tunnels<select name="tunnel_access"></select></label>
-      <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
-      <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
-      <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
-      <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
-      <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
-      <label class="wide check"><input name="renew_launchers" type="checkbox">Allow client sign-in renewal and saved sessions</label>
-      <label>Keep saved sign-ins while offline (days)<input name="launcher_days" type="number" min="1" max="365" required></label>
-      <small class="wide">Clients renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
-      <label class="wide check"><input name="updates" type="checkbox">Offer Linux client updates from this server</label>
-      <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
-      <button class="primary">Save general settings</button>
+    <form id="generalForm">
+      <section class="group fields">
+        <h3 class="wide">Server</h3>
+        <label>Server name<input name="server_name" required maxlength="128"></label>
+        <label>Recent jobs to show<input name="history_limit" type="number" min="5" max="100" required></label>
+        <label>Mark offline after seconds<input name="offline_seconds" type="number" min="10" max="300" required></label>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Sign-in</h3>
+        <label>New session length in hours<input name="session_hours" type="number" min="1" max="168" required></label>
+        <label>Keep saved sign-ins while offline (days)<input name="launcher_days" type="number" min="1" max="365" required></label>
+        <label class="wide check"><input name="renew_launchers" type="checkbox">Allow client sign-in renewal and saved sessions</label>
+        <small class="wide">Clients renew every 15 minutes. Turning this off revokes saved sign-ins and disconnects their folders. Browser sessions keep their own timeout.</small>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Shared cloud desktop</h3>
+        <label>Who may open it<select name="desktop_access"></select></label>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Agent commands</h3>
+        <label>Who may use them<select name="command_access"></select></label>
+        <label class="wide check"><input name="agent_commands" type="checkbox">Allow server agents to run commands on work-enabled machines</label>
+        <label class="wide check"><input name="agent_context" type="checkbox">Allow desktop tools to read live server, storage, machine and job information</label>
+        <small class="wide">Commands run as the Linux user on each work-enabled PC. To allow commands, grant command access to everyone who can open the shared desktop. Each PC controls work and remote desktop independently.</small>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Shared folders</h3>
+        <label>Mount folders through Allmachine<select name="share_access"></select></label>
+        <small class="wide">Grants read and write access to server storage and folders shared by PCs. Also allows sharing a local folder from a registered PC. Requires client access and HTTPS. Disabling this closes active tunnels.</small>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Remote access to computers</h3>
+        <label>Open client desktops<select name="remote_access"></select></label>
+        <label>Open client terminals<select name="terminal_access"></select></label>
+      </section>
+      <section class="group fields">
+        <h3 class="wide">Clients</h3>
+        <label>Download clients<select name="client_access"></select></label>
+        <label>Address for new downloads<select name="client_address"><option value="current">Current browser address</option><option value="primary">Primary web address</option></select></label>
+        <label class="wide check"><input name="updates" type="checkbox">Offer Linux client updates from this server</label>
+        <small class="wide">The update feed contains only public client code. Desktop users share the same windows and signed-in agents.</small>
+      </section>
     </form>
-    <h3>Port tunnels by computer</h3>
-    <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
-    <p id="tunnelMachinesNone">No connected computer has port tunnels on or allows remote configuration.</p>
-    <div id="tunnelMachines"></div>
-    <h3>Open port tunnels</h3>
-    <p id="tunnelNone">None. A tunnel is open while a computer takes a published port, or while an <code>allmachine tunnel</code> command runs in a cloud desktop.</p>
-    <div id="tunnelList" class="controls"></div>
+    <section class="group" id="tunnelSettings">
+      <h3>Port tunnels</h3>
+      <div class="fields">
+        <label>Who may use them<select name="tunnel_access" form="generalForm"></select></label>
+        <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
+      </div>
+      <h4>By computer</h4>
+      <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
+      <p id="tunnelMachinesNone">No connected computer has port tunnels on or allows remote configuration.</p>
+      <div id="tunnelMachines"></div>
+      <h4>Open now</h4>
+      <p id="tunnelNone">None. A tunnel is open while a computer takes a published port, or while an <code>allmachine tunnel</code> command runs in a cloud desktop.</p>
+      <div id="tunnelList" class="controls"></div>
+    </section>
+    <div class="savebar"><button class="primary" form="generalForm">Save general settings</button></div>
   </section>
   <section class="pane" id="devicePane" hidden>
-    <h2>Desktop connection</h2>
-    <p>Choose how this browser opens cloud desktops. Direct LAN sends video and input straight to the server. It needs a separate sign-in on the local address.</p>
-    <label>Preferred route<select id="route"><option value="site">Use the current site</option><option value="direct">Prefer direct LAN</option></select></label>
-    <div id="certInfo">
-      <p>For the first connection, verify the local certificate using this fingerprint from a trusted HTTPS session. Your browser may require you to trust the certificate on this machine.</p>
-      <small>SHA-256 certificate fingerprint</small><code id="fingerprint"></code>
-      <div class="controls"><a href="/api/certificate" download>Download LAN certificate</a><a id="openDirect" target="_blank" rel="noopener noreferrer">Open over LAN ↗</a></div>
-    </div>
-    <p id="routeHint"></p>
+    <h2>This browser</h2>
+    <section class="group">
+      <h3>Desktop connection</h3>
+      <p>Choose how this browser opens cloud desktops. Direct LAN sends video and input straight to the server. It needs a separate sign-in on the local address.</p>
+      <label>Preferred route<select id="route"><option value="site">Use the current site</option><option value="direct">Prefer direct LAN</option></select></label>
+      <div id="certInfo">
+        <p>For the first connection, verify the local certificate using this fingerprint from a trusted HTTPS session. Your browser may require you to trust the certificate on this machine.</p>
+        <small>SHA-256 certificate fingerprint</small><code id="fingerprint"></code>
+        <div class="controls"><a href="/api/certificate" download>Download LAN certificate</a><a id="openDirect" target="_blank" rel="noopener noreferrer">Open over LAN ↗</a></div>
+      </div>
+      <p id="routeHint"></p>
+    </section>
   </section>
   <section class="pane" id="graphicsPane" hidden>
     <h2>Server graphics</h2>
-    <p>These settings apply to the default desktop. For other desktops, use Edit on the desktop’s card on the home page.</p>
-    <form id="graphicsForm" class="fields">
-      <label class="wide">GPU device<select name="node" required></select></label>
-      <label class="check wide"><input name="render" type="checkbox">Accelerate desktop rendering</label>
-      <small id="rendererStatus" class="wide"></small>
-      <label class="check wide"><input name="encode" type="checkbox">Use hardware video encoding</label>
-      <small id="encoderStatus" class="wide"></small>
-      <small class="wide">Applying changes recreates the default cloud desktop and closes its windows. The home folder is preserved. Save your work first.</small>
-      <button class="primary">Apply and restart</button>
-      <button type="button" id="refreshGraphics">Refresh status</button>
-    </form>
-    <div id="noGraphics" hidden>
-      <h3>Software rendering and encoding</h3>
-      <p>Docker has no GPU attached. For an Intel or AMD GPU, check the render node on the Docker host with <code>ls /dev/dri/renderD*</code>.</p>
-    </div>
-    <details id="gpuMapping">
-      <summary>Attach a GPU in Docker</summary>
-      <form class="fields" id="mapGraphics">
-        <label class="wide">Host render node<input name="device" required value="/dev/dri/renderD128" pattern="/dev/dri/renderD[0-9]{3}"></label>
-        <small class="wide">List the render device in GPU_DEVICES on the container (in the older two-service layout, merge the device mapping into compose.override.yaml). Run <code>docker compose up -d</code> on the host. The first mapped GPU is used automatically on a new installation.</small>
-        <button>Download GPU mapping</button>
+    <section class="group">
+      <h3>Default cloud desktop</h3>
+      <p>These settings apply to the default desktop. For other desktops, use Edit on the desktop’s card on the home page.</p>
+      <form id="graphicsForm" class="fields">
+        <label class="wide">GPU device<select name="node" required></select></label>
+        <label class="check wide"><input name="render" type="checkbox">Accelerate desktop rendering</label>
+        <small id="rendererStatus" class="wide"></small>
+        <label class="check wide"><input name="encode" type="checkbox">Use hardware video encoding</label>
+        <small id="encoderStatus" class="wide"></small>
+        <small class="wide">Applying changes recreates the default cloud desktop and closes its windows. The home folder is preserved. Save your work first.</small>
+        <button class="primary">Apply and restart</button>
+        <button type="button" id="refreshGraphics">Refresh status</button>
       </form>
-    </details>
+      <div id="noGraphics" hidden>
+        <h3>Software rendering and encoding</h3>
+        <p>Docker has no GPU attached. For an Intel or AMD GPU, check the render node on the Docker host with <code>ls /dev/dri/renderD*</code>.</p>
+      </div>
+    </section>
+    <section class="group">
+      <details id="gpuMapping">
+        <summary>Attach a GPU in Docker</summary>
+        <form class="fields" id="mapGraphics">
+          <label class="wide">Host render node<input name="device" required value="/dev/dri/renderD128" pattern="/dev/dri/renderD[0-9]{3}"></label>
+          <small class="wide">List the render device in GPU_DEVICES on the container (in the older two-service layout, merge the device mapping into compose.override.yaml). Run <code>docker compose up -d</code> on the host. The first mapped GPU is used automatically on a new installation.</small>
+          <button>Download GPU mapping</button>
+        </form>
+      </details>
+    </section>
   </section>
   <section class="pane" id="hostPane" hidden>
     <h2>Docker host</h2>
     <p>Generate settings for the next container start. Docker manages network bindings, mounted folders and additional file permissions on the host.</p>
-    <form id="hostForm" class="fields">
-      <label>LAN IPv4 address (optional)<input name="lan_ip" placeholder="192.168.1.20"></label>
-      <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
-      <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
-      <label>Bind address without LAN<input name="bind_address" required></label>
-      <small class="wide">Put these settings into the container’s environment in compose.yaml (or into .env in the older two-service layout), then run docker compose up -d. Changing the LAN IP generates a new certificate. Apps are chosen per cloud desktop under Home → Cloud desktops.</small>
-      <button class="primary">Download settings</button>
-    </form>
-    <h3>Attach a host folder</h3>
-    <form id="bindForm" class="fields">
-      <label>Type<select name="kind"><option value="local">Server folder</option><option value="nas">Mapped folder</option></select></label>
-      <label>Location ID<input name="id" required pattern="[a-zA-Z0-9_]+" placeholder="media"></label>
-      <label class="wide">Absolute folder on Docker host<input name="path" required placeholder="/srv/projects"></label>
-      <small class="wide">Only share project directories. Everyone with desktop access can open any attached folder. Merge the mapping into compose.override.yaml, run docker compose up -d, then add it under Storage.</small>
-      <button>Download volume mapping</button>
-    </form>
+    <section class="group">
+      <h3>Network and file access</h3>
+      <form id="hostForm" class="fields">
+        <label>LAN IPv4 address (optional)<input name="lan_ip" placeholder="192.168.1.20"></label>
+        <label>LAN HTTPS port<input type="number" name="lan_port" required min="1" max="65535"></label>
+        <label>Project group ID<input type="number" name="project_gid" required min="1" max="2147483647"></label>
+        <label>Bind address without LAN<input name="bind_address" required></label>
+        <small class="wide">Put these settings into the container’s environment in compose.yaml (or into .env in the older two-service layout), then run docker compose up -d. Changing the LAN IP generates a new certificate. Apps are chosen per cloud desktop under Home → Cloud desktops.</small>
+        <button class="primary">Download settings</button>
+      </form>
+    </section>
+    <section class="group">
+      <h3>Attach a host folder</h3>
+      <form id="bindForm" class="fields">
+        <label>Type<select name="kind"><option value="local">Server folder</option><option value="nas">Mapped folder</option></select></label>
+        <label>Location ID<input name="id" required pattern="[a-zA-Z0-9_]+" placeholder="media"></label>
+        <label class="wide">Absolute folder on Docker host<input name="path" required placeholder="/srv/projects"></label>
+        <small class="wide">Only share project directories. Everyone with desktop access can open any attached folder. Merge the mapping into compose.override.yaml, run docker compose up -d, then add it under Storage.</small>
+        <button>Download volume mapping</button>
+      </form>
+    </section>
   </section>
   <section class="pane" id="integrationsPane" hidden>
     <h2>Integrations</h2>
@@ -173,10 +217,12 @@
       <button type="button" role="tab" id="proxmoxTab" aria-controls="proxmoxPanel" aria-selected="true">Proxmox</button>
     </div>
     <div id="proxmoxPanel" role="tabpanel" aria-labelledby="proxmoxTab">
+    <section class="group">
     <h3>Proxmox hosts</h3>
     <p>Connect a Proxmox VE host or cluster so that agents in chosen cloud desktops can create and look after virtual machines and containers with <code>allmachine vm</code>. Add as many hosts as you have; each has its own token, limits and permissions.</p>
     <div id="proxmoxHosts" class="controls"></div>
-    <form id="proxmoxForm" class="fields" hidden>
+    </section>
+    <form id="proxmoxForm" class="group fields" hidden>
       <h3 class="wide" id="proxmoxTitle"></h3>
       <label>Name<input name="name" required pattern="[a-z0-9]([a-z0-9\-]{0,30}[a-z0-9])?" maxlength="32" placeholder="homelab" autocapitalize="off" spellcheck="false"></label>
       <label>Proxmox address<input name="url" required placeholder="https://pve.example.lan:8006" autocapitalize="off" spellcheck="false"></label>
@@ -194,7 +240,7 @@
       <small class="wide">Create a token for a dedicated Proxmox user with privilege separation, and give it a role only on the pool or path it should reach. What the token cannot do in Proxmox, nothing here can do either. Guests created here get the tag <code>allmachine</code>.</small>
       <div class="controls wide"><button class="primary">Save and connect</button><button type="button" id="proxmoxDisconnect">Disconnect this host</button></div>
     </form>
-    <div id="proxmoxAccess" hidden>
+    <div id="proxmoxAccess" class="group" hidden>
       <h3 id="proxmoxAccessTitle">What each cloud desktop may do</h3>
       <p>Nothing is allowed until you tick it. Giving a desktop more asks for your password. Anyone who can open that desktop, and every program in it, can then do the same.</p>
       <div id="proxmoxGrants"></div>
@@ -204,7 +250,7 @@
   <section class="pane" id="experimentalPane" hidden>
     <h2>Experimental features</h2>
     <p>Not finished yet, and off unless you switch them on. They can change or go away.</p>
-    <form id="cloudAppsForm" class="fields">
+    <form id="cloudAppsForm" class="group fields">
       <h3 class="wide">Cloud apps</h3>
       <label class="wide check"><input name="enabled" type="checkbox">Switch on cloud apps</label>
       <small class="wide">Agents in the desktops you tick can publish small web apps with <code>allmachine app</code>. Each app runs in a container of its own, without network access and without your files. A new app does not run until you start it on the home page. Switching this off stops all of them.</small>
@@ -217,47 +263,63 @@
   <section class="pane" id="myAccount" hidden>
     <h2>My account</h2>
     <strong id="account"></strong>
-    <form id="passwordForm" method="post">
-      <label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
-      <label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
-      <button>Change password</button>
-    </form>
-    <h3>Saved client sign-ins</h3>
-    <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and agent command permissions stay separate.</p>
-    <div id="savedSessions"></div>
+    <section class="group">
+      <h3>Password</h3>
+      <form id="passwordForm" method="post">
+        <label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
+        <label>New password<input type="password" name="password" minlength="12" maxlength="256" required autocomplete="new-password"></label>
+        <button>Change password</button>
+      </form>
+    </section>
+    <section class="group">
+      <h3>Saved client sign-ins</h3>
+      <p>Revoke a sign-in to disconnect its folders and require a new login. Machine registrations and agent command permissions stay separate.</p>
+      <div id="savedSessions"></div>
+    </section>
   </section>
   <section class="pane" id="storagePane" hidden>
     <h2>Project storage</h2>
     <p>Use <strong>Projects</strong> on the desktop to open the default location, or <strong>All storage folders</strong> to see every connection. Removing a location keeps its files on disk.</p>
-    <div id="locationList"></div>
-    <h3 id="locationTitle">Add location</h3>
-    <label>Location name<input id="locationName" maxlength="64" placeholder="Game projects"></label>
-    <div id="changeStorage"></div>
-    <div><button id="applyStorage" class="primary">Add location</button> <button id="cancelLocation" hidden>Cancel</button></div>
-    <div id="nfsPane" hidden>
-      <h3>NFS shares</h3>
-      <p id="nfsNote"></p>
-      <div id="nfsList"></div>
-      <form id="nfsForm" class="fields" hidden>
-        <label>Name<input name="id" required pattern="[a-z0-9][a-z0-9-]{0,30}" maxlength="31" placeholder="media" spellcheck="false" autocapitalize="off"></label>
-        <label>NAS server<input name="server" required maxlength="253" placeholder="nas.lan or 192.168.1.10" spellcheck="false" autocapitalize="off"></label>
-        <label class="wide">Export path<input name="export" required maxlength="512" placeholder="/tank/projects" spellcheck="false" autocapitalize="off"></label>
-        <small class="wide">Docker mounts the export with NFS version 4. The export must allow this server’s address; shares that need a password are mapped in on the host instead. The dashboard restarts for a few seconds to attach it. Then add a location above and choose it under Mapped folder.</small>
-        <button class="primary">Attach NFS share</button>
-      </form>
-    </div>
+    <section class="group">
+      <h3>Locations</h3>
+      <div id="locationList"></div>
+      <p id="locationsNone" hidden>None yet. Add one below to keep projects on this server.</p>
+    </section>
+    <section class="group">
+      <h3 id="locationTitle">Add location</h3>
+      <label>Location name<input id="locationName" maxlength="64" placeholder="Game projects"></label>
+      <div id="changeStorage"></div>
+      <div><button id="applyStorage" class="primary">Add location</button> <button id="cancelLocation" hidden>Cancel</button></div>
+    </section>
+    <section class="group" id="nfsPane" hidden>
+        <h3>NFS shares</h3>
+        <p id="nfsNote"></p>
+        <div id="nfsList"></div>
+        <form id="nfsForm" class="fields" hidden>
+          <label>Name<input name="id" required pattern="[a-z0-9][a-z0-9-]{0,30}" maxlength="31" placeholder="media" spellcheck="false" autocapitalize="off"></label>
+          <label>NAS server<input name="server" required maxlength="253" placeholder="nas.lan or 192.168.1.10" spellcheck="false" autocapitalize="off"></label>
+          <label class="wide">Export path<input name="export" required maxlength="512" placeholder="/tank/projects" spellcheck="false" autocapitalize="off"></label>
+          <small class="wide">Docker mounts the export with NFS version 4. The export must allow this server’s address; shares that need a password are mapped in on the host instead. The dashboard restarts for a few seconds to attach it. Then add a location above and choose it under Mapped folder.</small>
+          <button class="primary">Attach NFS share</button>
+        </form>
+    </section>
   </section>
   <section class="pane" id="users" hidden>
     <h2>Users</h2>
     <p>Viewers see project names and job status. Operator permissions for agent commands and the shared desktop are set under General. Admins can also manage users and storage.</p>
-    <div id="members"></div>
-    <h3>Add user</h3>
-    <form id="addUser" method="post">
-      <label>Username<input name="name" required minlength="2" maxlength="40" autocomplete="off"></label>
-      <label>Initial password<input name="password" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
-      <label>Access<select name="role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="admin">Admin</option></select></label>
-      <button class="primary">Add user</button>
-    </form>
+    <section class="group">
+      <h3>People</h3>
+      <div id="members"></div>
+    </section>
+    <section class="group">
+      <h3>Add user</h3>
+      <form id="addUser" method="post">
+        <label>Username<input name="name" required minlength="2" maxlength="40" autocomplete="off"></label>
+        <label>Initial password<input name="password" required type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+        <label>Access<select name="role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="admin">Admin</option></select></label>
+        <button class="primary">Add user</button>
+      </form>
+    </section>
   </section>
 </main>
 <dialog id="askDialog" aria-labelledby="askTitle" aria-describedby="askText">

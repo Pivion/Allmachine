@@ -373,3 +373,32 @@ test("keys choose a name, and Enter sends once there is nothing to choose", asyn
   await web.poll([], "website");
   assert.deepEqual(entry.names(), []);
 });
+
+test("a working agent shows what it does, for how long and what it did", async () => {
+  const work = more => ({seconds: 154, now: ["editing", "chat.js"], steps: [["reading", "<b>.js"], ["testing", ""], ["editing", "chat.js"]], count: 12, ...more});
+  const web = await open([agent({state: "working", work: work()}), agent({name: "old", state: "working"}), agent({name: "rests"})]);
+  const box = () => web.rows()[0].querySelector(".agent-work");
+  assert.equal(box().querySelector(".agent-now").textContent, "Editing chat.js");
+  assert.equal(box().querySelector(".agent-time").textContent, "2m 34s");
+  assert.equal(box().querySelector(".agent-count").textContent, "12 steps");
+  assert.deepEqual(box().querySelectorAll("li").map(node => node.textContent), ["9 earlier", "Read <b>.js", "Ran tests", "Edited chat.js"]);
+  // One that does not tell, and one that does nothing.
+  assert.equal(web.rows()[1].querySelector(".agent-work").hidden, true);
+  assert.equal(web.rows()[2].querySelector(".agent-work"), null);
+  // News of it goes into the row that is there, which stays unfolded.
+  const row = web.rows()[0];
+  box().open = true;
+  box().ontoggle();
+  const others = [agent({name: "old", state: "working"}), agent({name: "rests"})];
+  await web.poll([agent({state: "working", work: work({now: ["cooking", ""], seconds: 3700, count: 1, steps: []})}), ...others]);
+  assert.equal(web.rows()[0], row);
+  assert.equal(box().querySelector(".agent-now").textContent, "Working");
+  assert.equal(box().querySelector(".agent-time").textContent, "1h 01m");
+  assert.equal(box().querySelector(".agent-count").textContent, "1 step");
+  // Also when the rows are drawn anew.
+  await web.poll([agent({state: "working", work: work()})]);
+  assert.notEqual(web.rows()[0], row);
+  assert.equal(box().open, true);
+  await web.poll([agent()]);
+  assert.equal(box(), null);
+});

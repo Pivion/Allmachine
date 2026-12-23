@@ -553,6 +553,83 @@ def _chat_parsed(lines):
             yield record
 
 
+CHAT_STEPS = 8  # steps of a run that are shown, the newest
+
+# What a command is for, by its first words. Anything else is only "running".
+_CHAT_TESTS = re.compile(
+    r"\b(pytest|unittest|ctest|jest|vitest|tox)\b|\bnode\b.* --test\b"
+    r"|\b(npm|pnpm|yarn|cargo|go|make|dotnet|gradle|mvn)( run)? (test|check)\b"
+)
+_CHAT_SEARCH = re.compile(r"(rg|grep|find|fd|ls|tree|git grep)\b")
+_CHAT_READ = re.compile(r"(cat|head|tail|nl|wc|less|sed -n)\b")
+
+
+def _chat_command_step(command):
+    """A command as a step. Its words stay here: they can hold what is private."""
+    if isinstance(command, list):
+        command = " ".join(map(str, command))
+    text = command if isinstance(command, str) else ""
+    # What a shell was started for, and where.
+    text = re.sub(r"^\S*\b(ba|z)?sh -l?c\s+['\"]?", "", text.strip())
+    text = re.sub(r"^cd \S+\s*(&&|;)\s*", "", text)
+    if _CHAT_TESTS.search(text):
+        return "testing", ""
+    if _CHAT_SEARCH.match(text):
+        return "searching", ""
+    return ("reading" if _CHAT_READ.match(text) else "running"), ""
+
+
+def _chat_file_step(kind, path):
+    """A step with a file: its bare name, as whoever reads the chat sees it."""
+    name = re.split(r"[/\\]", path)[-1] if isinstance(path, str) else ""
+    name = "".join(c for c in name if c.isprintable()).strip()
+    return kind, name[:80].strip()
+
+
+class _ChatWork:
+    """What a run is doing, for the people in the group: kinds of steps and names
+    of files, never a command, a text or what came out.
+
+    The run's own thread adds what the agent prints; the reporting one reads
+    what it writes to its session file. Neither changes what the other reads.
+    """
+
+    def __init__(self, agent=None, session=None, size=0, now=("thinking", "")):
+        self.agent, self.session, self.size = agent, session, size
+        self.path = None
+        self.began = time.monotonic()
+        self.now, self.steps, self.count = now, (), 0
+
+    def add(self, record):
+        for kind, name in self.agent.steps(record):
+            self.now = (kind, name)
+            if kind not in ("thinking", "writing"):
+                self.count += 1
+                self.steps = (*self.steps, (kind, name))[-CHAT_STEPS:]
+
+    def look(self):
+        """Read what the session's file has more, where the agent prints no steps."""
+        if not self.agent or self.agent.prints or not self.session:
+            return
+        self.path = self.path or self.agent.file(self.session)
+        if not self.path:
+            return
+        with suppress(OSError), open(self.path, "rb") as file:
+            file.seek(self.size)
+            for line in file:
+                if not line.endswith(b"\n"):
+                    break  # The rest of it is being written.
+                self.size += len(line)
+                for record in _chat_parsed([line.decode("utf-8", "replace")]):
+                    self.add(record)
+
+    def told(self):
+        return dict(
+            seconds=int(time.monotonic() - self.began), now=list(self.now),
+            steps=[list(step) for step in self.steps], count=self.count,
+        )  # fmt: skip
+
+
 class _ChatAgent:
     """What the two agents have in common: a command and a folder of session files.
 
@@ -561,6 +638,7 @@ class _ChatAgent:
     """
 
     held = None  # what it says where it refuses a session that its app has open
+    prints = False  # it prints its steps while it runs; else its session's file tells them
 
     def __init__(self, command, model, root):
         self.command, self.model, self.root = list(command), model, root
@@ -617,6 +695,38 @@ class ClaudeSessions(_ChatAgent):
         root = os.environ.get("CLAUDE_CONFIG_DIR") if home is None else None
         root = Path(root) if root else Path(home or Path.home()) / ".claude"
         return model, root / "projects"
+
+    # What its tools are for. Others are only "using" one, as their names can tell more.
+    tools = dict(
+        Read="reading", Edit="editing", MultiEdit="editing", Write="editing", NotebookEdit="editing",
+        Grep="searching", Glob="searching", LS="searching", ToolSearch="searching",
+        WebSearch="browsing", WebFetch="browsing", Agent="delegating", Task="delegating",
+    )  # fmt: skip
+
+    def steps(self, record):
+        """What a record of the session's file says that the agent does."""
+        message = record.get("message")
+        if record.get("isSidechain") or not isinstance(message, dict):
+            return
+        blocks = message.get("content")
+        for block in blocks if isinstance(blocks, list) else ():
+            kind = block.get("type") if isinstance(block, dict) else None
+            if record.get("type") == "user" and kind == "tool_result":
+                yield "thinking", ""
+            elif record.get("type") != "assistant":
+                continue
+            elif kind == "thinking":
+                yield "thinking", ""
+            elif kind == "text":
+                yield "writing", ""
+            elif kind == "tool_use":
+                given = block.get("input") if isinstance(block.get("input"), dict) else {}
+                if block.get("name") in ("Bash", "PowerShell"):
+                    yield _chat_command_step(given.get("command"))
+                    continue
+                what = self.tools.get(str(block.get("name")), "using")
+                path = given.get("file_path") or given.get("notebook_path")
+                yield _chat_file_step(what, path) if what in ("reading", "editing") else (what, "")
 
     def turn(self, session, group):
         if session:
@@ -913,6 +1023,7 @@ class CodexSessions(_ChatAgent):
 
     kind = "codex"
     held = "already has an active writer"
+    prints = True
     pattern = "**/*{}.jsonl"
     values = frozenset(
         "-m --model -c --config -s --sandbox -p --profile -C --cd --add-dir -a "
@@ -934,6 +1045,27 @@ class CodexSessions(_ChatAgent):
         root = os.environ.get("CODEX_HOME") if home is None else None
         root = Path(root) if root else Path(home or Path.home()) / ".codex"
         return model, root / "sessions"
+
+    def steps(self, event):
+        """What a printed event says that the agent does."""
+        item = event.get("item")
+        if event.get("type") not in ("item.started", "item.completed") or not isinstance(item, dict):
+            return
+        what, begins = item.get("type"), event["type"] == "item.started"
+        if what == "agent_message":
+            yield "writing", ""
+        elif what == "file_change" and not begins:
+            # Said once it is done, whether or not it was announced.
+            changes = item.get("changes")
+            for change in changes if isinstance(changes, list) else ():
+                if isinstance(change, dict):
+                    yield _chat_file_step("editing", change.get("path"))
+        elif what == "command_execution" and begins:
+            yield _chat_command_step(item.get("command"))
+        elif what in ("mcp_tool_call", "web_search", "collab_tool_call") and begins:
+            yield dict(web_search="browsing", collab_tool_call="delegating").get(what, "using"), ""
+        else:
+            yield "thinking", ""
 
     def turn(self, session, group):
         if session:
@@ -1984,7 +2116,7 @@ class ChatResponder:
 
     activity says what goes on, by group: "working", or "waiting" while the
     session is in use in the app. It is replaced and never changed, so another
-    thread may read it at any time.
+    thread may read it at any time. work is what the one run there is does.
 
     Such a thread, beat, tells the server every few seconds what goes on, also
     during a run, and is given what a person asked for. It opens a session by
@@ -1999,6 +2131,8 @@ class ChatResponder:
         self.agent = chat_agent(command)
         self.home = Path.cwd()
         self.activity = {}
+        self.work = None  # (group, _ChatWork) during a run
+        self.unworked = None  # when a server took a report only without it
         self.waiting = []  # (message, when it arrived)
         self.mentioned = {}  # group: when anyone was last mentioned there
         self.heard = {}  # group: the newest message that was taken in
@@ -2091,8 +2225,16 @@ class ChatResponder:
             op="responder", groups=groups, agent=kind, sessions=known,
             app=bool(kind) and not _chat_no_app(kind), activity={**queued, **self.activity}, **{"as": self.name},
         )  # fmt: skip
+        work = self._work(body["activity"])
         try:
-            reply = self.ask(body)
+            try:
+                reply = self.ask({**body, **work})
+            except ValueError:
+                if not work:
+                    raise
+                # An older server knows nothing of it, but takes the rest.
+                reply = self.ask(body)
+                self.unworked = self.now()
         except (OSError, ValueError) as exc:
             return "away" if isinstance(exc, OSError) else "refused", f"The server took no report: {exc}"
         asked = reply.get("requests") if isinstance(reply, dict) else None
@@ -2103,6 +2245,18 @@ class ChatResponder:
             elif isinstance(group, str) and request.get("op") == "open":
                 self._open(group, records.get(group))
         return None, None
+
+    def _work(self, activity):
+        """What the run is doing, as a part of a report that says this of each group."""
+        running = self.work
+        if not running or (self.unworked and 0 <= self.now() - self.unworked < CHAT_REFUSED):
+            return {}
+        group, work = running
+        if activity.get(group) != "working":
+            return {}  # It began, or ended, just now.
+        with suppress(Exception):  # Without it the report is still worth sending.
+            work.look()
+        return dict(work={group: work.told()})
 
     def _open(self, group, record):
         """Open a group's session in the agent's app, unless it is at work for the chat."""
@@ -2745,6 +2899,7 @@ class ChatResponder:
         if noted:
             prompt += CHAT_NOTE_MORE + "\n".join(f"| {line}" for line in noted.splitlines())
         self.started.append(time.monotonic())
+        self.work = group, _ChatWork(now=("noting", ""))
         self._doing(group, "working")
         try:
             output, status = _chat_output(
@@ -2760,6 +2915,7 @@ class ChatResponder:
             return CHAT_NO_NOTE
         finally:
             self._doing(group)
+            self.work = None
         text = _chat_text(self.agent.read(output)[1]).strip()
         if status != 0 or not text:
             return CHAT_NO_NOTE
@@ -2860,6 +3016,7 @@ class ChatResponder:
         group = message["group"]
         self.started.append(time.monotonic())
         self.out(f"[{group}] {self._who(message)} mentioned @{self.name}: starting.")
+        self.work = group, _ChatWork(self.agent, run.record and run.record["id"], run.size)
         self._doing(group, "working")
         self.untaken.pop(group, None)
         self._keep(run)
@@ -2876,6 +3033,7 @@ class ChatResponder:
             raise
         finally:
             self._doing(group)
+            self.work = None
         return self._outcome(run)
 
     def _prepare(self, message, old):
@@ -2959,7 +3117,12 @@ class ChatResponder:
                     record.pop(key, None)
                 self._keep(run)
 
+        work = self.work[1]
+
         def seen(line):
+            if agent and agent.prints:
+                for event in _chat_parsed([line]):
+                    work.add(event)
             # Codex says its session's ID first. A run that never ends has one too.
             if record and not record["id"]:
                 record["id"], _ = agent.read(line)
@@ -2980,6 +3143,7 @@ class ChatResponder:
         )
         run.output = agent.read(output)[1] if agent else output
         if run.status and trouble and agent.held in "".join(trouble):
+            work.now = ("app", "")
             run.state, said = self._hand_over(run, until)
             if run.state in ("answered", "interrupted"):
                 run.output = said

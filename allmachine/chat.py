@@ -37,6 +37,39 @@ FORGET = 3600
 WAIT = 30  # seconds a request waits to be fetched, and is then said to be missed
 NAMES = 16  # responders of one origin
 LISTED = 1000  # groups a report can name in one field
+STEPS = 8  # steps of a run that a report can name
+# What a run can be said to do. A step has no more than this and a file's name, so
+# that no command, text or output gets to those who read the group.
+DOING = frozenset(
+    "thinking writing reading editing searching testing running browsing "
+    "delegating using noting app".split()
+)
+
+
+def step(value):
+    """Whether a responder may say that its agent does this."""
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[0], str)
+        and value[0] in DOING
+        and isinstance(value[1], str)
+        and len(value[1]) <= 80
+        and (not value[1] or (value[1].isprintable() and not set(value[1]) & {"/", "\\"}))
+    )
+
+
+def working(value):
+    """Whether this describes a run: since when, its step now and the ones before."""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"seconds", "now", "steps", "count"}
+        and all(type(value[key]) is int and 0 <= value[key] < 10**7 for key in ("seconds", "count"))
+        and step(value["now"])
+        and isinstance(value["steps"], list)
+        and len(value["steps"]) <= STEPS
+        and all(map(step, value["steps"]))
+    )
 
 
 class Chat:
@@ -186,13 +219,14 @@ class Chat:
         """Keep what a responder says it is doing; give it what was asked of it."""
         # What carried the request here says where to, and is no part of the report.
         carried = ("action", "desktop_id") if kind == "desktop" else ("machine",)
-        known = {"op", "as", "groups", "agent", "sessions", "app", "activity", *carried}
+        known = {"op", "as", "groups", "agent", "sessions", "app", "activity", "work", *carried}
         # Nothing unknown is let in, so that a session ID cannot slip in later.
         if set(body) - known:
             raise HTTPException(400, "Unknown field in a responder's report.")
         name, agent = body.get("as"), body.get("agent")
         groups, sessions = body.get("groups"), body.get("sessions", [])
         app, activity = body.get("app", False), body.get("activity", {})
+        work = body.get("work", {})
         # As a responder's own command demands. It is part of a command the page shows.
         if not isinstance(name, str) or not re.fullmatch(rf"[A-Za-z0-9_.-]{{1,{NAME}}}", name):
             raise HTTPException(400, f"A responder's name has letters, digits, _ . and - only, up to {NAME}.")
@@ -211,6 +245,9 @@ class Chat:
             or len(activity) > LISTED
             or not all(map(label, activity))
             or any(state not in ("working", "waiting", "queued") for state in activity.values())
+            or not isinstance(work, dict)
+            or not all(activity.get(group) == "working" for group in work)
+            or not all(map(working, work.values()))
         ):
             raise HTTPException(400, "Invalid responder report.")
         key = (kind, origin, name)
@@ -223,7 +260,7 @@ class Chat:
             requests = [dict(group=group, op=op) for group, op in item["requests"]]
             item["requests"].clear()
             item.update(
-                time=now, agent=agent, app=app, activity=activity,
+                time=now, agent=agent, app=app, activity=activity, work=work,
                 groups=None if groups is None else set(groups), sessions=set(sessions),
             )
         return dict(requests=requests)
@@ -268,6 +305,11 @@ class Chat:
                 app=item["app"],
                 missed=now < item["missed"].get(group, 0),
             )
+            if not offline and group in item["work"]:
+                # Counted on from the report, as the clocks of two computers differ.
+                work = item["work"][group]
+                past = int(now - item["time"])
+                found[kind, origin, name]["work"] = dict(work, seconds=work["seconds"] + past)
         return found
 
     def responders(self, group):

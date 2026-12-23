@@ -567,6 +567,19 @@ rm -f "$f"
         apps.calls.notify = notify
         apps.calls.home = home
 
+    def developer(name):
+        """Whether this is a cloud desktop at the Development control level now.
+
+        That level can do anything, by design: it takes the steps that ask a
+        person for their password without one.
+        """
+        if not managed or not name.startswith(SERVICE):
+            return False
+        item = managed.items.get(name[len(SERVICE) :])
+        return bool(item and not item.get("deleted") and item["options"].get("control") == "development")
+
+    accounts.trusted = developer
+
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
         op = body.get("op")
@@ -1465,13 +1478,14 @@ rm -f "$f"
         if action == "apps" and apps:
             if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard to manage apps.")
-            if user["name"].startswith(SERVICE):
+            trusted = developer(user["name"])
+            if user["name"].startswith(SERVICE) and not trusted:
                 # Letting code run that nobody reviewed is a person's to decide,
-                # whatever control level the desktop that asks was given.
+                # or a desktop's at the level that can do anything.
                 raise HTTPException(403, "A person has to do this on the dashboard.")
-            confirmed = "authorize" in body
+            confirmed = trusted or "authorize" in body
             if confirmed:
-                await run_in_threadpool(accounts.confirm, user, body["authorize"], source)
+                await run_in_threadpool(accounts.confirm, user, body.get("authorize"), source)
                 # The password goes no further than the check.
                 body = {k: v for k, v in body.items() if k != "authorize"}
             try:
@@ -1497,7 +1511,7 @@ rm -f "$f"
         if action == "gotify" and notify:
             if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard for this.")
-            if user["name"].startswith(SERVICE):
+            if user["name"].startswith(SERVICE) and not developer(user["name"]):
                 # Where messages go is a person's to choose, whatever a desktop may.
                 raise HTTPException(403, "A person has to do this on the dashboard.")
             act = {"configure": lambda: notify.configure(body), "disconnect": notify.disconnect, "test": notify.test}
@@ -1510,7 +1524,7 @@ rm -f "$f"
         if action == "homeassistant" and home:
             if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard for this.")
-            if user["name"].startswith(SERVICE):
+            if user["name"].startswith(SERVICE) and not developer(user["name"]):
                 # What of a home can be used is a person's to choose.
                 raise HTTPException(403, "A person has to do this on the dashboard.")
             op = body.get("op")
@@ -1537,14 +1551,15 @@ rm -f "$f"
             # is given power over the virtual machines.
             op = body.get("op")
             try:
-                if op == "probe" and not user["name"].startswith(SERVICE):
+                person = not user["name"].startswith(SERVICE) or developer(user["name"])
+                if op == "probe" and person:
                     return JSONResponse(await run_in_threadpool(proxmox.probe, body))
                 if op in ("configure", "disconnect", "grant"):
                     if op != "grant" or proxmox.raises(body):
                         await run_in_threadpool(
                             accounts.confirm, user, body.get("authorize"), source
                         )
-                    elif user["name"].startswith(SERVICE):
+                    elif not person:
                         raise HTTPException(
                             403, "An administrator has to do this on the dashboard."
                         )

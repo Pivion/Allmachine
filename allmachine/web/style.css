@@ -504,6 +504,6 @@ header a.button{display:inline-block}
 .homeRow>div{min-width:0;overflow-wrap:anywhere}
 .homeRow small{display:block;margin:0}
 .homeRow select{flex:none;width:210px;max-width:52%}
-.homeRow .homeRisk{color:#923030}
-[data-theme=dark] .homeRow .homeRisk{color:#ffb6a7}
+#homeChoice .homeRisk{color:#923030}
+[data-theme=dark] #homeChoice .homeRisk{color:#ffb6a7}
 #homeDevices{max-height:460px;overflow:auto;padding-right:8px}

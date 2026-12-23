@@ -738,3 +738,14 @@ test("a machine's description is on its card as text, in full in the tooltip", (
   assert.equal(about.title, about.textContent);
   assert.equal(plain.querySelector(".about"), null);
 });
+
+test("chosen devices without a desktop that may use them are pointed out", () => {
+  const web = page(...SCRIPTS);
+  const show = (devices, desktops) => {
+    web.run(`renderHome({connected:true,url:"http://a.example",name:"Home",error:"",devices:${JSON.stringify(devices)},desktops:${JSON.stringify(desktops)}},[{id:"main",name:"Agent desktop"}],true)`);
+    return web.$("#homeMissing").hidden;
+  };
+  assert.equal(show({}, {}), true);
+  assert.equal(show({"light.desk": "switch"}, {}), false);
+  assert.equal(show({"light.desk": "switch"}, {main: "switch"}), true);
+});

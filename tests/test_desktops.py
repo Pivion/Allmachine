@@ -1044,7 +1044,50 @@ class DesktopIntegration(unittest.TestCase):
         self.post("desktops", dict(op="restore", id=key))
         self.assertEqual(self.d.items[key]["options"]["control"], "off")
 
-    def test_a_desktop_web_session_cannot_raise_control_or_purge(self):
+    def test_the_development_level_takes_every_step_that_asks_for_a_password(self):
+        """By design: that level can do anything. No other level gets any of it."""
+        make = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", make).json()["id"]
+        other = self.post("desktops", dict(make, name="Other")).json()["id"]
+        item = self.d.items[other]
+        steps = [
+            ("desktops", dict(op="edit", id=other, name="Other", access="admin", options=dict(item["options"], control="admin"))),
+            ("manage", dict(op="create", name="second-admin", role="admin", password="a long enough password")),
+            ("nfs", dict(op="attach", id="media", server="nas.lan", export="/tank")),
+            ("proxmox", dict(op="disconnect", name="none")),
+            ("homeassistant", dict(op="configure", url="http://127.0.0.1:9", token="t" * 30)),
+            ("gotify", dict(op="disconnect")),
+            ("apps", dict(op="configure", enabled=True, publishers=[])),
+        ]
+
+        def tried():
+            self.app.state.control.changed()
+            return {name: self.control(key, method="POST", action=name, body=body) for name, body in steps}
+
+        for level in ("read", "desktops", "machines", "admin"):
+            self.give(key, level, "Dev")
+            for name, reply in tried().items():
+                if name == "desktops" and level != "read":
+                    # Changed otherwise, with its control left as it was.
+                    self.assertEqual(reply["status"], 200)
+                else:
+                    self.assertIn(reply["status"], (403, 428), (level, name, reply))
+            self.assertEqual(self.d.items[other]["options"]["control"], "off")
+        self.assertNotIn("second-admin", str(self.c.get("/api/settings").json()["users"]))
+        self.give(key, "development", "Dev")
+        for name, reply in tried().items():
+            self.assertNotIn(reply["status"], (403, 428), (name, reply))
+        self.assertEqual(self.d.items[other]["options"]["control"], "admin")
+        self.assertIn("second-admin", str(self.c.get("/api/settings").json()["users"]))
+        log = [one["action"] for one in self.app.state.control.recent()]
+        for name in ("desktops edit", "manage create", "homeassistant configure", "gotify disconnect"):
+            self.assertIn(name, log)
+        # It ends with the level, not with the session.
+        self.give(key, "admin", "Dev")
+        reset = dict(op="reset", name="second-admin", password="another long password")
+        self.assertEqual(self.control(key, method="POST", action="manage", body=reset)["status"], 403)
+
+    def test_a_development_web_session_raises_control_but_deletes_no_home(self):
         make = dict(op="create", name="Dev", access="admin", options=OPTIONS)
         key = self.post("desktops", make).json()["id"]
         other = self.post("desktops", dict(make, name="Other")).json()["id"]
@@ -1060,7 +1103,7 @@ class DesktopIntegration(unittest.TestCase):
             dict(op="edit", id=other, name="Other", access="admin", options=raised),
             client=browser,
         )
-        self.assertEqual(self.d.items[other]["options"]["control"], "off")
+        self.assertEqual(self.d.items[other]["options"]["control"], "development")
         self.post("desktops", dict(op="delete", id=other, confirm="Other"), client=browser)
         for body in (
             dict(op="purge", id=other, confirm="Other", permanent=True),

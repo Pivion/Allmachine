@@ -87,6 +87,8 @@ class Accounts:
             lane: threading.BoundedSemaphore(1 + WAITING) for lane in self.turns
         }
         self.token = None
+        # Who takes a raising step without a password: set by the server.
+        self.trusted = lambda name: False
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY,role TEXT,salt BLOB,pwhash BLOB)"
@@ -516,6 +518,8 @@ class Accounts:
 
     def _check(self, db, actor, password, source):
         """The acting person's own password, for a step that raises privileges."""
+        if actor and self.trusted(actor["name"]):
+            return
         self._asked(actor, password)
         tried = self._begin(actor["name"], source, False)
         row = db.execute(
@@ -528,6 +532,8 @@ class Accounts:
 
     def confirm(self, actor, password, source=""):
         """Check the acting administrator's password before a raising step."""
+        if actor and self.trusted(actor["name"]):
+            return
         self._asked(actor, password)
         self._verify("signed-in", actor["name"], password, source, "Incorrect password.")
 

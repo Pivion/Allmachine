@@ -244,6 +244,7 @@
       <h3>Cloud desktops</h3>
       <p>What agents may do with <code>allmachine home</code>, and everybody else who can open the desktop. <strong>Change the setup</strong> reaches everything: an automation can use any device, also those not chosen below.</p>
       <div id="homeDesktops"></div>
+      <p id="homeMissing" class="homeRisk" role="status" hidden>No cloud desktop may use your devices yet. Choose what one may do here, then save. Cloud apps do not need this.</p>
       <h3>Devices</h3>
       <p>Nothing can be used until you choose it. A cloud app also needs your permission for each device, on its card.</p>
       <div class="homeSearch"><input id="homeSearch" type="search" placeholder="Search by name or ID" aria-label="Search devices"><label class="check"><input type="checkbox" id="homeChosen">Only chosen</label></div>
@@ -586,7 +587,7 @@
       <option value="admin">Full administration · settings, storage and users too</option>
       <option value="development">Development · can do anything, insecure by design</option>
     </select></label>
-    <small class="wide">Lets people and agents in this desktop manage Allmachine with <code>allmachine admin</code>, up to the level you choose. Everyone who can open the desktop gets that power, so keep it off for desktops shared with non-administrators. Permanently deleting a home always needs the dashboard. Development also lets the desktop sign a browser in to this dashboard as an administrator and, on a host that opted in, replace Allmachine's own code and with it control the host. It is meant for developing Allmachine and is not a safe level.</small>
+    <small class="wide">Lets people and agents in this desktop manage Allmachine with <code>allmachine admin</code>, up to the level you choose. Everyone who can open the desktop gets that power, so keep it off for desktops shared with non-administrators. Permanently deleting a home always needs the dashboard. Development also lets the desktop sign a browser in to this dashboard as an administrator, take every step that asks you for a password without one, and, on a host that opted in, replace Allmachine's own code and with it control the host. It is meant for developing Allmachine and is not a safe level.</small>
     <small class="wide" id="controlLog" hidden></small>
     <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
     <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and machines that allow agent commands. Leave off for a separate home without project access.</small>

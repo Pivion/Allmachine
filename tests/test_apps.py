@@ -352,10 +352,19 @@ class Dashboard(unittest.TestCase):
         self.settle()
         self.assertEqual(self.shown()[0]["status"], "healthy")
 
-    def test_a_desktop_cannot_let_anything_run_through_a_web_session(self):
+    def test_only_a_development_desktop_lets_an_app_run_like_a_person(self):
         self.allow("main")
         key = self.publish()["id"]
-        options = dict(self.d.items["main"]["options"], control="development")
+        options = dict(self.d.items["main"]["options"], control="admin")
+        self.post(
+            "desktops",
+            dict(op="edit", id="main", name="Agent desktop", access="shared", options=options,
+                 authorize=self.creds["password"]),
+        )  # fmt: skip
+        start = dict(method="POST", action="apps", body=dict(op="start", id=key))
+        self.assertEqual(asyncio.run(self.app.state.control.handle("main", start))["status"], 403)
+        self.assertEqual(self.shown()[0]["status"], "new")
+        options = dict(options, control="development")
         self.post(
             "desktops",
             dict(op="edit", id="main", name="Agent desktop", access="shared", options=options,
@@ -365,13 +374,10 @@ class Dashboard(unittest.TestCase):
         browser = self.browser()
         self.assertEqual(browser.get(url).status_code, 303)
         self.assertEqual(browser.get("/api/state").json()["me"]["name"], "desktop:main")
-        for body in (
-            dict(op="start", id=key),
-            dict(op="configure", enabled=True, publishers=["main"]),
-            dict(op="delete", id=key, confirm="Build board"),
-        ):
-            self.post("apps", body, 403, browser)
-        self.assertEqual(self.shown()[0]["status"], "new")
+        self.post("apps", dict(op="configure", enabled=True, publishers=["main"]), client=browser)
+        self.post("apps", dict(op="start", id=key), client=browser)
+        self.settle()
+        self.assertEqual(self.shown()[0]["status"], "healthy")
 
     def test_a_running_app_is_updated_and_an_old_version_kept(self):
         self.allow("main")

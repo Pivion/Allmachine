@@ -55,9 +55,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = home.devices.get(path[7:])
             return (200, found) if found else (404, dict(message="Entity not found."))
         if path.startswith("services/"):
+            # As the real one does: answered at once, and the state follows.
             one = home.devices[body["entity_id"]]
-            one["state"] = "on" if path.endswith("turn_on") else "off"
-            return 200, [one]
+            state = "on" if path.endswith("turn_on") else "off"
+            threading.Timer(home.delay, one.update, [dict(state=state)]).start()
+            return 200, []
         if path.startswith("config/automation/config/"):
             name = path.rsplit("/", 1)[1]
             if self.command == "GET":
@@ -77,6 +79,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def stand_in(case):
     made = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    made.delay = 0
     made.seen, made.redirect, made.automations = [], "", {"1": dict(alias="Old", trigger=[])}
     made.devices = {
         one["entity_id"]: one
@@ -193,7 +196,7 @@ class Devices(Base):
         done = self.desk("set", device="light.desk", action="on", values=dict(brightness="40", color="#ff8000"))
         self.assertEqual(done["state"], "on")
         self.assertEqual(
-            self.ha.seen[-1],
+            [one for one in self.ha.seen if one[0] == "POST"][-1],
             ("POST", "/api/services/light/turn_on", dict(entity_id="light.desk", brightness_pct=40, rgb_color=[255, 128, 0])),
         )
         count = len([one for one in self.ha.seen if one[0] == "POST"])
@@ -209,6 +212,16 @@ class Devices(Base):
             with self.subTest(action=action, values=values), self.assertRaises(ValueError):
                 self.desk("set", device="light.desk", action=action, values=values)
         self.assertEqual(len([one for one in self.ha.seen if one[0] == "POST"]), count)
+
+    def test_the_answer_has_the_state_after_the_action(self):
+        self.connect(dict(main="switch"), light__desk="switch")
+        self.ha.delay = 0.4
+        self.assertEqual(self.desk("set", device="light.desk", action="on")["state"], "on")
+        # One that changes nothing is not waited for without end.
+        waits = []
+        self.home.sleep = waits.append
+        self.assertEqual(self.desk("set", device="light.desk", action="on")["state"], "on")
+        self.assertEqual(len(waits), homeassistant.SETTLE)
 
     def test_every_action_builds_a_call_and_names_what_it_needs(self):
         good = dict(
@@ -229,6 +242,7 @@ class Devices(Base):
     def test_a_loop_cannot_wear_out_a_relay(self):
         clock = [0.0]
         self.home.now = lambda: clock[0]
+        self.home.sleep = lambda seconds: None
         self.connect(dict(main="switch"), light__desk="switch")
         for _ in range(homeassistant.PACE):
             self.desk("set", device="light.desk", action="toggle")
@@ -361,6 +375,12 @@ class Command(unittest.TestCase):
         asked, _ = self.run_tool(dict(result=[]), "page", '{"type": "lovelace/config"}')
         self.assertEqual(asked["message"], dict(type="lovelace/config"))
 
+    def test_choices_are_asked_for_by_name(self):
+        asked, _ = self.run_tool({}, "choose", "light.desk", "switch")
+        self.assertEqual(asked, dict(op="choose", what="devices", name="light.desk", level="switch"))
+        asked, _ = self.run_tool({}, "allow", "main", "setup")
+        self.assertEqual((asked["what"], asked["level"]), ("desktops", "setup"))
+
     def test_its_help_names_every_kind_of_device(self):
         for kind in homeassistant.ACTIONS:
             self.assertIn(kind, self.tool.MORE)
@@ -389,6 +409,8 @@ class Dashboard(test_desktops.DesktopIntegration):
         log = [one["action"] for one in self.app.state.control.recent()]
         self.assertIn("home set light.desk on", log)
         self.assertFalse(any("home get" in one for one in log))
+        for op in (dict(op="everything"), dict(op="choose", what="devices", name="lock.front", level="switch")):
+            self.assertEqual(self.control("main", op="home", body=op)["status"], 403)
         # Taking away needs no password, and full administration of a desktop chooses nothing.
         self.post("homeassistant", dict(op="configure", url=ha.url, devices={}, desktops={}))
         self.assertEqual(self.control("main", op="home", body=dict(op="list"))["status"], 403)
@@ -398,6 +420,29 @@ class Dashboard(test_desktops.DesktopIntegration):
             options=dict(main["options"], control="admin"), authorize=self.creds["password"],
         ))  # fmt: skip
         self.assertEqual(self.control("main", method="POST", action="homeassistant", body=values)["status"], 403)
+        choose = dict(op="choose", what="desktops", name="main", level="switch")
+        self.assertEqual(self.control("main", op="home", body=choose)["status"], 403)
+        # The Development level can do anything, by design: also this, and all of it is in the log.
+        self.post("desktops", dict(
+            op="edit", id="main", name=main["name"], access=main["access"],
+            options=dict(main["options"], control="development"), authorize=self.creds["password"],
+        ))  # fmt: skip
+        self.assertEqual(len(self.control("main", op="home", body=dict(op="everything"))["data"]["devices"]), 5)
+        self.assertEqual(self.control("main", op="home", body=choose)["status"], 200)
+        lamp = dict(op="choose", what="devices", name="light.desk", level="switch")
+        self.assertEqual(self.control("main", op="home", body=lamp)["status"], 200)
+        self.assertEqual(self.control("main", op="home", body=dict(op="set", device="light.desk", action="off"))["data"]["state"], "off")
+        shown = self.c.get("/api/settings").json()["homeassistant"]
+        self.assertEqual((shown["devices"], shown["desktops"]), ({"light.desk": "switch"}, {"main": "switch"}))
+        self.assertIn("home choose light.desk switch", [one["action"] for one in self.app.state.control.recent()])
+        for bad in (dict(level="all"), dict(name="../x"), dict(name="sensor.hall"), dict(what="token"), dict(name=None),
+                    dict(level="setup"), dict(what="desktops", name="stranger")):  # fmt: skip
+            self.assertEqual(self.control("main", op="home", body=dict(lamp, **bad))["status"], 400, bad)
+        self.assertEqual(self.control("main", op="home", body=dict(lamp, level="none"))["data"]["chosen"], {})
+        # It can move the connection as a person can, and does not learn the token either.
+        moved = self.control("main", method="POST", action="homeassistant", body=values)
+        self.assertEqual(moved["status"], 200)
+        self.assertNotIn(TOKEN, str(moved))
 
 
 for name in dir(test_desktops.DesktopIntegration):

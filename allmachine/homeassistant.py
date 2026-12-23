@@ -34,6 +34,7 @@ REPLY = 3_500_000  # characters one answer to a desktop may have
 CLOSED = ("auth", "config/auth", "hassio", "supervisor", "onboarding", "services/hassio")
 DEVICE = re.compile(r"[a-z0-9_]{1,64}\.[a-z0-9_]{1,190}")
 CHOSEN = 2000  # devices that can be chosen
+SETTLE = 8  # looks for the new state, a quarter of a second apart
 PACE = 30  # actions one desktop or app may take in a minute
 ANSWER = 32 * 1024 * 1024
 
@@ -270,10 +271,10 @@ def service(device, action, values):
 
 
 class Home:
-    def __init__(self, folder, ask=ask, command=command, now=time.monotonic):
+    def __init__(self, folder, ask=ask, command=command, now=time.monotonic, sleep=time.sleep):
         self.path = Path(folder) / "homeassistant.json"
         self.past = Path(folder) / "homeassistant-history.json"
-        self.ask, self.command, self.now = ask, command, now
+        self.ask, self.command, self.now, self.sleep = ask, command, now, sleep
         self.lock = threading.Lock()
         self.error = ""
         self.recent = {}
@@ -357,6 +358,27 @@ class Home:
             self.error = ""
         return self.public()
 
+    def choose(self, what, name, level, desktops):
+        """Change one choice, for a desktop at the Development level, which may do anything."""
+        if what not in ("devices", "desktops") or not isinstance(name, str):
+            raise ValueError("Choose a device or a desktop.")
+        with self.lock:
+            if not self.saved:
+                raise Refused("Home Assistant is not connected.")
+            chosen = dict(self.saved[what])
+            if level == "none":
+                chosen.pop(name, None)
+            else:
+                chosen[name] = level
+                if what == "devices":
+                    chosen = self.levels(chosen, DEVICE.fullmatch, LEVELS[:2])
+                    if level == "switch" and name.split(".")[0] not in ACTIONS:
+                        raise ValueError(f"{name} can only be read.")
+                else:
+                    chosen = self.levels(chosen, lambda key: key in desktops or key in self.saved[what])
+            self.save(dict(self.saved, **{what: chosen}))
+        return dict(chosen=chosen)
+
     def disconnect(self):
         with self.lock:
             self.path.unlink(missing_ok=True)
@@ -433,15 +455,19 @@ class Home:
             self.read(device)  # Says so when it cannot even be read.
             raise Refused(f"{device} may be read here, not switched.")
         path, body = service(device, action, values if values is not None else {})
+        before = self.read(device)
         self.pace(sender)
         try:
-            changed = self.call(path, body)
+            self.call(path, body)
         except KeyError:
             raise ValueError("Home Assistant does not know this action.") from None
-        for entity in changed if isinstance(changed, list) else ():
-            if isinstance(entity, dict) and entity.get("entity_id") == device:
-                return shown(entity)
-        return self.read(device)
+        # It answers when the action was sent. The device reports a moment later.
+        for _ in range(SETTLE):
+            after = self.read(device)
+            if after != before:
+                break
+            self.sleep(0.25)
+        return after
 
     def pace(self, sender):
         with self.lock:

@@ -38,6 +38,11 @@ changing the setup, where this desktop may:
                                                      dashboards, helpers, areas and names:
                                                      '{"type": "lovelace/config"}'
 api and page keep no earlier version: read and save what is there first.
+
+choosing what may be used, at the Development control level only:
+  allmachine home all [WORDS]                        every device, chosen or not
+  allmachine home choose DEVICE read|switch|none
+  allmachine home allow DESKTOP_ID read|switch|setup|none
 """
 
 
@@ -102,6 +107,14 @@ def main(argv=None):
     one.add_argument("device")
     one.add_argument("what", metavar="ACTION")
     one.add_argument("values", nargs="*", type=value, metavar="NAME=VALUE")
+    one = sub.add_parser("all", help="Every device, chosen or not (Development level)")
+    one.add_argument("words", nargs="*")
+    one = sub.add_parser("choose", help="Say whether a device may be used (Development level)")
+    one.add_argument("name", metavar="DEVICE")
+    one.add_argument("level", choices=("read", "switch", "none"))
+    one = sub.add_parser("allow", help="Say what a cloud desktop may do (Development level)")
+    one.add_argument("name", metavar="DESKTOP_ID")
+    one.add_argument("level", choices=("read", "switch", "setup", "none"))
     setup = sub.add_parser("setup", help="Automations, scripts and scenes").add_subparsers(dest="setup", required=True)
     for name in ("list", "get", "save", "remove"):
         one = setup.add_parser(name)
@@ -129,6 +142,15 @@ def main(argv=None):
             show(found)
         else:
             print("\n".join(map(line, found)) or "No such device was chosen for use here.")
+    elif args.action == "all":
+        words = [word.lower() for word in args.words]
+        for item in ask(dict(op="everything"))["devices"]:
+            if all(word in (item["device"] + " " + item["name"]).lower() for word in words):
+                print(line(item) + (f"  {item['risk']}" if item.get("risk") else ""))
+    elif args.action in ("choose", "allow"):
+        what = "devices" if args.action == "choose" else "desktops"
+        ask(dict(op="choose", what=what, name=args.name, level=args.level))
+        print(f"{args.name}: {args.level}")
     elif args.action == "get":
         show(ask(dict(op="get", device=args.device)))
     elif args.action == "set":

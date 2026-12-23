@@ -430,7 +430,8 @@ const HOME_ROWS=100;
 function homeSelect(value,choices,change,label){
   const select=el("select");
   select.setAttribute("aria-label",label);
-  for(const [id,text] of choices)select.append(new Option(text,id,false,id===value));
+  for(const [id,text] of choices)select.append(new Option(text,id));
+  select.value=value;
   select.onchange=()=>{homeDirty=true;change(select.value);};
   return select;
 }
@@ -454,7 +455,7 @@ function renderHomeDevices(){
     },d.name));
     const warn=el("small",d.risk,"homeRisk");
     warn.hidden=!d.risk||homeLevels[d.device]!=="switch";
-    row.firstChild.append(warn);
+    row.children[0].append(warn);
     return row;
   }));
   homeCount(found.length);
@@ -462,6 +463,8 @@ function renderHomeDevices(){
 function homeCount(found){
   const chosen=Object.keys(homeLevels).length;
   $("#homeCount").textContent=(homeList?found>HOME_ROWS?"Showing "+HOME_ROWS+" of "+found+". Search to find others. ":found?"":"Nothing found. ":"")+(chosen?chosen+" chosen.":"No device is chosen yet.")+(homeDirty?" Not saved yet.":"");
+  // Both are needed, and choosing the devices feels like all there is to do.
+  $("#homeMissing").hidden=!chosen||[...$("#homeDesktops").querySelectorAll("select")].some(select=>select.value);
 }
 function renderHome(home,desktops,again=false){
   const form=$("#homeForm"),choice=$("#homeChoice");

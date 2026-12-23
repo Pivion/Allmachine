@@ -54,7 +54,10 @@ ADDS = dict(
             "browse",
         )
     ),
-    development=frozenset(),
+    # It can do anything, by design: also what takes a person's password otherwise.
+    development=frozenset(
+        ("POST", action) for action in ("apps", "gotify", "homeassistant", "proxmox")
+    ),
 )
 ORDER = [level for level in CONTROL_LEVELS if level != "off"]
 
@@ -112,6 +115,9 @@ def guard(body, items, level=None):
         options = body.get("options")
         if not isinstance(options, dict):
             raise ValueError("Send the desktop options.")
+        if level == "development":
+            # Nothing is above it, so nothing is held back.
+            return dict(body, options=dict(options, control=options.get("control", held)))
         body = dict(body, options=dict(options, control=held))
         if held != "off":
             # Who may open a desktop that has control stays an
@@ -403,7 +409,20 @@ class Control:
         try:
             if not self.home or not item or item.get("deleted"):
                 raise Refused("This server is not connected to Home Assistant.")
-            status, data = 200, self.home.from_desktop(key, body)
+            if op in ("everything", "choose"):
+                # Only the Development level manages this by itself. Each choice
+                # is in the log and on the Settings page.
+                if self.level(key) != "development":
+                    raise Refused("Choosing what may be used takes a person on the dashboard, or the Development control level.")
+                known = {k for k, v in self.desktops.items.items() if not v.get("deleted")}
+                data = (
+                    self.home.everything()
+                    if op == "everything"
+                    else self.home.choose(body.get("what"), body.get("name"), body.get("level"), known)
+                )
+            else:
+                data = self.home.from_desktop(key, body)
+            status = 200
         except Refused as exc:
             status, data = 403, dict(error=str(exc))
         except TooMany as exc:
@@ -411,11 +430,12 @@ class Control:
         except ValueError as exc:
             status, data = 400, dict(error=str(exc))
         said = dict(
+            choose=f"{body.get('name')} {body.get('level')}",
             set=f"{body.get('device')} {body.get('action')}",
             api=f"{body.get('method')} {body.get('path')}",
             page=str((body.get("message") if isinstance(body.get("message"), dict) else {}).get("type")),
         ).get(op, f"{body.get('kind', '')} {body.get('id', body.get('number', ''))}")
-        reading = op in ("list", "get", "setup-list", "setup-get", "setup-history") or op == "api" and body.get("method") == "GET"
+        reading = op in ("everything", "list", "get", "setup-list", "setup-get", "setup-history") or op == "api" and body.get("method") == "GET"
         if not reading:
             self.record(key, f"home {op} {said}".strip(), status)
         return dict(status=status, data=data)

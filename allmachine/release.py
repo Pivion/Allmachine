@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.44.0"
+SERVER_VERSION = "0.44.1"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.44.1",
+        (
+            "Home Assistant: the page says when devices are chosen but no cloud desktop may use them yet.",
+            "A cloud desktop at the Development control level takes every step that asks others for a password without one: control levels, administrators, cloud apps, Proxmox, Home Assistant and NFS shares. It can also change the Gotify settings. Other levels are unchanged.",
+            "Home Assistant: a cloud desktop at the Development control level can choose devices and what each desktop may do, with allmachine home choose and allow. Every choice is logged and shown under Settings.",
+            "Fixed: allmachine home set showed the state from before the action.",
+        ),
+    ),
     (
         "0.44.0",
         (

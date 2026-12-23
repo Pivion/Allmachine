@@ -417,6 +417,7 @@ header a.button[hidden]{display:none}
 .chat header a{color:inherit}
 .chat-shell{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr);gap:0}
 .chat-shell aside{padding:20px;overflow:auto;display:grid;gap:10px;align-content:start;border-right:1px solid var(--line)}
+.chat-shell aside code{display:inline;white-space:nowrap;margin:0;padding:1px 4px;border-radius:4px}
 .chat-shell aside h2{margin:0;font-size:15px}
 #chatGroups{display:grid;gap:3px}
 #chatGroups button{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 8px;align-items:start;text-align:left;border:0;background:transparent;padding:8px 10px;border-radius:8px;overflow-wrap:anywhere}

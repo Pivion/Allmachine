@@ -50,7 +50,7 @@ from .app_spec import (
     valid_app,
 )
 from .control import converse
-from .desktop_spec import BUS
+from .desktop_spec import BUS, bridge_socket
 
 PIECE = 2 * 1024 * 1024  # bytes of an archive in one request
 UPLOAD = 600  # seconds an upload that does not go on is kept
@@ -73,7 +73,8 @@ class Line(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(self.timeout)
-        self.sock.connect(self.path)
+        with bridge_socket(self.path) as own:
+            self.sock.connect(own)
 
 
 def tell(key, path, body, caller, patience=PATIENCE):

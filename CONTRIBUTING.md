@@ -15,6 +15,7 @@ The [development guide](docs/development.md) has the layout of the code, the che
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install 'PySide6-Essentials>=6.6,<7'
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests
 ./demo --port 8791
 ```

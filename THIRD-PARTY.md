@@ -9,6 +9,7 @@ Licences marked *per upstream* are as the project states them; the others were r
 | Component | Use | Licence |
 | --- | --- | --- |
 | [Selkies desktop image](https://github.com/selkies-project/selkies) | Base image: the Linux desktop and its browser streaming | MPL 2.0 (*per upstream*, from the project's `LICENSE` file). The image also contains software from many other projects under their own licences |
+| [Google Chrome](https://www.google.com/chrome/) and [Mozilla Firefox](https://www.mozilla.org/firefox/) | Web browsers, part of the base image | Chrome: proprietary, under Google's terms of service. Firefox: MPL 2.0 |
 | [Ubuntu](https://ubuntu.com/legal/open-source-licences) packages | Operating system and desktop applications | Various free software licences, in `/usr/share/doc/*/copyright` |
 | [noVNC](https://github.com/novnc/noVNC) 1.7.0 | Viewer for a registered PC's screen | MPL 2.0 for the core library; its HTML, CSS and images under BSD and other permissive licences. Full text in `/opt/allmachine/novnc/LICENSE.txt` |
 | [xterm.js](https://github.com/xtermjs/xterm.js) 6.0.0 and its fit add-on | Browser terminal | MIT. Texts in `/opt/allmachine/xterm/` |
@@ -22,7 +23,7 @@ Licences marked *per upstream* are as the project states them; the others were r
 
 ## Installed into cloud desktops by choice
 
-No image contains vendor applications. When an administrator chooses Codex in ChatGPT, Claude Desktop, Hermes Desktop, Google Chrome, Visual Studio Code or another catalog app for a cloud desktop, it is downloaded from its vendor into that desktop under the vendor's terms. Their versions change over time, and their terms decide whether a container with them installed may be passed on.
+Google Chrome and Mozilla Firefox come with the base image. A cloud desktop where they are not selected has them removed, but the image still contains them. No other vendor application is in the image. When an administrator chooses Codex in ChatGPT, Claude Desktop, Hermes Desktop, Visual Studio Code or another catalog app for a cloud desktop, it is downloaded from its vendor into that desktop under the vendor's terms. Their versions change over time, and their terms decide whether a container with them installed may be passed on.
 
 ## On registered computers
 
@@ -33,8 +34,8 @@ The Linux client installs or uses these on the computer it runs on:
 | [PySide6](https://doc.qt.io/qtforpython-6/licenses.html) (Qt for Python) | The graphical client | LGPL 3.0 (*per upstream*) |
 | [websockets](https://github.com/python-websockets/websockets) | Connections to the server | BSD 3-Clause |
 | [Paramiko](https://github.com/paramiko/paramiko) and cryptography | Optional folder sharing | LGPL 2.1; Apache 2.0 or BSD 3-Clause |
-| [TigerVNC](https://github.com/TigerVNC/tigervnc) | Optional screen sharing: the distribution's package, or on Wayland the modified build the server provides | GPL 2.0 or later (*per upstream*) |
+| [TigerVNC](https://github.com/TigerVNC/tigervnc) | Optional screen sharing: the distribution's package, on Ubuntu-based Wayland the project's own 1.16.2 package, or on COSMIC the modified build the server provides | GPL 2.0 or later (*per upstream*) |
 | [Terminado](https://github.com/jupyter/terminado) and Tornado | Optional remote terminal | BSD 2-Clause and Apache 2.0 (*per upstream*) |
 | SSHFS and FUSE | Optional folder mounts | GPL 2.0 and LGPL 2.1 (*per upstream*) |
 
-The Windows client uses the same Python packages, [pywinpty](https://github.com/andfoy/pywinpty) (MIT) for the terminal, and for folders [WinFsp](https://github.com/winfsp/winfsp) and [SSHFS-Win](https://github.com/winfsp/sshfs-win), which the user installs. Where a Windows runtime is published (`windows-runtime-<number>` releases), that one download redistributes Python (PSF licence) and the packages above unmodified, built with [PyInstaller](https://pyinstaller.org/) (GPL 2.0 with an exception that covers what it builds). Qt and PySide6 are in it as separate library files that can be replaced, and each package's licence file is inside the download.
+The Windows client uses the same Python packages, [pywinpty](https://github.com/andfoy/pywinpty) (MIT) for the terminal, and for folders [WinFsp](https://github.com/winfsp/winfsp) and [SSHFS-Win](https://github.com/winfsp/sshfs-win), which the client installs with `winget` after asking. Where a Windows runtime is published (`windows-runtime-<number>` releases), that one download redistributes Python (PSF licence) and the packages above unmodified, built with [PyInstaller](https://pyinstaller.org/) (GPL 2.0 with an exception that covers what it builds). Qt and PySide6 are in it as separate library files that can be replaced, and each package's licence file is inside the download.

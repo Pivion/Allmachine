@@ -679,3 +679,24 @@ test("auto update is offered only with a high-risk permission, asked about, and 
   await button(web.run("cloudAppCard")({...APP, permissions, trusted: true}, DESKTOPS), on).onclick();
   assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "trust", id: "a1", trusted: false}));
 });
+
+test("the settings to download use the names the host's layout reads", async () => {
+  const web = page(...SCRIPTS);
+  web.run('globalThis.saved=[];downloadFile=(name,text)=>saved.push(text)');
+  const v = {bind_address: "127.0.0.1", lan_ip: "192.168.1.20", lan_port: 9443, project_gid: 1000};
+  for (const single of [true, false]) {
+    web.run("adminData=" + JSON.stringify({host: {single}, configuration: {network: {primary: "https://a.example"}}}));
+    web.run("hostSettings(" + JSON.stringify(v) + ")");
+  }
+  const [now, before] = web.run("saved");
+  assert.match(now, /^HTTPS_PORT=9443$/m);
+  assert.match(now, /^PGID=1000$/m);
+  assert.match(before, /^LAN_HTTPS_PORT=9443$/m);
+  assert.match(before, /^PROJECT_GID=1000$/m);
+});
+
+test("port tunnels are on or off, as the server treats them", () => {
+  const web = page(...SCRIPTS);
+  assert.equal(web.run('tunnelChoice({tunnel_access:"operator"}).tunnel_access'), "admin");
+  assert.equal(web.run('tunnelChoice({tunnel_access:"off"}).tunnel_access'), "off");
+});

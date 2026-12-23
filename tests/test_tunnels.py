@@ -328,6 +328,13 @@ class PortTunnels(unittest.TestCase):
         ws, _ = self.computer("beta", "80")
         self.assertTrue(ws.closed)
 
+    def test_a_temporary_machine_has_no_tunnels_whatever_its_client_asks(self):
+        # Its own client never asks. The key alone must not be enough either.
+        self.broker.queue.machines["guest"] = dict(name="Guest", expires=int(time.time()) + 3600)
+        ws, _ = self.computer("guest", "80")
+        self.assertEqual((ws.sent, ws.closed), ([], True))
+        self.assertNotIn(("machine", "guest"), self.broker.links)
+
     def test_a_desktop_port_is_offered_to_a_computer_and_ends_with_the_command(self):
         server = echo_tcp(b"desktop:")
         self.addCleanup(server.close)
@@ -475,6 +482,48 @@ class PortTunnels(unittest.TestCase):
         machine = next(m for m in described["machines"] if m["name"] == "beta")
         self.assertTrue(machine["remote"] and machine["enabled"])
         self.assertTrue(self.wait(lambda: self.answers(local)))
+
+    def test_withdrawing_remote_configuration_counts_at_once(self):
+        beta, seen, folder = self.client("beta", dict(enabled=True), remote=True)
+        self.assertTrue(self.wait(lambda: beta.send))
+        wanted = dict(enabled=True, publish=[dict(port=22)])
+        machine = dict(server=SITE.origin, machine="beta", token="key", managed=dict(grants=dict(remote_config=False)))
+        self.assertTrue(beta.follow(machine))
+        # The computer refuses by itself, whatever the server still believes.
+        with patch.object(beta, "send") as send:
+            beta.message(dict(configure=wanted))
+        self.assertIn(b"not allowed on this computer", send.call_args[0][0])
+        self.assertEqual((beta.settings["publish"], (folder / "tunnels.json").exists()), ([], False))
+        self.assertTrue(self.wait(lambda: not self.broker.links[("machine", "beta")].remote))
+        with self.assertRaises(tunnels.Refused):
+            self.run_async(self.broker.configure("beta", wanted))
+        # Another key or server is another registration: this session is over.
+        self.assertFalse(beta.follow(dict(machine, token="other")))
+        self.assertFalse(beta.follow({}))
+
+    def test_a_far_end_that_ignores_the_window_cannot_fill_memory(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        end = worker.TunnelEnd(lambda frame: None, lambda proto, port: True)
+        self.addCleanup(end.close)
+        stream = end.streams[2] = worker._TunnelStream("tcp")
+        stream.sock = ours  # Nobody takes anything off.
+        frame = worker.tunnel_frame(worker.TUNNEL_DATA, 2, b"x" * worker.TUNNEL_CHUNK)
+        allowed = worker.TUNNEL_WINDOW_SIZE // worker.TUNNEL_CHUNK
+        for _ in range(allowed):
+            end.feed(frame)
+        self.assertIn(2, end.streams)  # A sender that keeps to the window is never cut off.
+        # Frames that hold nothing are not kept either, nor is what follows the end.
+        kept = len(stream.inbox)
+        for content in (b"", b""):
+            end.feed(worker.tunnel_frame(worker.TUNNEL_DATA, 2, content))
+        self.assertEqual(len(stream.inbox), kept)
+        end.feed(frame)
+        self.assertNotIn(2, end.streams)
+        done = end.streams[4] = worker._TunnelStream("tcp")
+        for kind in (worker.TUNNEL_EOF, worker.TUNNEL_EOF, worker.TUNNEL_DATA):
+            end.feed(worker.tunnel_frame(kind, 4, b"x" if kind == worker.TUNNEL_DATA else b""))
+        self.assertEqual(list(done.inbox), [None])
 
     def test_settings_are_read_strictly(self):
         config = worker.tunnel_config

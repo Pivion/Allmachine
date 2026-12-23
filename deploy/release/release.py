@@ -2,7 +2,8 @@
 """Publish a server release: make the signing key once, then sign each manifest.
 
     release.py keygen PRIVATE_KEY_FILE
-    release.py manifest --image NAME@sha256:DIGEST --out FOLDER [--edge BUILD]
+    release.py manifest --image NAME@sha256:DIGEST --out FOLDER [--edge BUILD] [--since TAG]
+    release.py notes --since TAG
     release.py verify FOLDER
 
 The private key never belongs in the repository. `manifest` reads it from the
@@ -13,6 +14,8 @@ file named by --key, or from the ALLMACHINE_RELEASE_KEY environment variable
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,7 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
     Ed25519PrivateKey,
 )
 
-from allmachine import release, selfupdate  # noqa: E402
+from allmachine import release, selfupdate, updates  # noqa: E402
 
 RAW = dict(
     encoding=serialization.Encoding.Raw,
@@ -60,16 +63,64 @@ def keygen(args):
     print(public_hex(key))
 
 
+def versions_at(tag):
+    """The server and client version a published tag was made from."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise SystemExit("Name the tag of a stable release, such as v0.14.0.")
+    found = []
+    for path, name in (("allmachine/release.py", "SERVER_VERSION"), ("allmachine/updates.py", "VERSION")):
+        text = subprocess.run(
+            ["git", "show", f"{tag}:{path}"], check=True, capture_output=True, text=True,
+            cwd=Path(__file__).resolve().parents[2],
+        ).stdout  # fmt: skip
+        found.append(re.search(rf'^{name} = "([\d.]+)"$', text, re.M)[1])
+    return found
+
+
+def later(changes, version):
+    def number(text):
+        return tuple(int(part) for part in text.split("."))
+
+    return [entry for entry in changes if number(entry[0]) > number(version)]
+
+
+def change_log(server, client):
+    """Markdown for the release page: everything since these two versions."""
+    parts = []
+    for title, changes, since in (
+        ("Server", release.SERVER_CHANGES, server),
+        ("Client", updates.CHANGES, client),
+    ):
+        entries = later(changes, since)
+        if entries:
+            parts.append(f"## {title}: changes since {since}")
+        for version, notes in entries:
+            parts.append("\n".join([f"### {title} {version}", "", *("- " + note for note in notes)]))
+    return "\n\n".join(parts)
+
+
+def notes(args):
+    print(change_log(*versions_at(args.since)))
+
+
 def manifest(args):
     key = load_key(args.key)
     version = release.SERVER_VERSION
     if args.edge is not None:
         version += "-edge." + str(args.edge)
+    listed = list(release.SERVER_CHANGES[0][1])
+    if args.since:
+        since = versions_at(args.since)[0]
+        if len(later(release.SERVER_CHANGES, since)) > 1:
+            # A manifest holds few notes, so that every installation can read it.
+            listed.append(
+                f"Everything that changed since {since}: https://github.com/Pivion/Allmachine/releases/tag/v{version}"
+            )
     data = dict(
         version=version,
         channel=selfupdate.channel_of(version),
         image=args.image,
-        notes=list(release.SERVER_CHANGES[0][1]),
+        notes=listed,
     )
     body = json.dumps(data, indent=1, ensure_ascii=False).encode()
     signature = key.sign(body)
@@ -110,10 +161,13 @@ def main():
     sign.add_argument("--out", required=True)
     sign.add_argument("--key")
     sign.add_argument("--edge", type=int, help="Build number of an edge build")
+    sign.add_argument("--since", help="Tag of the last stable release, to link to all changes since")
+    text = sub.add_parser("notes", help="Print the change log for the release page")
+    text.add_argument("--since", required=True, help="Tag of the last stable release")
     check = sub.add_parser("verify", help="Check a manifest the way an installation does")
     check.add_argument("folder")
     args = top.parse_args()
-    dict(keygen=keygen, manifest=manifest, verify=verify)[args.action](args)
+    dict(keygen=keygen, manifest=manifest, notes=notes, verify=verify)[args.action](args)
 
 
 if __name__ == "__main__":

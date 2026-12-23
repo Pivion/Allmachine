@@ -37,7 +37,7 @@ from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
-from .control import SERVICE, Control, guard, raises
+from .control import SERVICE, Control, guard, raises, rank
 from .desktop_spec import prefix
 from .desktops import Desktops as ManagedDesktops
 from .devices import TEMPORARY_COMMAND, Devices
@@ -451,7 +451,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
             )
             token = secrets.token_urlsafe(32)
             installers[digest(token)] = (
-                time.monotonic() + 900, primary, session, "cli", setup, True,
+                time.monotonic() + 900, primary, session, "cli", setup, True, "",
             )  # fmt: skip
             command = (
                 "curl -fsS --proto '=https' -H 'Authorization: Allmachine-Install "
@@ -536,6 +536,17 @@ rm -f "$f"
         if managed and not demo
         else None
     )
+    if apps and proxmox:
+
+        def removed(desktop):
+            apps.forget(desktop)
+            proxmox.forget(desktop)
+
+        managed.removed = removed
+        # Desktops deleted before this was taken from them.
+        for key, item in managed.items.items():
+            if item.get("deleted"):
+                proxmox.forget(key)
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
@@ -571,7 +582,7 @@ rm -f "$f"
             elif op == "install":
                 if not host_abilities().get("update"):
                     raise ValueError(
-                        "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 in .env."
+                        "Updating from the dashboard is off on this host. Set SELF_UPDATE=1 on the container."
                     )
                 request = releases.request(body.get("version"))
                 managed.check_jobs()
@@ -635,7 +646,7 @@ rm -f "$f"
             ticket = installers.pop(digest(auth.split(" ", 1)[1]), None)
             if not ticket or ticket[0] <= time.monotonic() or ticket[1] != site.origin:
                 raise HTTPException(403, "Copy a new install command under Clients in the dashboard.")
-            _, origin, session, kind, setup, *approved = ticket
+            _, origin, session, kind, setup, approved, _ = ticket
             owner = await run_in_threadpool(accounts.session_user, session)
             if not sites.permits("client_access", owner):
                 raise HTTPException(403, "Installer access has expired.")
@@ -646,7 +657,7 @@ rm -f "$f"
             enrollment = devices.issue(setup, origin, session) if setup else None
             payload = await run_in_threadpool(package, kind, owner, origin)
             return PlainTextResponse(
-                install_script(kind, payload, enrollment, approved=bool(approved)),
+                install_script(kind, payload, enrollment, approved=approved is True),
                 media_type="text/x-shellscript",
             )
         if action == "control-login" and request.method == "GET" and control:
@@ -940,6 +951,7 @@ rm -f "$f"
                             metrics={},
                             projects={k: [] for k in m["projects"]},
                         )
+                        m.pop("tunnel_ports", None)
                     for job in state["jobs"]:
                         job["log"] = "Operator access required."
                 return JSONResponse(
@@ -1211,7 +1223,8 @@ rm -f "$f"
             for code, ticket in list(installers.items()):
                 if ticket[0] <= now:
                     installers.pop(code)
-            if len(installers) >= 512:
+            mine = sum(ticket[6] == user["name"] for ticket in installers.values())
+            if len(installers) >= 512 or mine >= 32:
                 raise HTTPException(
                     429, "Wait a few minutes before requesting another installer."
                 )
@@ -1229,7 +1242,10 @@ rm -f "$f"
                 setup = devices.options("client" if kind == "windows" else kind, body["setup"])
             # A temporary command is often sent to someone else to run.
             valid = TEMPORARY_COMMAND if kind == "temporary" else 600
-            installers[digest(token)] = (now + valid, origin, digest(sid), kind, setup)
+            # Not approved: the person at the computer is asked. Then whose it is.
+            installers[digest(token)] = (
+                now + valid, origin, digest(sid), kind, setup, False, user["name"],
+            )  # fmt: skip
             return JSONResponse(dict(url=origin + "/api/install", token=token))
         if action in ("folder-sync", "device-folders") and not demo:
             if (
@@ -1339,6 +1355,15 @@ rm -f "$f"
                 raise HTTPException(
                     403, "Choose a desktop connected to the shared workspace."
                 )
+            if user["name"].startswith(SERVICE):
+                held = [
+                    managed.items.get(name, {}).get("options", {}).get("control", "off")
+                    for name in (user["name"][len(SERVICE) :], key)
+                ]
+                if rank(held[1]) > rank(held[0]):
+                    raise HTTPException(
+                        403, "That cloud desktop has a higher control level than this one."
+                    )
             return JSONResponse(
                 await run_in_threadpool(
                     queue.agents.choose, queue, body.get("machine"), key
@@ -1357,14 +1382,6 @@ rm -f "$f"
         if action in ("desktops", "graphics") and managed:
             if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard to manage desktops.")
-            if action == "graphics":
-                return JSONResponse(
-                    dict(
-                        restarting=await run_in_threadpool(
-                            managed.update_graphics, body
-                        )
-                    )
-                )
             limit = None
             if not user["name"].startswith(SERVICE) and raises(body, managed.items):
                 # Giving a desktop more control over Allmachine is confirmed
@@ -1392,6 +1409,15 @@ rm -f "$f"
                     return guard(request, items, held)
 
             try:
+                if action == "graphics":
+                    # A change of the default desktop, and held to the same limit.
+                    return JSONResponse(
+                        dict(
+                            restarting=await run_in_threadpool(
+                                managed.update_graphics, body, limit
+                            )
+                        )
+                    )
                 return JSONResponse(await run_in_threadpool(managed.change, body, limit))
             except PermissionError as exc:
                 raise HTTPException(

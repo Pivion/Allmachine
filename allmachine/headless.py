@@ -1003,7 +1003,9 @@ class Runtime:
         wanted = client.tunnel_settings(CONFIG)
         share = getattr(self, "port_share", None)
         needed = wanted["enabled"] or client.folder_control(self.machine)
-        if share and (not needed or share.stop_event.is_set()):
+        if share and (
+            not needed or share.stop_event.is_set() or not share.follow(self.machine)
+        ):
             share.stop()
             share = self.port_share = None
             (CONFIG / "tunnel-state.json").unlink(missing_ok=True)
@@ -1019,6 +1021,7 @@ class Runtime:
             client.private_json(CONFIG / "tunnel-state.json", dict(catalog=catalog, uses=uses))
 
         share = self.port_share = client.TunnelShare(wanted, CONFIG, None, status)
+        share.follow(machine)
 
         def serve():
             try:
@@ -1196,6 +1199,7 @@ def temporary_tools(use, server):
                     "pip",
                     "install",
                     "--quiet",
+                    "--no-cache-dir",
                     "--disable-pip-version-check",
                     "websockets==15.0.1",
                     *(["terminado==0.19.0"] if "terminado" in need else []),

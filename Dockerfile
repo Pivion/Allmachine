@@ -23,8 +23,8 @@ RUN set -eu; \
     groupadd --gid 19001 allmachine; useradd --uid 19001 -g allmachine -d /var/lib/allmachine -M allmachine
 WORKDIR /opt/allmachine
 RUN sed -i "s/ --public --port=/ --port=/" /etc/selkies-entrypoint.sh && ! grep -q " --public " /etc/selkies-entrypoint.sh
-COPY requirements.txt .
-RUN /opt/allmachine/venv/bin/pip install --no-cache-dir -r requirements.txt
+COPY requirements.lock .
+RUN /opt/allmachine/venv/bin/pip install --no-cache-dir --require-hashes -r requirements.lock
 RUN curl -fsSL --retry 3 https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz -o /tmp/novnc.tgz && \
     echo '32689f18d6abe96bc6530828a6bd0b9ae33bda07c083a6575ed255b5a8f2e903  /tmp/novnc.tgz' | sha256sum -c - && \
     mkdir -p /opt/allmachine/novnc && tar -xzf /tmp/novnc.tgz --strip-components=1 -C /opt/allmachine/novnc && \

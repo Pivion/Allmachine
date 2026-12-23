@@ -3107,6 +3107,13 @@ class Window(W.QWidget if W else object):
         self.port_uses = []
         self.ports_state.setText("Off")
 
+    def follow_ports(self):
+        """The running session knows what is allowed now, or ends."""
+        if self.port_share and not (
+            self.port_share.follow(self.machine) and self.ports_wanted()
+        ):
+            self.pause_ports()
+
     def resume_ports(self):
         if self.port_share or self.closing or not self.ports_wanted():
             return
@@ -3132,6 +3139,7 @@ class Window(W.QWidget if W else object):
             lambda settings: self.pending.put((settings_changed, settings)),
             lambda catalog, uses: self.pending.put((status, (catalog, uses))),
         )
+        session.follow(machine)
         self.port_share = session
         cert = self.portal.certificate if self.portal else machine.get("certificate")
         self.ports_state.setText("Connecting…")
@@ -3250,6 +3258,8 @@ class Window(W.QWidget if W else object):
             client.private_json(self.key_path, machine)
             self.machine = machine
             self.load_management()
+            self.follow_ports()
+            self.resume_ports()
             self.next_device_poll = 0
             self.folder_generation += 1
             if not config:
@@ -3775,6 +3785,7 @@ class Window(W.QWidget if W else object):
         return bool(self.worker and self.worker.is_alive())
 
     def refresh_controls(self):
+        self.follow_ports()
         active = self.running()
         self.session_note.setVisible(bool(self.portal))
         if self.portal:
@@ -3952,6 +3963,7 @@ class Window(W.QWidget if W else object):
         self.load_management()
         self.refresh_places()
         self.refresh_controls()
+        self.resume_ports()
         self.report(
             "Registered. Configure Agent commands, Remote terminal and Remote desktop independently."
         )
@@ -3971,6 +3983,7 @@ class Window(W.QWidget if W else object):
             self.folder_generation += 1
             self.apply_folders({}, {}, {})
             self.machine = {}
+            self.follow_ports()
             self.load_management()
             self.auto_pending = False
             self.refresh_places()

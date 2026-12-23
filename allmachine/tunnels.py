@@ -193,10 +193,13 @@ class Tunnels:
                 return
 
             def allowed():
+                info = self.queue.machines.get(name)
                 return (
                     self.enabled()
                     and self.site(ws) == site
-                    and registry.authorized(self.queue.machines.get(name), "Bearer " + key)
+                    and registry.authorized(info, "Bearer " + key)
+                    # A temporary machine reaches no other computer, whatever its client asks.
+                    and not (info or {}).get("expires")
                 )
 
             if not allowed():

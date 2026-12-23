@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .accounts import digest, transaction
-from .desktop_spec import BUS, CONTROL_LEVELS, read_small
+from .desktop_spec import BUS, CONTROL_LEVELS, bridge_socket, read_small
 from .sites import Site
 
 SERVICE = "desktop:"
@@ -202,7 +202,8 @@ async def converse(path, handle):
     while True:
         writer = None
         try:
-            reader, writer = await asyncio.open_unix_connection(str(path), limit=LIMIT)
+            with bridge_socket(path) as own:
+                reader, writer = await asyncio.open_unix_connection(own, limit=LIMIT)
             while line := await reader.readline():
                 try:
                     request = json.loads(line)

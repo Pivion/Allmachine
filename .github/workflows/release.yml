@@ -2,8 +2,9 @@
 #
 # stable: builds the version in allmachine/release.py, tags it v<version> and
 #         makes it the latest release. Bump SERVER_VERSION before merging.
-# edge:   builds <version>-edge.<run number> and replaces the rolling "edge"
-#         release. Installations on the edge channel follow it.
+# edge:   builds <version>-edge.<run number> and releases it as
+#         v<version>-edge.<run number>, which stays. The release tagged "edge"
+#         is replaced each time: installations on the edge channel read it.
 #
 # Needs the repository secret ALLMACHINE_RELEASE_KEY: the private key made by
 # deploy/release/release.py keygen. Its public half is in UPDATE_KEYS.
@@ -12,20 +13,30 @@ on:
   push:
     branches: [stable, edge]
 permissions:
-  contents: write
-  packages: write
+  contents: read
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
-  publish:
+  # Checks and builds. It never sees the signing key.
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      edge: ${{ steps.version.outputs.edge }}
+      last: ${{ steps.last.outputs.tag }}
+      image: ${{ steps.image.outputs.ref }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt
+      - run: |
+          pip install --require-hashes --only-binary=:all: -r requirements.lock
       - name: Work out the version
         id: version
         run: |
@@ -33,7 +44,7 @@ jobs:
           if [ "$GITHUB_REF_NAME" = edge ]; then
             echo "version=$base-edge.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "tag=edge" >> "$GITHUB_OUTPUT"
-            echo "edge=--edge $GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "edge=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "$base-edge.$GITHUB_RUN_NUMBER" > allmachine/BUILD
           else
             echo "version=$base" >> "$GITHUB_OUTPUT"
@@ -41,11 +52,15 @@ jobs:
             echo "edge=" >> "$GITHUB_OUTPUT"
           fi
       - name: Check the guides and their pictures
-        # Stable only. Edge publishes without any documentation check. Stable
+        # Stable only. Edge publishes without any review. Stable
         # needs working links and pictures, and docs/review.json covering this
         # exact version and these exact pictures: see deploy/release/README.md.
         if: github.ref_name == 'stable'
         run: python deploy/release/check_docs.py --release
+      - name: Check that this code had a security review
+        # Stable only: deploy/release/security.json must cover this exact code.
+        if: github.ref_name == 'stable'
+        run: python deploy/release/check_security.py --release
       - name: Refuse to publish a stable version twice
         if: github.ref_name == 'stable'
         env:
@@ -55,7 +70,15 @@ jobs:
             echo "Version ${{ steps.version.outputs.version }} is already published. Bump SERVER_VERSION." >&2
             exit 1
           fi
-      - uses: docker/login-action@v4
+      - name: Find the last stable release
+        id: last
+        # The change log goes back to it. Both channels list everything since.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -72,18 +95,58 @@ jobs:
           docker push "$name:$moving"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$name:${{ steps.version.outputs.version }}")
           echo "ref=$digest" >> "$GITHUB_OUTPUT"
+  # Signs and publishes what was built, named by its digest.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - run: |
+          pip install --require-hashes --only-binary=:all: -r requirements.lock
+      - name: Fetch the last stable release for the change log
+        env:
+          LAST: ${{ needs.build.outputs.last }}
+        run: git fetch --depth 1 origin "refs/tags/$LAST:refs/tags/$LAST"
       - name: Sign the manifest
         env:
           ALLMACHINE_RELEASE_KEY: ${{ secrets.ALLMACHINE_RELEASE_KEY }}
-        run: python deploy/release/release.py manifest --image "${{ steps.image.outputs.ref }}" --out out ${{ steps.version.outputs.edge }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          LAST: ${{ needs.build.outputs.last }}
+          EDGE: ${{ needs.build.outputs.edge }}
+        run: python deploy/release/release.py manifest --image "$IMAGE" --out out --since "$LAST" ${EDGE:+--edge "$EDGE"}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          LAST: ${{ needs.build.outputs.last }}
         run: |
-          tag="${{ steps.version.outputs.tag }}"
+          python deploy/release/release.py notes --since "$LAST" > notes.md
           if [ "$GITHUB_REF_NAME" = edge ]; then
+            # Each build keeps a release of its own.
+            build="v$VERSION"
+            before=$(BUILD="$build" gh release list --limit 100 --json tagName --jq '[.[].tagName | select(contains("-edge.") and . != $ENV.BUILD)][0] // ""')
+            {
+              printf 'Development build. Least tested.\n\n'
+              [ -z "$before" ] || printf '[Code changes since the previous edge build](%s/%s/compare/%s...%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$before" "$build"
+              cat notes.md
+            } > edge.md
+            # Running the job again completes it, with the files of the newer attempt.
+            if gh release view "$build" >/dev/null 2>&1; then
+              gh release upload "$build" out/release*.json out/release*.json.sig out/release.txt --clobber
+              gh release edit "$build" --draft=false --prerelease
+            else
+              gh release create "$build" out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "Edge $VERSION" --notes-file edge.md
+            fi
+            # Where installations on the edge channel look for the newest one.
+            printf 'Installations on the edge channel read their updates here. The newest build is [%s](%s/%s/releases/tag/%s), with its changes; earlier ones keep their own release.\n' "$build" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$build" > feed.md
             gh release delete edge --yes --cleanup-tag || true
-            gh release create edge out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "Edge ${{ steps.version.outputs.version }}" --notes "Newest development build. Least tested."
+            gh release create edge out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "Edge channel: newest build" --notes-file feed.md
           else
-            gh release create "$tag" out/release*.json out/release*.json.sig out/release.txt --latest --target "$GITHUB_SHA" --title "Allmachine ${{ steps.version.outputs.version }}" --notes-file <(python -c "from allmachine import release; print('\n'.join('- '+n for n in release.SERVER_CHANGES[0][1]))")
+            gh release create "$TAG" out/release*.json out/release*.json.sig out/release.txt --latest --target "$GITHUB_SHA" --title "Allmachine $VERSION" --notes-file notes.md
           fi

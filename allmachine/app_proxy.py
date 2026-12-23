@@ -10,6 +10,7 @@ app through that browser.
 import asyncio
 import posixpath
 from contextlib import suppress
+from functools import partial
 from urllib.parse import quote, urlencode
 
 import aiohttp
@@ -25,7 +26,7 @@ from starlette.websockets import WebSocket
 from yarl import URL
 
 from .desktop_spec import BUS
-from .stream import Handover
+from .stream import BridgeConnector, Handover, while_allowed
 
 OWN = "/_allmachine"
 RECHECK = 5  # seconds between two looks whether access still stands
@@ -37,7 +38,11 @@ HOP = frozenset(
 PRIVATE = ("x-allmachine-", "cf-", "cdn-", "x-forwarded-", "x-real-ip", "forwarded", "true-client-ip")
 REPLACED = frozenset(
     "strict-transport-security alt-svc referrer-policy x-frame-options "
-    "cross-origin-resource-policy x-content-type-options".split()
+    "cross-origin-resource-policy x-content-type-options "
+    # These reach beyond the app's own address: they clear what the browser keeps
+    # for the whole domain, or have it report or fetch from anywhere.
+    "clear-site-data content-security-policy-report-only "
+    "report-to reporting-endpoints nel link".split()
 )
 # The app's container has no network, and its pages do not get one either:
 # nothing is loaded from, sent to or framed by any other address.
@@ -90,6 +95,16 @@ def back(headers):
         name = name.lower()
         if name in HOP or name in REPLACED:
             continue
+        if name == "content-security-policy":
+            # An app may be stricter with its own pages, but not have them report elsewhere.
+            value = ", ".join(
+                "; ".join(
+                    part.strip()
+                    for part in policy.split(";")
+                    if part.strip() and not part.strip().lower().startswith("report-")
+                )
+                for policy in value.split(",")
+            )
         if name == "set-cookie":
             if own_cookie(value.split("=")[0]):
                 continue
@@ -197,7 +212,7 @@ class AppProxy(Handover):
 
     def client(self, site):
         return aiohttp.ClientSession(
-            connector=aiohttp.UnixConnector(path=str(BUS / site.app / "web.sock")),
+            connector=BridgeConnector(BUS / site.app / "web.sock"),
             timeout=aiohttp.ClientTimeout(total=None, sock_connect=10),
             auto_decompress=False,
             skip_auto_headers=("User-Agent", "Accept", "Accept-Encoding", "Content-Type"),
@@ -233,24 +248,13 @@ class AppProxy(Handover):
 
         async def body():
             """As it comes, and no longer than access stands."""
-            reading = None
+            allowed = partial(self.allowed, request, site)
             try:
-                while True:
-                    reading = reading or asyncio.ensure_future(answer.content.readany())
-                    done, _ = await asyncio.wait([reading], timeout=RECHECK)
-                    if not done:
-                        if not await run_in_threadpool(self.allowed, request, site):
-                            return
-                        continue
-                    chunk, reading = reading.result(), None
-                    if not chunk:
-                        return
+                async for chunk in while_allowed(answer.content, allowed, RECHECK):
                     yield chunk
             except (aiohttp.ClientError, OSError):
                 pass
             finally:
-                if reading:
-                    reading.cancel()
                 answer.close()
                 await client.close()
 

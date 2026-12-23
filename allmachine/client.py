@@ -2236,10 +2236,24 @@ class TunnelShare:
         self.catalog, self.uses = [], []
         self.send = None
         self.remote = False
+        self.registration = None
         self.reconnect = False
 
     def stop(self):
         self.stop_event.set()
+
+    def follow(self, machine):
+        """What the owner allows now, not when this session started. False once
+        the registration is gone or another one: then the session has to end."""
+        remote = folder_control(machine)
+        if remote is not self.remote:
+            self.remote = remote
+            with suppress(Exception):
+                self.announce()
+        registration = tuple(machine.get(name) for name in ("server", "machine", "token"))
+        if self.registration is None:
+            self.registration = registration
+        return registration == self.registration
 
     def permits(self, proto, port):
         if not self.settings["enabled"]:
@@ -2299,7 +2313,8 @@ class TunnelShare:
     def serve(self, machine, cert, notify):
         if not websocket_client():
             raise ValueError("Port tunnels need the websockets package.")
-        self.remote = folder_control(machine)
+        if self.registration is None:
+            self.follow(machine)
         delay = 5
         while not self.stop_event.is_set():
             end = None

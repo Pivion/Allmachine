@@ -16,17 +16,59 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, suppress
+from functools import partial
 from urllib.parse import urlencode
 
 import aiohttp
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import (
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 
 from .accounts import digest, transaction
-from .desktop_spec import BUS, read_small, valid_id
+from .desktop_spec import BUS, bridge_socket, read_small, valid_id
 
 TICKET_SECONDS = 60
 ENTERED = "_am"
+
+
+async def while_allowed(content, allowed, every=5):
+    """What arrives, no longer than access stands, however much or little it is."""
+    reading, checked = None, time.monotonic()
+    try:
+        while True:
+            reading = reading or asyncio.ensure_future(content.readany())
+            left = checked + every - time.monotonic()
+            done, _ = await asyncio.wait([reading], timeout=max(0, left))
+            if time.monotonic() - checked >= every:
+                if not await run_in_threadpool(allowed):
+                    return
+                checked = time.monotonic()
+            if done:
+                chunk, reading = reading.result(), None
+                if not chunk:
+                    return
+                yield chunk
+    finally:
+        if reading:
+            reading.cancel()
+
+
+class BridgeConnector(aiohttp.UnixConnector):
+    """Connects to a socket in a bridge folder without following a link."""
+
+    def __init__(self, path):
+        super().__init__(path=str(path))
+        self.bridge = path
+        self.opening = asyncio.Lock()
+
+    async def _create_connection(self, *args):
+        async with self.opening:
+            with bridge_socket(self.bridge) as self._path:
+                return await super()._create_connection(*args)
 
 
 class Handover:
@@ -125,7 +167,7 @@ class Desktop(Handover):
             raise OSError("Desktop starting")
         auth = base64.b64encode(("ubuntu:" + secret).encode()).decode()
         headers = dict(self.headers, Authorization="Basic " + auth)
-        return headers, aiohttp.UnixConnector(path=str(root / "selkies.sock"))
+        return headers, BridgeConnector(root / "selkies.sock")
 
     def allowed(self, conn):
         user = self.user(conn)
@@ -236,41 +278,57 @@ class Desktop(Handover):
         for key in ("content-type", "accept", "range"):
             if key in request.headers:
                 headers[key] = request.headers[key]
+        client = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60),
+            connector=connector,
+        )
         try:
-            async with aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=60), connector=connector
-            ) as client:
-                async with client.request(
-                    request.method,
-                    self.base + request.url.path,
-                    params=[
-                        (k, v) for k, v in request.query_params.multi_items() if k != ENTERED
-                    ],
-                    headers=headers,
-                    data=request.stream() if request.method == "POST" else None,
-                    allow_redirects=False,
-                ) as response:
-                    passed = {
-                        k: v
-                        for k, v in response.headers.items()
-                        if k.lower()
-                        in (
-                            "content-type",
-                            "content-disposition",
-                            "cross-origin-opener-policy",
-                            "cross-origin-embedder-policy",
-                            "content-range",
-                            "accept-ranges",
-                            "content-security-policy",
-                        )
-                    }
-                    return Response(
-                        await response.read(),
-                        status_code=response.status,
-                        headers=passed,
-                    )
+            answer = await client.request(
+                request.method,
+                self.base + request.url.path,
+                params=[
+                    (k, v) for k, v in request.query_params.multi_items() if k != ENTERED
+                ],
+                headers=headers,
+                data=request.stream() if request.method == "POST" else None,
+                allow_redirects=False,
+            )
         except (aiohttp.ClientError, TimeoutError, OSError):
+            await client.close()
             return PlainTextResponse("Desktop is starting. Refresh shortly.", 503)
+        except BaseException:
+            await client.close()
+            raise
+        passed = {
+            k: v
+            for k, v in answer.headers.items()
+            if k.lower()
+            in (
+                "content-type",
+                "content-disposition",
+                "cross-origin-opener-policy",
+                "cross-origin-embedder-policy",
+                "content-range",
+                "accept-ranges",
+                "content-security-policy",
+            )
+        }
+
+        # So that one that breaks off is not taken for complete. What was
+        # compressed is unpacked here and has another length.
+        if "content-length" in answer.headers and "content-encoding" not in answer.headers:
+            passed["content-length"] = answer.headers["content-length"]
+
+        async def body():
+            """As it comes: a program in the desktop decides how much there is."""
+            try:
+                async for chunk in while_allowed(answer.content, partial(self.allowed, request)):
+                    yield chunk
+            finally:
+                answer.close()
+                await client.close()
+
+        return StreamingResponse(body(), answer.status, headers=passed)
 
     async def websocket(self, ws):
         ws.state.site = self.sites.resolve(ws)

@@ -882,11 +882,13 @@ class _TunnelStream:
         self.proto = proto
         self.sock = None
         self.inbox = deque()
+        self.held = 0  # bytes in inbox, never more than the window for an honest sender
         self.ready = threading.Condition()
         self.credit = TUNNEL_WINDOW_SIZE
         self.closed = False
         self.sent_eof = False
         self.got_eof = False
+        self.ending = False  # the far end said it is done
         self.used = time.monotonic()
         self.peer = None  # UDP on the listening end: who to answer
 
@@ -974,8 +976,17 @@ class TunnelEnd:
                             stream.sock.send(content)
                 return None
             with stream.ready:
-                stream.inbox.append(content if kind == TUNNEL_DATA else None)
-                stream.ready.notify_all()
+                if stream.ending or kind == TUNNEL_DATA and not content:
+                    return None  # Nothing to pass on, so nothing to keep.
+                stream.ending = kind == TUNNEL_EOF
+                if kind == TUNNEL_DATA:
+                    stream.held += len(content)
+                flooded = stream.held > TUNNEL_WINDOW_SIZE
+                if not flooded:
+                    stream.inbox.append(content if kind == TUNNEL_DATA else None)
+                    stream.ready.notify_all()
+            if flooded:
+                self.drop(sid, tell=True, reason="More was sent than there was room for.")
         return None
 
     # The server's requests to this end.
@@ -1179,5 +1190,7 @@ class TunnelEnd:
                 stream.sock.sendall(data)
             except OSError:
                 return self.drop(sid, tell=True)
+            with stream.ready:
+                stream.held -= len(data)
             if data:
                 self.send(TUNNEL_WINDOW, sid, len(data).to_bytes(4, "big"))

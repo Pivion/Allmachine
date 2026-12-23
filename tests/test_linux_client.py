@@ -1602,6 +1602,29 @@ class ServiceControlsTest(unittest.TestCase):
         self.assertTrue(folder.is_dir())
         self.assertEqual(self.questions[-1], ("Forget location", False, True))
 
+    def test_a_tunnel_session_ends_with_what_allowed_it(self):
+        w = self.win
+
+        def serve(session, machine, cert, notify):
+            session.stop_event.wait(10)
+
+        with patch.object(client.TunnelShare, "serve", autospec=True, side_effect=serve):
+            self.accept = True
+            w.management.setChecked(True)
+            w.prefs_save.click()
+            session = w.port_share
+            self.assertTrue(session.remote)  # Tunnels are off: it waits for the dashboard.
+            w.management.setChecked(False)
+            w.prefs_save.click()
+            self.assertEqual((session.remote, session.stop_event.is_set(), w.port_share), (False, True, None))
+            # On, and then the registration goes.
+            w.use_ports(dict(enabled=True, publish=[], use=[]))
+            session = w.port_share
+            self.assertFalse(session.remote)
+            w.clear_key.click()
+            self.wait(lambda: not w.key_path.exists())
+            self.assertEqual((session.stop_event.is_set(), w.port_share), (True, None))
+
     def test_cancel_during_long_running_command_skips_prompt(self):
         w = self.win
         self.both()

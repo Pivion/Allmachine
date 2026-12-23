@@ -3,6 +3,7 @@
 import os
 import re
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 from .applications import validate_packages, validate_user_packages
@@ -32,6 +33,24 @@ def read_small(path, limit):
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError("Not a regular file")
         return os.read(fd, limit).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def bridge_socket(path):
+    """A path that leads to the socket in a bridge folder, and only to it.
+
+    Inside a desktop the socket can be replaced with a link to the one of
+    another desktop or of an app. The entry is opened without following a link,
+    must be a socket, and is connected to through what was opened, so it
+    cannot be exchanged in between. Raises OSError otherwise.
+    """
+    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise OSError("Not a socket")
+        yield f"/proc/self/fd/{fd}"
     finally:
         os.close(fd)
 

@@ -393,6 +393,12 @@ class GuestTests(unittest.TestCase):
                 self.pve.grant(bad, desktops)
         self.pve.grant(dict(on, permissions=[]), desktops)
         self.assertEqual(self.pve.grants("d1"), {})
+        # A deleted desktop's home can come back; what it was given does not.
+        self.pve.grant(dict(on, permissions=["power", "view"]), desktops)
+        self.pve.grant(dict(on, desktop="d2", permissions=["view"]), desktops)
+        self.pve.forget("d1")
+        again = Proxmox(self.folder, connect=self.fake)
+        self.assertEqual((again.grants("d1"), again.grants("d2")), ({}, dict(lab=["view"])))
         # Each action names the one permission it needs.
         with self.assertRaisesRegex(Refused, "“power”"):
             self.do(["view"], op="start", id=100)
@@ -585,6 +591,10 @@ class GuestTests(unittest.TestCase):
             dict(path="/access/users"),
             dict(path="/access/token/root@pam/new"),
             dict(path="/nodes/../access/acl"),
+            dict(path="/nodes/%2e%2e/access/users"),
+            dict(path="/nodes/.%2E/access/users"),
+            dict(path="/nodes/%252e%252e/access/users"),
+            dict(path="/nodes/x%2F%2e%2e%2F%2e%2e%2Faccess%2Fusers"),
             dict(path="nodes/pve1"),
             dict(path="/nodes/pve1?x=/access"),
             dict(path="/nodes/pve1/qemu/100/config#"),

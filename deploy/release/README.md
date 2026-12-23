@@ -13,14 +13,14 @@ A published release is a prebuilt image plus a small signed manifest. An install
 
 An installation from 0.15.0 on reads `release.txt` and then the two files named after that version. A download address that is halfway through a new release can then never hand out the manifest of one release beside the signature of another. Installations older than that read `release.json` and `release.json.sig`, which stay published for them.
 
-An installation accepts a manifest only if the signature matches one of the public keys in `UPDATE_KEYS` in `allmachine/release.py`, the image is `UPDATE_IMAGE` with a digest, the version is newer than the one running, and the channel in the manifest is the channel it follows. The download location and the registry are therefore not trusted: neither can substitute other code.
+An installation accepts a manifest only if the signature matches one of the public keys in `UPDATE_KEYS` in `allmachine/release.py`, the image is `UPDATE_IMAGE` with a digest, and the version is newer than the one running. The dashboard also offers only the channel it follows; the update container does not know that choice, and checks everything else again itself. The download location and the registry are therefore not trusted: neither can substitute other code.
 
 ## Channels
 
 | Channel | Branch | Version | Where the manifest lives |
 | --- | --- | --- | --- |
 | Stable | `stable` | `X.Y.Z` from `SERVER_VERSION` | The latest GitHub release, tagged `vX.Y.Z`. The image is also pushed as `:latest` |
-| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The rolling GitHub release tagged `edge`. The image is also pushed as `:edge` |
+| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The GitHub release tagged `edge`, replaced by each build. The image is also pushed as `:edge`. Every build also keeps a release of its own, tagged `vX.Y.Z-edge.N` |
 
 An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as newer than every `X.Y.Z-edge.N`. Channels do not cross: an installation follows only the channel chosen in **Server updates**, and an administrator switches there to leave edge.
 
@@ -40,7 +40,7 @@ To replace a key, list the new public key beside the old one, publish a release 
 
 ## Documentation review before a stable release
 
-Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. Edge has no documentation check at all: it publishes whatever is on the `edge` branch. `deploy/release/check_docs.py` does two things:
+Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. Edge has no review at all: it publishes whatever is on the `edge` branch. `deploy/release/check_docs.py` does two things:
 
 - **In the test suite and for stable:** every relative link in the top-level `*.md` files, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
 - **For stable only (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
@@ -53,28 +53,48 @@ A program cannot tell whether a paragraph or a screenshot still matches the prod
 
 Do not run `--approve` to get a release out. If the pictures are stale, the release waits or goes to edge.
 
+## Security review before a stable release
+
+Publishing to stable also stops unless the code being released had a security review. `deploy/release/check_security.py --release` compares the code with `deploy/release/security.json`, which holds the versions and a checksum of every file that is shipped or that publishes a release. Any change to them after the review makes it stale. Edge has no such check, so what is on edge may not have been reviewed yet.
+
+The record is a statement that a person or an agent did the review. Do it like this:
+
+1. **See what is new.** `python deploy/release/check_security.py` lists the files that changed since the last review, and `git diff vX.Y.Z` with the last stable version shows how.
+2. **Have it read by someone who did not write it:** another person, or an agent started fresh for it, with [SECURITY.md](../../SECURITY.md) at hand. Go through these areas:
+   - **The dashboard:** roles, sessions, tickets and addresses, which steps ask for a password, and text from others that ends up in a page.
+   - **Registered computers:** what a computer's key opens, also a temporary, revoked or expired one or one in the hands of a changed client; what the owner has to allow; folder sharing; installers and client updates.
+   - **Containers and code nobody reviewed:** what reaches the manager and its Docker socket, cloud apps, control levels, Proxmox, server updates and the release workflow.
+3. **Hold every promise in SECURITY.md against the code**, and look for what a new feature should promise there. For each new way in, ask who can use it, what they need for it and where the server checks that. A check that only our own client makes is not a check.
+4. **Look up the dependencies:** `pip-audit -r requirements.txt`, and whether the base image in the `Dockerfile` has a newer build.
+5. **Confirm each finding in the code or with a test, then fix it**, with a test that fails without the fix. What is left open on purpose goes into SECURITY.md, under what is by design or as a known limitation. A way around one of its promises is never left open in a stable release.
+6. **Review the fixes too**, then run `python deploy/release/check_security.py --approve` and commit `deploy/release/security.json` with the release.
+
+Do not run `--approve` to get a release out. A vulnerability that is already in a published version is fixed on edge as well, and named in the `SERVER_CHANGES` entry with **Security:** in front.
+
 ## Publishing
 
-- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, do the documentation review above, merge into `stable`. The workflow refuses a version that is already published.
-- **Edge:** merge into `edge`. Every push publishes a new build.
+- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, do the documentation review and the security review above, merge into `stable`. The workflow refuses a version that is already published.
+- **Edge:** merge into `edge`. Every push publishes a new build. Run only the newest build again if one failed: an older one would move the channel back to it until the next push.
 
-`.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches both files to the release. To do it by hand:
+`.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches the files to the release. The release page gets the change log of the server and the client since the last stable release, on both channels (`release.py notes --since vX.Y.Z`). The dashboard's **Server updates** shows the newest version's changes and links there. To do it by hand:
 
 ```sh
-docker build -t ghcr.io/pivion/allmachine:0.13.0 .
-docker push ghcr.io/pivion/allmachine:0.13.0
+docker build -t ghcr.io/pivion/allmachine:X.Y.Z .
+docker push ghcr.io/pivion/allmachine:X.Y.Z
 python deploy/release/release.py manifest \
-    --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:0.13.0)" \
+    --image "$(docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/pivion/allmachine:X.Y.Z)" \
     --out out --key ~/allmachine-release.key
 python deploy/release/release.py verify out
 ```
 
+Then push the image as `:latest` too, and create the GitHub release `vX.Y.Z` with every file in `out`.
+
 `verify` checks the signature and the contents the way an installation does. It does not compare versions: an installation also refuses a release that is not newer than the one running, one from another channel, and one older than its feed announced before.
 
-The version in the manifest always comes from `SERVER_VERSION`, whatever the image tag says. A manual edge build adds `--edge N`.
+The version in the manifest always comes from `SERVER_VERSION`, whatever the image tag says. A manual edge build writes `X.Y.Z-edge.N` to `allmachine/BUILD` before `docker build`, so that the image knows it is one, and adds `--edge N` here.
 
 ## Limits
 
 - Every installation runs the same image, so a published image fits all of them. A single-container installation takes it with `docker compose pull` followed by `docker compose up -d`, or with the dashboard's **Install** button where the host set `SELF_UPDATE=1`.
 - In the two-service layout the image carries its own `compose.yaml`, which replaces the one in the release folder. A single-container installation's compose file is never touched. Host settings stay in `.env` and `compose.override.yaml`, which an update never changes. A release that needs a new host setting must work without it.
-- A release that starts but misbehaves is not rolled back automatically. In the two-service layout the previous image stays tagged `allmachine:before-update-<version>` (with `-` written as `_`, for edge builds) and the files are in `before-update-<version>.<random>` in the release folder.
+- A release that starts but misbehaves is not rolled back automatically. In the two-service layout the previous image stays tagged `allmachine:before-update-<version>` (with `-` written as `_`, for edge builds) and the files are in `before-update-<version>.<random>` in the release folder. In the single-container layout the image is kept under the same kind of name, and the compose files and the database are in `backups/before-update-<version>.<random>` in the data folder.

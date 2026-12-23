@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.40.0"
+SERVER_VERSION = "0.40.1"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,23 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.40.1",
+        (
+            "Security: the key of a temporary machine is refused for port tunnels, also when a changed client asks.",
+            "Security: many failed sign-ins at once no longer slow the dashboard down for everyone else.",
+            "Security: a cloud desktop with a control level can no longer change the graphics or the default machine of a desktop that has a higher one.",
+            "Security: a cloud app's answers can no longer make the browser report to other addresses or clear the sign-ins of the whole domain.",
+            "Security: a program in a cloud desktop could lead the dashboard to the socket of another desktop or of a cloud app. The dashboard no longer follows links there.",
+            "Security: a temporary machine shares no folders, checks on Proxmox paths and on the archives of cloud apps are stricter, and the packages in the image are pinned by checksum.",
+            "Client 0.26.2 has two security fixes for port tunnels. Update the computers that use them.",
+            "A deleted cloud desktop loses its Proxmox permissions, so a restored home starts without them.",
+            "Settings → General → Port tunnels says who has them: everyone who can open a cloud desktop with the shared workspace. The choice between operators and admins made no difference.",
+            "Fixed: Settings → Docker → Download settings names the HTTPS port and the project group the way the single-container layout reads them.",
+            "The Development control level is described as what it is: a desktop that has it can do anything, by design.",
+            "The guides and their pictures were reviewed for this version.",
+        ),
+    ),
     (
         "0.40.0",
         (

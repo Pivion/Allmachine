@@ -71,6 +71,8 @@ class IntegrationTests(unittest.TestCase):
         headers = self.download(dict(kind=kind, setup=setup))
         raw = self.browser.get("/api/install", headers=headers)
         self.assertEqual(raw.status_code, 200)
+        # Whoever sits at the computer is asked. Only a guest made here is not.
+        self.assertNotIn("--approved", raw.text)
         blob = raw.text.split("<<'ALLMACHINE_PROFILE'\n")[1].splitlines()[0]
         data = json.loads(base64.b64decode(blob))
         self.assertEqual(data.pop("server"), URL)

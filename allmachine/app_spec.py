@@ -409,7 +409,10 @@ def scan(file):
         kind = head[156:157]
         if len(head) < BLOCK or size < 0 or kind == b"L" and size > 4096:
             raise ValueError("The archive is damaged.")
-        if kind not in (b"0", b"\0", b"5", b"L"):
+        if kind == b"5" and size:
+            # tarfile takes what follows a folder for the next entry.
+            raise ValueError("The archive is damaged.")
+        if kind not in (b"0", b"5", b"L"):
             raise ValueError("An app holds only files and folders, no links or devices.")
         count += kind != b"L"
         if count > FILES:
@@ -462,6 +465,8 @@ def _rewrite(plain, target):
                     new.addfile(clean(folder, type=tarfile.DIRTYPE, mode=0o755))
             if item.isdir():
                 continue
+            if not item.isreg():
+                raise ValueError("An app holds only files and folders, no links or devices.")
             if name in known:
                 raise ValueError(f"{name[:80]!r} comes twice.")
             known[name] = "file"

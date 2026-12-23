@@ -127,8 +127,8 @@
     <section class="group" id="tunnelSettings">
       <h3>Port tunnels</h3>
       <div class="fields">
-        <label>Who may use them<select name="tunnel_access" form="generalForm"></select></label>
-        <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Off closes every tunnel.</small>
+        <label>Available to<select name="tunnel_access" form="generalForm"></select></label>
+        <small class="wide">Lets agents and people in cloud desktops reach ports that a registered PC allowed, and offer ports to it. Each PC switches tunnels on itself and names the ports. Everyone who can open such a desktop can use them. Disabled closes every tunnel.</small>
       </div>
       <h4>By computer</h4>
       <p>What each connected computer publishes and which published ports it takes. A computer's settings are its own: they can be changed here, or with <strong>Configure</strong> on the machine's card beside its other services, only where remote configuration was allowed on that computer.</p>
@@ -525,9 +525,9 @@
       <option value="desktops">Manage cloud desktops</option>
       <option value="machines">Manage cloud desktops and machines</option>
       <option value="admin">Full administration · settings, storage and users too</option>
-      <option value="development">Development · full administration and a web session</option>
+      <option value="development">Development · can do anything, insecure by design</option>
     </select></label>
-    <small class="wide">Lets people and agents in this desktop manage Allmachine with <code>allmachine admin</code>, up to the level you choose. Everyone who can open the desktop gets that power, so keep it off for desktops shared with non-administrators. Permanently deleting a home always needs the dashboard. Development also lets the desktop sign a browser in to this dashboard as an administrator and, on a host that opted in, rebuild and replace the dashboard from a source commit.</small>
+    <small class="wide">Lets people and agents in this desktop manage Allmachine with <code>allmachine admin</code>, up to the level you choose. Everyone who can open the desktop gets that power, so keep it off for desktops shared with non-administrators. Permanently deleting a home always needs the dashboard. Development also lets the desktop sign a browser in to this dashboard as an administrator and, on a host that opted in, replace Allmachine's own code and with it control the host. It is meant for developing Allmachine and is not a safe level.</small>
     <small class="wide" id="controlLog" hidden></small>
     <label class="check wide"><input type="checkbox" name="workspace">Connect the shared workspace and agent tools</label>
     <small class="wide">Grants everyone on this desktop access to server storage, PC folders approved for desktop use and machines that allow agent commands. Leave off for a separate home without project access.</small>

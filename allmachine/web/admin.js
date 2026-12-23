@@ -60,8 +60,15 @@ function handleForm(selector,action){
 for(const key of ["desktop_access","command_access","client_access","share_access","remote_access","terminal_access","tunnel_access"]){
   const select=controls("#generalForm",key);
   for(const [value,name] of [["viewer","All signed-in users"],["operator","Operators and admins"],["admin","Admins only"],["off","Disabled"]]){
+    if(key==="tunnel_access")continue;
     if(value!=="viewer"||key==="client_access")select.add(new Option(name,value));
   }
+}
+// Tunnels belong to a desktop, not to a person: everyone who can open one that
+// is attached to the shared workspace has them. So there is on and off.
+for(const [value,name] of [["admin","Cloud desktops with the shared workspace"],["off","Disabled"]])controls("#generalForm","tunnel_access").add(new Option(name,value));
+function tunnelChoice(general){
+  return {...general,tunnel_access:general.tunnel_access==="off"?"off":"admin"};
 }
 function configureBrowser(data){
   const enabled=!!(current.lan_desktop && data.fingerprint);
@@ -103,7 +110,7 @@ function renderAdmin(data){
     link.rel="noopener noreferrer";
     return link;
   }));
-  loadValues("#generalForm",config.general);
+  loadValues("#generalForm",tunnelChoice(config.general));
   loadValues("#notesForm",config.general);
   loadValues("#hostForm",data.container);
   if(data.desktops)renderDesktops(data.desktops);
@@ -356,10 +363,13 @@ handleForm("#nfsForm",async v=>{
   renderNfs();
   status("Attaching the share. The dashboard restarts in a few seconds.");
 });
-handleForm("#hostForm",v=>{
+function hostSettings(v){
   if(!ipv4(v.bind_address)||v.lan_ip&&(!ipv4(v.lan_ip)||! /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v.lan_ip))||v.lan_port===8790)throw new Error("Check the IPv4 addresses and use a separate HTTPS port.");
-  downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\nLAN_HTTPS_PORT="+v.lan_port+"\nPROJECT_GID="+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\n");
-});
+  // The single-container layout has shorter names for the same settings.
+  const single=adminData.host?.single;
+  downloadFile("allmachine.env","PUBLIC_URL="+adminData.configuration.network.primary+"\nLAN_IP="+v.lan_ip+"\n"+(single?"HTTPS_PORT=":"LAN_HTTPS_PORT=")+v.lan_port+"\n"+(single?"PGID=":"PROJECT_GID=")+v.project_gid+"\nBIND_ADDRESS="+v.bind_address+"\n");
+}
+handleForm("#hostForm",hostSettings);
 handleForm("#bindForm",v=>{
   if(!/^\/[a-zA-Z0-9._ -]+(?:\/[a-zA-Z0-9._ -]+)*$/.test(v.path)||v.path.split("/").some(part=>part===".."||part==="."))throw new Error("Choose a specific absolute project directory.");
   downloadMapping({services:{allmachine:{volumes:[{type:"bind",source:v.path,target:"/storage/extra/"+v.kind+"/"+v.id,bind:{create_host_path:false}}]}}});

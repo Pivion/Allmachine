@@ -906,6 +906,31 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(opened["status"], 200, opened)
         self.assertEqual(self.d.items[plain]["access"], "shared")
 
+    def test_lower_level_cannot_reach_one_with_more_by_another_action(self):
+        # Graphics recreate the default desktop, and a default machine decides
+        # where its agents' commands run.
+        make = dict(op="create", name="Low", access="shared", options=dict(OPTIONS, workspace=True))
+        low = self.post("desktops", make).json()["id"]
+        main = self.d.items["main"]
+        self.post("desktops", dict(
+            op="edit", id="main", name=main["name"], access=main["access"],
+            options=dict(main["options"], control="development"), authorize=self.creds["password"],
+        ))  # fmt: skip
+        body = dict(restart=True, values=dict(node=NODE, render=True, encode=False))
+        before = dict(self.d.items["main"]["options"])
+        self.give(low, "admin", "Low")
+        reply = self.control(low, method="POST", action="graphics", body=body)
+        self.assertEqual((reply["status"], self.d.items["main"]["options"]), (403, before), reply)
+        with patch.object(self.app.state.queue.agents, "choose", return_value={}) as choose:
+            aim = dict(machine="pc", desktop_id="main")
+            self.assertEqual(self.control(low, method="POST", action="work-target", body=aim)["status"], 403)
+            choose.assert_not_called()
+            own = self.control(low, method="POST", action="work-target", body=dict(aim, desktop_id=low))
+            self.assertEqual(own["status"], 200, own)
+        # With as much as the other has, it may.
+        self.give(low, "development", "Low")
+        self.assertEqual(self.control(low, method="POST", action="graphics", body=body)["status"], 200)
+
     def test_limits_are_judged_on_the_state_the_change_is_made_to(self):
         # A request checked a moment before an administrator lowered the
         # desktop's level must not be applied with the level it had then.

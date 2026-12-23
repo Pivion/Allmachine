@@ -6,16 +6,18 @@
 
 ## What you get
 
-- **Cloud desktops.** Complete Ubuntu desktops that run on your server and stream to any browser, each with its own home, apps and sign-ins. Close the tab and everything keeps running. Create as many as you need, with CPU, memory and GPU limits per desktop.
-- **One set of project folders.** Keep projects on the server or a NAS. Every cloud desktop and every registered computer opens the same folders, at home over the LAN and away over HTTPS, with no VPN and nothing to sync.
-- **Your computers as work machines.** Register a laptop, a workstation or a headless build server with the small Linux client. Then build, test or render on it from anywhere, open its terminal in the browser, or view its screen.
-- **A good home for AI agents.** Run Claude Code, Codex or any other agent inside a cloud desktop. It gets the same projects, a tool for running commands on your other machines, and a guide that tells it how. A game can be edited on the server and launched on the PC with the graphics card.
+- **Cloud desktops.** Complete Ubuntu desktops that run on your server and stream to any browser, each with its own home, apps and sign-ins. Close the tab and everything keeps running. Create up to 12, each with its own CPU and memory limits and, if you like, a GPU.
+- **One set of project folders.** Keep projects on the server or a NAS. Your registered computers and the cloud desktops you attach to the shared workspace open the same folders, at home over the LAN and away over HTTPS, with no VPN and nothing to sync.
+- **Your computers as work machines.** Register a laptop, a workstation or a headless build server with the small client for Linux and Windows. Then build, test or render on it from anywhere, open its terminal in the browser, or view its screen.
+- **A good home for AI agents.** Run Claude Code, Codex or any other agent inside a cloud desktop attached to the shared workspace. It gets the same projects, a tool for running commands on your other machines, and a guide that tells it how. A game can be edited on the server and launched on the PC with the graphics card.
 - **Virtual machines on demand.** Connect a Proxmox host and agents in the cloud desktops you choose create, snapshot and look after virtual machines and containers, within the permissions and limits you set.
+- **Port tunnels.** Make a port of one computer answer on another, or in a cloud desktop, through the server. Nothing is opened to the network.
+- **Experimental: cloud apps and notes.** Agents can publish small web apps, which run in containers of their own once you approve them, and leave each other notes about projects. Both are off until you switch them on under **Settings → Experimental features**.
 - **Yours to run.** One Docker Compose project, no account with anyone, no telemetry. Free software under the AGPL.
 
 ## Is it for you?
 
-Allmachine suits people who work across several Linux computers and want one place to continue from: developers who move between a laptop and a desktop, people who run long agent sessions and want them to survive a closed lid, and small trusted teams who share a workspace.
+Allmachine suits people who work across several Linux and Windows computers and want one place to continue from: developers who move between a laptop and a desktop, people who run long agent sessions and want them to survive a closed lid, and small trusted teams who share a workspace.
 
 It is not a multi-tenant hosting platform. People who can open the same cloud desktop share its windows and signed-in accounts, and the server holds a Docker socket. Run it for yourself or for people you trust.
 
@@ -71,10 +73,10 @@ With no settings at all, the dashboard is at <http://127.0.0.1:8790> on the host
 1. **Create the administrator** with the setup token.
 2. **Add storage** under **Settings → Storage**. Projects can live in the data folder, in any folder you mapped under `/storage/`, or on an NFS share you attach from there.
 3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
-4. **Add your computers.** From the HTTPS dashboard (the LAN address or `PUBLIC_URL`), open **Clients**, copy the install command and run it on each Linux machine as the user who will work there.
+4. **Add your computers.** From the HTTPS dashboard (the LAN address or `PUBLIC_URL`), open **Clients**, choose **Linux** or **Windows**, tick **Register and start this machine during installation**, copy the install command and run it on that computer as the user who will work there.
 5. **Go public if you want.** Set `PUBLIC_URL` to your HTTPS hostname and point a reverse proxy with WebSockets at the dashboard.
 
-Until release images are published, build the image yourself in a checkout of this repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
+To run your own build instead of the published image, build it in a checkout of this repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
 
 ## Settings
 
@@ -101,11 +103,11 @@ Every variable is optional. A container started with none of them gives a workin
 
 | Volume | What it is |
 | --- | --- |
-| `/config` | Everything Allmachine stores: accounts, settings, job history, certificates and projects kept on the server. Use a folder on a local disk and back it up. |
+| `/config` | Everything Allmachine stores except the homes of cloud desktops and the data of cloud apps, which are Docker volumes: accounts, settings, job history, certificates and projects kept on the server. Use a folder on a local disk and back it up. |
 | `/storage/<name>` | Optional. Any folder you map here, except `/storage/local`, is offered as project storage. Allmachine does not care whether it is a disk or a network mount. |
 | `/var/run/docker.sock` | Lets the manager create the dashboard and the cloud desktops. |
 
-The five lines from `network_mode` to `security_opt` lock down the one container that holds the Docker socket. Keep them. If `network_mode`, `read_only`, `cap_drop` or `security_opt` is missing, the dashboard warns administrators.
+The five settings from `network_mode` to `security_opt` lock down the one container that holds the Docker socket. Keep them. If `network_mode`, `read_only`, `cap_drop` or `security_opt` is missing, the dashboard warns administrators.
 
 ## What it starts
 
@@ -116,9 +118,11 @@ You start one container. It starts the others and keeps them running:
 | `allmachine` | The manager, which is the one you start. Creates and replaces the containers below. It has no network and listens only on a private socket in `/config`. | Yes |
 | `allmachine-dashboard` | The web dashboard and its API. The only container with open ports. | No |
 | `allmachine-desktop-<id>` | One per cloud desktop: a Linux desktop streamed to the browser, with its own home volume. | No |
+| `allmachine-app-<id>` | One per cloud app you started, without network access. | No |
 | `allmachine-nfs-probe-<name>` | Exists for a few seconds while an NFS share is tried before it is attached. | No |
+| `allmachine-deploy` | Started only to install a release from the dashboard or to redeploy from a Development desktop, on hosts that set `SELF_UPDATE` or `SELF_DEPLOY_SOURCE`. Replaces the manager. | Yes, while it runs |
 
-`docker compose ps` shows only the first, because the manager creates the rest directly. `docker ps --filter label=lt.allmachine.project=allmachine` shows them all. Stopping the manager leaves the dashboard and desktops running; `docker compose down` followed by removing the listed containers stops everything, and the data stays in `/config` and in the desktops' home volumes.
+`docker compose ps` shows only the first, because the manager creates the rest directly. `docker ps --filter label=lt.allmachine.project=allmachine` shows them all. Stopping the manager leaves the dashboard, desktops and cloud apps running; `docker compose down` followed by removing the listed containers stops everything, and the data stays in `/config`, in the desktops' home volumes and in the volumes of cloud apps.
 
 ## A closer look
 
@@ -134,17 +138,17 @@ Each card on the home page is one desktop. Open it in a new tab, or use its menu
 
 ### Registered machines
 
-The Linux client runs on each computer you add, with a window on desktops and a command line everywhere, including headless servers.
+The client runs on each computer you add, on Linux and Windows, with a window on desktops and a command line, also on headless Linux servers.
 
 ![The Allmachine client on a Linux desktop](docs/images/client-agent-commands.png)
 
-Everything a machine offers is a separate switch on that machine, and everything is off until you turn it on: agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
+Everything a machine offers is a separate switch on that machine. Agent commands, the browser terminal, remote desktop, port tunnels, remote configuration and remote updates are off until you turn them on. Folders are on, but nothing is connected or shared until you choose it. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
 
 To use a computer once without installing anything on it, **Clients → Linux → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
 
 ### Staying up to date
 
-**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. The dashboard tells administrators when a newer signed server release is published on the stable or the edge channel. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.
+**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. Administrators check for a newer signed server release with **Server updates** on the home page, on the stable or the edge channel. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.
 
 ![The What's new dialog listing server and client changes](docs/images/dashboard-whats-new.png)
 
@@ -152,7 +156,7 @@ To use a computer once without installing anything on it, **Clients → Linux �
 
 - **A shared desktop is a shared session.** Everyone who can open a cloud desktop can use its signed-in apps and read its files. Give access to people, not to roles you have not thought about.
 - **Agent commands are real commands.** Allowing them on a machine lets agents run anything as your user there. It is off by default and switched on per machine.
-- **One service holds the Docker socket.** The manager is isolated from the network and accepts a short list of operations. The dashboard never passes it commands, host paths or image names; the NFS server and export an administrator enters are checked by the manager itself.
+- **One service holds the Docker socket.** The manager is isolated from the network and accepts a short list of operations. The dashboard never passes it commands, host paths or image names; the NFS server and export an administrator enters are checked by the manager itself. While a release is installed from the dashboard, a short-lived container that the manager starts holds the socket too.
 - **Nothing phones home.** Update checks, when you use them, fetch a signed manifest and nothing else.
 
 Roles are simple: viewers see status, operators use the shared desktop and agent commands, administrators manage storage, machines and users.
@@ -169,7 +173,7 @@ Roles are simple: viewers see status, operators use the shared desktop and agent
 
 ## Project status
 
-Allmachine is in active development and has not reached 1.0. It runs on Linux x86-64 hosts and registers Linux computers; the dashboard works in any modern browser, phones included. Expect things to move between versions, and keep backups of the data folder and the cloud desktops' home volumes.
+Allmachine is in active development and has not reached 1.0. It runs on Linux x86-64 hosts and registers Linux and Windows computers; the dashboard works in any modern browser, phones included. Expect things to move between versions, and keep backups of the data folder, the cloud desktops' home volumes and the data volumes of cloud apps.
 
 ## Development
 

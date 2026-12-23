@@ -1,11 +1,14 @@
 import io
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from allmachine.server import create_app
@@ -239,6 +242,97 @@ class SetupTest(unittest.TestCase):
         self.send("login", USER, 429)
         # ...while everyone else signs in as usual.
         self.send("login", OWNER)
+
+    def test_a_flood_of_sign_ins_leaves_everyone_else_alone(self):
+        from allmachine import accounts
+
+        self.setup()
+        store = accounts.Accounts(self.db)
+        entered, go = threading.Semaphore(0), threading.Event()
+        self.addCleanup(go.set)
+        slow = accounts.derive
+
+        def derive(password, salt, **more):
+            if password == "guess":
+                entered.release()
+                go.wait(10)
+            return slow(password, salt, **more)
+
+        codes = []
+
+        def guess(number):
+            try:
+                store.change("login", dict(name=f"nobody{number}", password="guess"), source="far")
+            except HTTPException as exc:
+                codes.append(exc.status_code)
+
+        with patch.object(accounts, "derive", derive):
+            crowd = [threading.Thread(target=guess, args=(n,)) for n in range(accounts.WAITING)]
+            for thread in crowd:
+                thread.start()
+            self.assertTrue(entered.acquire(timeout=5))
+            # One guess is being checked, the others wait. The database is free, and a
+            # person signed in confirms a step without waiting for any of them.
+            began = time.monotonic()
+            with accounts.transaction(self.db):
+                pass
+            store.confirm(dict(name=OWNER["name"]), OWNER["password"])
+            self.assertLess(time.monotonic() - began, 3)
+            # Somebody with the right password takes the last place and gets in.
+            signed_in = []
+            owner = threading.Thread(target=lambda: signed_in.append(store.change("login", OWNER)))
+            owner.start()
+            self.assertTrue(self.until(lambda: store.places["sign-in"]._value == 0))
+            guess("more")  # No place left: told at once, no thread is kept.
+            self.assertEqual(codes, [429])
+            go.set()
+            for thread in (*crowd, owner):
+                thread.join(10)
+        self.assertEqual((len(signed_in), codes[1:]), (1, [403] * accounts.WAITING))
+        self.assertEqual(store.places["sign-in"]._value, 1 + accounts.WAITING)
+
+    def test_guessing_does_not_stop_people_who_are_signed_in(self):
+        from allmachine import accounts
+
+        self.setup()
+        store = accounts.Accounts(self.db)
+        store.failures.extend([time.monotonic()] * accounts.ATTEMPTS_OVERALL)
+        with self.assertRaises(HTTPException) as refused:
+            store.change("login", OWNER)
+        self.assertEqual(refused.exception.status_code, 429)
+        owner = dict(name=OWNER["name"], role="admin")
+        store.confirm(owner, OWNER["password"])
+        # At their own account the limit stays.
+        for _ in range(accounts.ATTEMPTS):
+            with self.assertRaises(HTTPException):
+                store.confirm(owner, "wrong")
+        with self.assertRaises(HTTPException) as refused:
+            store.confirm(owner, OWNER["password"])
+        self.assertEqual(refused.exception.status_code, 429)
+
+    def until(self, ready, seconds=5):
+        end = time.monotonic() + seconds
+        while not ready() and time.monotonic() < end:
+            time.sleep(0.01)
+        return ready()
+
+    def test_a_password_changed_meanwhile_is_not_accepted(self):
+        from allmachine import accounts
+
+        self.setup()
+        self.send("manage", dict(**USER, op="create", role="viewer"))
+        store = accounts.Accounts(self.db)
+        verify = store._verify
+
+        def changed(*args):
+            known = verify(*args)
+            with accounts.transaction(self.db) as db:
+                store._save(db, USER["name"], "viewer", "another long password")
+            return known
+
+        with patch.object(store, "_verify", changed), self.assertRaises(HTTPException) as refused:
+            store.change("login", USER)
+        self.assertEqual(refused.exception.status_code, 403)
 
     def test_users_and_session_revocation(self):
         self.setup()

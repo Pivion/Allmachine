@@ -4,16 +4,19 @@ import subprocess
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import paramiko
 import uvicorn
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from allmachine import client
+from allmachine import client, registry
+from allmachine.machine_folders import Publications
 from allmachine.server import create_app
 
 USER = {"name": "demo-admin", "password": "testing-only-password"}
@@ -60,6 +63,22 @@ class ShareTests(unittest.TestCase):
             self.root / "db.sqlite",
             setup_token=TOKEN,
         )
+
+    def test_a_temporary_machine_shares_no_folder(self):
+        key = "k" * 48
+        machines = dict(pc=dict(name="PC", key_hash=registry.key_hash(key)))
+        shares = types.SimpleNamespace(
+            storage=types.SimpleNamespace(locations=[]),
+            sites=types.SimpleNamespace(permits=lambda *_: True),
+        )
+        folders = Publications(shares, machines)
+        body = dict(machine="pc", key=key, name="Work", id="a" * 32)
+        pub = folders.grant(dict(name="alice"), body)
+        self.assertTrue(folders.registered(pub))
+        machines["pc"]["expires"] = int(time.time()) + 600
+        self.assertFalse(folders.registered(pub))
+        with self.assertRaisesRegex(HTTPException, "temporary machine"):
+            folders.grant(dict(name="alice"), body)
 
     def test_publisher_in_launcher_update(self):
         import io

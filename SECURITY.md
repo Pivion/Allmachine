@@ -11,7 +11,7 @@ Please report privately, not in a public issue:
 
 Include what you can of:
 
-- the version (the server panel on the dashboard shows it; `allmachine --version` shows a client's),
+- the version (the server panel on the dashboard shows it; `allmachine --version` shows a client's, on Windows its **Updates** page),
 - how Allmachine is installed (the compose file with secrets and addresses removed),
 - the steps to reproduce, and what an attacker gains,
 - whether you have seen it used.
@@ -22,12 +22,14 @@ You will get an answer as soon as the maintainer can read it. This is a small pr
 
 Reports are most useful where the software breaks a promise it makes. The ones it makes:
 
-- **Only the manager can reach Docker.** The dashboard and the cloud desktops cannot. The manager accepts a short list of named operations and never a command, a host path or an image name from the dashboard.
-- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. At no level can it raise a control level, create or promote an administrator, attach an NFS share or delete a home for good: the first three take an administrator's own password on the dashboard. It cannot act on a desktop with a higher level than its own.
+- **Only the manager can reach Docker.** The dashboard and the cloud desktops cannot. The manager accepts a short list of named operations and never a command, a host path or an image name from the dashboard. The one exception is the short-lived container the manager starts to install a release or to redeploy, on hosts that allowed it.
+- **A cloud desktop cannot manage Allmachine** unless an administrator gave that desktop a control level. At no level below Development, which [can do anything by design](#what-is-by-design), can it raise a control level, create or promote an administrator, attach an NFS share, approve a cloud app, change Proxmox connections and permissions, or delete a home for good: those are for a person on the dashboard. It cannot act on a desktop with a higher level than its own.
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
 - **A cloud desktop reaches Proxmox only through its permissions.** The API token never leaves the dashboard, a desktop cannot change what it was given, and without the permission for existing guests or for full control it cannot act on a virtual machine or container Allmachine did not create.
 - **A temporary machine gets nothing but its own channels.** Its key cannot open the dashboard, a cloud desktop, a project or another machine, it stops working at the end time on every channel, and nothing of it stays on the computer.
-- **A registered computer does nothing until its owner turns it on there:** agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates are separate switches on that computer.
+- **A registered computer gives no access until its owner allows it there:** agent commands, the browser terminal, remote desktop, port tunnels, remote configuration and remote updates are separate switches on that computer, off by default. Folders are on, but nothing is shared until it is chosen. The exception is a virtual machine that a cloud desktop registers through Proxmox: it starts with agent commands and the terminal on.
+- **A port tunnel reaches only published ports**, on `127.0.0.1` of the computer that published them.
+- **A cloud app gets only what a person allowed.** It runs in a container of its own without network access, a new one does not run until an administrator starts it, and only administrators can open one.
 - **Roles hold.** A viewer cannot do what an operator can, and an operator cannot do what an administrator can.
 - **Updates installed from the dashboard are only installed if signed** by a key that shipped with the running image, and only for an image named by digest. Updating on the host with `docker compose pull` instead trusts the registry and the tag in your compose file.
 - **Folder sharing stays inside the folder** that was shared, for as long as the sharing account is allowed.
@@ -38,7 +40,9 @@ These are deliberate, documented, and not vulnerabilities by themselves:
 
 - People who can open the same cloud desktop share its windows, files and signed-in accounts.
 - Allowing agent commands on a computer lets agents run anything as that user on it.
-- An administrator of the dashboard is trusted. With the Full administration or Development control level, so is the cloud desktop that was given it.
+- A cloud app was written by an agent, and nobody has checked its code. With a permission marked high risk it can do what that permission says.
+- **A cloud desktop at the Development control level can do anything.** The level is for developing Allmachine itself, and it is insecure on purpose: the desktop signs a browser in to the dashboard as an administrator and, on a host that set `SELF_DEPLOY_SOURCE`, replaces the code of Allmachine with its own. That code gets the Docker socket, so everyone who can open the desktop, and every program and agent in it, then has the host in their hands. None of the promises above hold against such a desktop. The limits it still meets, such as steps that ask for an administrator's password, guard against accidents and not against intent. The level is off unless an administrator chooses it, with their password. Never give it to a desktop on an installation whose data or host you would not hand over.
+- An administrator of the dashboard is trusted. With the Full administration control level, so is the cloud desktop that was given it.
 - Inside a cloud desktop there is no boundary between the desktop user and root. The desktop image leaves most system files owned by the desktop user, so a program in a desktop can run code as root in that desktop's container. What confines a desktop is its container: no Docker socket, no other desktop's home, no added privileges, a system call filter, and only the folders it was given.
 - A cloud desktop with Proxmox permissions can do what was ticked for it, to the extent the API token allows in Proxmox. With **create** and **register** it can add machines that take agent commands, and with **api** it can do anything the token can except manage Proxmox users, tokens and permissions.
 - The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it. The [deployment guide](deploy/README.md) says what.

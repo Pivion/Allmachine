@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.1"
+VERSION = "0.26.2"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.2",
+        (
+            "Security: switching off remote configuration, or forgetting the registration, counts at once for port tunnels. Until now an open connection kept what it had until the client restarted.",
+            "Security: the other end of a port tunnel can no longer fill this computer's memory.",
+            "A temporary machine leaves no downloads behind in pip's cache.",
+        ),
+    ),
     (
         "0.26.1",
         (

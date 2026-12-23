@@ -139,6 +139,7 @@ class Publications:
         info = self.machines.get(pub.machine)
         return bool(
             info
+            and not info.get("expires")
             and (info.get("key_hash") or registry.key_hash(info.get("token", "")))
             == pub.registration
         )
@@ -164,6 +165,8 @@ class Publications:
             or not registry.authorized(self.machines.get(machine), "Bearer " + key)
         ):
             raise HTTPException(403, "Check this PC’s registration in Machines.")
+        if self.machines[machine].get("expires"):
+            raise HTTPException(403, "A temporary machine shares no folders.")
         name, nonce = body.get("name"), body.get("id")
         desktop = body.get("desktop") is True
         if desktop and not self.desktop_enabled():

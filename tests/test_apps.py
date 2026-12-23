@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import gzip
 import io
 import json
 import tarfile
@@ -158,6 +159,19 @@ class Bundle(unittest.TestCase):
         self.assertTrue(members["lib"][0].isdir())
         self.assertEqual(members["bin/tool"][0].mode, 0o755)
         self.assertEqual(members["server.py"][0].mode, 0o644)
+
+    def test_a_folder_entry_cannot_hide_what_follows_it(self):
+        hidden = entry("up", tarfile.SYMTYPE, "../../etc")
+        folder = entry("lib", tarfile.DIRTYPE)
+        raw = archive(mode="w:", extra=[folder, hidden])
+        # The folder claims the next entry as its content. tarfile reads it anyway.
+        at = raw.index(b"lib/") // 512 * 512 if b"lib/" in raw else raw.index(b"lib\0") // 512 * 512
+        head = tarfile.TarInfo("lib")
+        head.type, head.size = tarfile.DIRTYPE, 512
+        forged = raw[:at] + head.tobuf(tarfile.USTAR_FORMAT) + raw[at + 512 :]
+        for name, data in (("forged", forged), ("old kind", archive(extra=[entry("a/", tarfile.AREGTYPE)]))):
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.unpack(gzip.compress(data) if name == "forged" else data)
 
     def test_names_as_tar_writes_them_are_accepted(self):
         data = archive({"./server.py": b"x"}, extra=[entry("./", tarfile.DIRTYPE)])

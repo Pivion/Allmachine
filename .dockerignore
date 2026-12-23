@@ -3,6 +3,7 @@
 !allmachine/**
 **/__pycache__/
 !requirements.txt
+!requirements.lock
 !deploy/
 deploy/*
 !deploy/container/

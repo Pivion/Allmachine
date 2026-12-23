@@ -54,7 +54,10 @@ class Upstream:
         reply = web.json_response(seen, status=201 if request.method == "POST" else 200)
         reply.headers.add("Set-Cookie", "own=1; Path=/; Domain=example.com")
         reply.headers.add("Set-Cookie", "__Host-allmachine-app=stolen; Path=/; Secure")
-        reply.headers["Content-Security-Policy"] = "img-src 'none'"
+        reply.headers["Content-Security-Policy"] = "img-src 'none'; report-uri https://elsewhere.example/r; report-to e"
+        reply.headers["Content-Security-Policy-Report-Only"] = "default-src 'none'; report-uri https://elsewhere.example/r"
+        for name in ("Report-To", "Reporting-Endpoints", "NEL", "Link", "Clear-Site-Data"):
+            reply.headers[name] = "elsewhere"
         reply.headers["Strict-Transport-Security"] = "max-age=9; includeSubDomains"
         return reply
 
@@ -235,6 +238,8 @@ class Opening(test_apps.Dashboard):
         for part in ("default-src 'self'", "connect-src 'self'", "form-action 'self'", "frame-ancestors 'none'"):
             self.assertIn(part, ours)
         self.assertNotIn("strict-transport-security", headers)
+        # Nothing that reports to another address or clears the whole domain.
+        self.assertNotIn("elsewhere", str(headers))
         self.assertEqual(headers["cross-origin-resource-policy"], "same-origin")
 
     def test_what_allmachine_itself_sends_cannot_come_from_a_browser(self):

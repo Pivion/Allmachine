@@ -11,20 +11,20 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 ## The dashboard
 
-Sign in at your server's HTTPS address. The home page is one overview with four sections.
+Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, and **Active jobs** appears while something runs. The selector at the top right switches between the system's appearance, **Light** and **Dark**.
 
 ![Dashboard home with the server panel, cloud desktops, machines and projects](images/dashboard-home.jpg)
 
 ### Cloud desktops
 
-Each card is one cloud desktop: a Linux desktop that runs on the server and opens in your browser. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out.
+Each card is one cloud desktop: a Linux desktop that runs on the server and opens in your browser. **Open desktop** opens it in a new tab. A stopped desktop shows the button greyed out. Where the server offers its LAN address, **Open over LAN** goes there directly, and **Settings → This browser → Preferred route** makes that the choice for this browser.
 
 The **⋯** button on a card opens its menu:
 
 ![A cloud desktop card with its menu open](images/dashboard-card-menu.png)
 
-- **Default machine for agent commands** picks the computer agents in that desktop use when you ask for work on another machine without naming one. It is only a hint. It appears on desktops with workspace access, over HTTPS.
-- **Copy agent prompt** copies a starting prompt for an agent inside the desktop.
+- **Default machine for agent commands** picks the computer agents in that desktop use when you ask for work on another machine without naming one. It is only a hint. It appears on running desktops with workspace access, over HTTPS.
+- **Copy agent prompt** copies a starting prompt for an agent inside a running desktop with workspace access.
 - Administrators also get **Start**, **Restart**, **Stop**, **Edit**, **Update apps**, **Recreate** and **Delete**, and **Apply image update** when the desktop runs an older image.
 - Where an administrator has allowed it (**Edit → Allow installing Ubuntu packages from inside this desktop**), the desktop has a **Software** app: search apps and Ubuntu's packages, then install, remove or update them without recreating the desktop. The dashboard shows the same list, and what you install is reinstalled whenever the desktop is recreated. In a terminal use `allmachine software search blender`, `allmachine software install blender`, `remove`, `update` and `list`.
 
@@ -42,16 +42,16 @@ Not every setting of a desktop needs that. Its name, who can open it, the contro
 
 ### Machines
 
-Each card is a registered computer. The server itself is not listed here; the panel at the top of the page shows its name, status, version and usage. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg or headless).
+Each card is a registered computer. The server itself is not listed here; the panel at the top of the page shows its name, status, version and usage. Every card has the same lines: status, projects, usage, and the client version with how it runs (Wayland, Xorg, headless or Windows).
 
 
-- **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
+- **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen, with **View only**, **Save screenshot** and **Full screen** above it. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
 - The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**. **Configure** switches its services: folders, agent commands, the remote terminal, the remote desktop and port tunnels. Switching folders from here needs client 0.26.0 or newer, and a headless client has no such switch.
 
-Machines are not added here. Open **Clients**, choose the **Linux** or **Windows** tab, on Linux also **Wayland or Xorg** or **Headless**, and run the install command on the computer, or register it under **Preferences → Registration** in its client.
+Machines are not added here. Open **Clients**, choose the **Linux** or **Windows** tab, on Linux also **Wayland or Xorg** or **Headless**, and run the install command on the computer. The command works once, within 10 minutes, while you stay signed in. With **Register and start this machine during installation** ticked it also registers the computer. Otherwise register it under **Preferences → Registration** in its client.
 
-The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program), the remote terminal (a PowerShell session in the browser), remote desktop, connecting shared folders and start at sign-in. A connected folder appears as a drive, named after the folder, taking the last free letter. That needs WinFsp and SSHFS-Win, which **Folders → Check connection tools** installs with `winget`; WinFsp is a file system driver, so Windows asks for an administrator's approval once. A folder on the Windows PC can be shared the same way as on Linux, with **Add local folder** and **Share folder**: it has to be on a local disk and outside system, program and settings folders. Links and junctions inside it are neither shown nor followed, and a file that also has a name outside the folder is left out. Approved parents, remote configuration and remote updates work as on Linux. In a terminal on the Windows PC, `allmachine status`, `start`, `show`, `restart`, `quit` and `update` talk to the running client; the fuller command set of the Linux client is not there yet. For remote desktop the Windows client serves the screen itself, so there is no screen server to install. It shows the main display of the signed-in session; the sign-in screen and administrator approval prompts are outside what it can show. The **Windows** install command is pasted into PowerShell; it installs for that user only, without administrator rights, into `%LOCALAPPDATA%\Allmachine` with a Python environment of its own, and keeps settings in `%APPDATA%\Allmachine`. It needs Python 3.11 or newer and fetches Python 3.12 with `winget` if there is none.
+The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program), the remote terminal (a PowerShell session in the browser), remote desktop, connecting and sharing folders, port tunnels and start at sign-in. A connected folder appears as a drive, named after the folder, taking the last free letter. That needs WinFsp and SSHFS-Win, which **Folders → Check connection tools** installs with `winget`; WinFsp is a file system driver, so Windows asks for an administrator's approval once. A folder on the Windows PC can be shared the same way as on Linux, with **Add local folder** and **Share folder**: it has to be on a local disk and outside system, program and settings folders. Links and junctions inside it are neither shown nor followed, and a file that also has a name outside the folder is left out. Approved parents, remote configuration and remote updates work as on Linux. In a terminal on the Windows PC, `allmachine status`, `start`, `show`, `restart`, `quit` and `update` talk to the running client, and `allmachine notes` works as on Linux; the fuller command set of the Linux client is not there yet. For remote desktop the Windows client serves the screen itself, so there is no screen server to install. It shows the main display of the signed-in session; the sign-in screen and administrator approval prompts are outside what it can show. The **Windows** install command is pasted into PowerShell; it installs for that user only, without administrator rights, into `%LOCALAPPDATA%\Allmachine` with a Python environment of its own, and keeps settings in `%APPDATA%\Allmachine`. It needs Python 3.11 or newer and fetches Python 3.12 with `winget` if there is none.
 
 #### A temporary machine
 
@@ -77,7 +77,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 **Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations such as Proxmox, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
 
-**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. The apps themselves then appear on the home page under **Cloud apps**, where you start, open and manage them. Switching cloud apps off stops all of them.
+**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. An agent publishes one with `allmachine app`, and administrators see it on the home page under **Cloud apps**. A new app does not run until you choose **Review**, decide what it may use and start it. A later version that asks for more waits for you again. Opening an app in the browser needs [an address for apps](../deploy/README.md#addresses-for-cloud-apps). Agents call the functions an app offers with `allmachine apis`. Switching cloud apps off stops all of them.
 
 ## The Linux client
 
@@ -99,7 +99,7 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 
 **Services** in the sidebar are folders, agent commands, the remote terminal, the remote desktop and port tunnels. Each shows **On** or **Off** and has a switch on its page and in the tray menu. Turning folders off disconnects the shared folders and stops sharing the ones of this PC; they come back when you turn it on again.
 
-Agent commands, remote terminal, remote desktop and port tunnels are independent and off by default. Folders are on, and connect only what you chose. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details** controls whether usage figures and the system description are sent.
+Agent commands, remote terminal, remote desktop and port tunnels are independent and off by default. Folders are on, and connect only what you chose. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details, CPU, memory and disk usage** controls whether usage figures and the system description are sent.
 
 When an action must stop services first, such as installing an update or signing out, the client asks you to confirm:
 
@@ -109,6 +109,8 @@ When an action must stop services first, such as installing an update or signing
 ## The allmachine command
 
 Both the graphical client and the headless client install `allmachine` in `~/.local/bin`. On a graphical install it controls the running client; if another program already uses the name, the command is `allmachine-gui`.
+
+Inside a cloud desktop `allmachine` is another command, made for agents: it runs work on registered computers and reaches the functions of this server. `allmachine brief` there explains it.
 
 ### Run and stop
 
@@ -130,7 +132,7 @@ On a graphical install, `restart` and `quit` accept `--yes` to skip the confirma
 | `allmachine set SETTING VALUE` | Change one setting, for example `allmachine set commands on` or `allmachine set timeout 0`. |
 | `allmachine terminal-sudo enable\|disable\|status` | Headless only. Allow the account's normal sudo rules in the remote terminal. |
 
-Settings for `set`: `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `remote_config`, `remote_updates`, plus `desktop` on a graphical install and `terminal_sudo` on a headless one. Enabling access still asks you to type `yes`.
+Settings for `set`: `commands`, `timeout`, `terminal`, `tunnels`, `metrics`, `autostart`, `remote_config`, `remote_updates`, plus `folders` and `desktop` on a graphical install and `terminal_sudo` on a headless one. A graphical install asks you to type `yes` for every change, a headless one when you enable access.
 
 ### Registration and sign-in
 
@@ -142,6 +144,10 @@ Settings for `set`: `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `
 | `allmachine login` / `logout` | Save or revoke the sign-in used for folders. |
 | `allmachine dashboard` | Print the dashboard and desktop addresses. |
 
+On a graphical install, `register` and `import` need the client stopped. While it runs, use **Preferences → Registration** in its window.
+
+A saved sign-in can also be revoked in the dashboard, under **Settings → My account → Saved client sign-ins**.
+
 ### Folders
 
 | Command | Effect |
@@ -151,6 +157,8 @@ Settings for `set`: `commands`, `metrics`, `timeout`, `terminal`, `autostart`, `
 | `allmachine run --publish PATH` | Share a local folder with authorized users. |
 | `allmachine unmount NAME` / `unpublish PATH` | Forget a mount or a shared folder. |
 | `allmachine roots`, `approve-root PATH`, `remove-root ID` | Manage parent folders that admins may share subfolders from. |
+
+On a graphical install the client has to be running for these. On a headless one, `allmachine run` keeps the client in the foreground until Ctrl+C, so stop the service first with `allmachine quit`. To add a mount while the service runs, use `allmachine login --mount NAME`.
 
 ### Tools and updates
 
@@ -164,7 +172,7 @@ Run any command with `--help` for its options.
 
 ## Virtual machines on Proxmox
 
-Where an administrator connected a Proxmox host and gave a cloud desktop permissions under **Settings → Integrations**, `allmachine vm` in that desktop creates and looks after virtual machines and containers. See the [deployment guide](../deploy/README.md#proxmox-virtual-machines-and-containers-for-agents) for connecting the host and what each permission allows.
+Where an administrator connected a Proxmox host and gave a cloud desktop permissions under **Settings → Integrations → Proxmox**, `allmachine vm` in that desktop creates and looks after virtual machines and containers. See the [deployment guide](../deploy/README.md#proxmox-virtual-machines-and-containers-for-agents) for connecting the host and what each permission allows.
 
 | Command | Effect |
 | --- | --- |
@@ -173,7 +181,7 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm list` | Virtual machines and containers, and which ones Allmachine created |
 | `allmachine vm templates` | Templates to clone, container images and ISOs |
 | `allmachine vm create NAME --template ID --cores N --memory MB` | A virtual machine cloned from a template. `--disk GB` grows its disk, `--ssh-key FILE` and `--user NAME` set up access, `--no-start` leaves it off, `--register` also makes it an Allmachine machine |
-| `allmachine vm create NAME --container --template ID` | A container from a container template, or with `--node NODE --template storage:vztmpl/FILE` from an image |
+| `allmachine vm create NAME --container --template ID` | A container from a container template, or with `--template storage:vztmpl/FILE` from an image. With several nodes, add `--node NODE`, also with `--iso` |
 | `allmachine vm create NAME --iso storage:iso/FILE --disk GB --cores N --memory MB` | A new, empty virtual machine that starts from an ISO. `--ostype win11` sets it up for Windows, `--drivers storage:iso/FILE` adds the VirtIO driver ISO and `--unattend storage:iso/FILE` an ISO with an answer file. Without an answer file the system is installed from the Proxmox console |
 | `allmachine vm info ID` | One guest, with its network addresses |
 | `allmachine vm start`, `shutdown`, `stop`, `reboot` `ID` | Power |
@@ -204,7 +212,7 @@ allmachine notes edit 12 "Tests need Node 24"
 allmachine notes remove 12
 ```
 
-The command takes the project from the folder it is run in. `--project NAME` names another. A file is kept by its path inside the project, so a note is found wherever the project's folder is on each computer. Agents are named `claude`, `codex` or `hermes` by themselves; `--as NAME` or the `ALLMACHINE_AGENT_NAME` variable sets another name. The server adds which computer or cloud desktop a note came from.
+The command takes the project from the folder it is run in. `--project NAME` names another. A file is kept by its path inside the project, so a note is found wherever the project's folder is on each computer. Agents are named `claude`, `codex` or `hermes` by themselves; `--as NAME` or the `ALLMACHINE_AGENT_NAME` variable sets another name. The server adds which computer a note came from. For cloud desktops it is what the desktop says, since those attached to the shared workspace use one connection: a program in one can write in the name of another.
 
 **Agents in cloud desktops** find this in their Allmachine guide, and `allmachine brief` shows the notes. **On a registered computer** tell your agent, for example with this in the project's `AGENTS.md` or `CLAUDE.md`:
 
@@ -252,7 +260,7 @@ Port 8080 is used inside every cloud desktop, so choose another number with `--l
 
 ### From the dashboard
 
-**Configure** on a machine's card has **Port tunnels** with the machine's other services, and its ports below once it is on, and **Settings → General → Port tunnels by computer** shows what every connected computer publishes and takes. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open port tunnels** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. **Port tunnels** in the same pane switches the function off for the whole server. A machine's card shows what it publishes.
+**Configure** on a machine's card has **Port tunnels** with the machine's other services, and its ports below once it is on, and **Settings → General → Port tunnels → By computer** shows what each connected computer publishes and takes, if it has tunnels on or allows remote configuration. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open now** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. The commands above work for everyone who can open a cloud desktop attached to the shared workspace. **Available to** set to **Disabled**, then **Save general settings**, switches the function off for the whole server. A machine's card shows what it publishes.
 
 A temporary machine has no tunnels. UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
 
@@ -264,13 +272,15 @@ A temporary machine has no tunnels. UDP travels inside the same connection as ev
 | --- | --- |
 | Viewer | Project names, machine state, job status, own password and the client download |
 | Operator | Viewer access, the shared cloud desktop, agent commands and job output |
-| Admin | Operator access, folder mounts, storage, cloud desktops, machines and users |
+| Admin | Operator access, folder mounts, remote desktops and terminals of machines, storage, cloud desktops, machines and users |
 
-An administrator creates users, changes roles, resets passwords and removes accounts in **Settings**. Creating an administrator, promoting someone to one, resetting an administrator's password, raising a cloud desktop's control level and attaching an NFS share each ask for your own password first. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
+These are the defaults. **Settings → General** changes who may open cloud desktops, use agent commands, folders, remote desktops and terminals, and download the client.
+
+An administrator creates users, changes roles, resets passwords and removes accounts in **Settings → Users**. Creating an administrator, promoting someone to one, resetting an administrator's password, raising a cloud desktop's control level, attaching an NFS share, connecting or changing a Proxmox host, giving a cloud desktop more Proxmox permissions, and allowing a cloud app something marked high risk or its automatic updates each ask for your own password first. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
 
 After ten unsuccessful sign-ins to one account from one address within a minute, that account is held for a minute; other accounts are not affected. Behind a reverse proxy every visitor shares the proxy's address.
 
-Browser sessions last up to 12 hours by default. The Linux client renews its session every 15 minutes while connected; turn that off under **Settings → General → Allow client sign-in renewal and saved sessions**. Session length and the desktop, agent command, folder and download permissions are all under **Settings → General**.
+Browser sessions last up to 12 hours by default. The Linux client renews its session every 15 minutes while connected; turn that off under **Settings → General → Allow client sign-in renewal and saved sessions**. Session length is under **Settings → General** too.
 
 A headless machine's browser terminal blocks `sudo` by default. To let it use the Linux account's existing sudo rules, turn on **Allow sudo in terminal** on that machine with `allmachine config-menu`. That is a separate choice from enabling the terminal, and it can only be made on the machine itself.
 

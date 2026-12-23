@@ -21,7 +21,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install 'PySide6-Essentials>=6.6,<7'
 ```
 
-Node.js is only used to syntax-check the dashboard scripts. Docker with the Compose plugin is only needed to validate `compose.yaml` and to build the image.
+Node.js checks the syntax of the dashboard scripts and runs their tests. Docker with the Compose plugin is only needed to validate `compose.yaml` and to build the image.
 
 ## Check your change
 
@@ -40,7 +40,7 @@ docker compose --env-file /dev/null config --quiet
 docker compose --env-file /dev/null -f deploy/compose.two-service.yaml config --quiet
 ```
 
-The `checks` workflow on GitHub runs the same on every pull request and push.
+The `checks` workflow on GitHub runs nearly the same on every pull request and on pushes to `main`, `stable` and `edge`.
 
 One test module or test at a time:
 
@@ -67,6 +67,7 @@ What the suite covers:
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |
+| `tests/test_apps.py`, `test_app_manager.py`, `test_app_open.py`, `test_app_permissions.py` | Cloud apps: publishing and approval, their containers, their own addresses, and what they may use |
 | `tests/test_notes.py` | Notes of agents: what is kept, the three ways in, and `allmachine notes` on a computer and in a cloud desktop |
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
@@ -84,7 +85,7 @@ The tests of the dashboard scripts cover only part of them, and their stand-in f
 ./demo --port 8791
 ```
 
-The demo serves the dashboard on loopback with temporary sample projects and two sample machines. It never touches a production database.
+The demo serves the dashboard on loopback with temporary sample projects, a sample server and one sample machine. It never touches a production database.
 
 Its limits matter when testing: it shows two sample cloud desktops that cannot be opened, and has no jobs, no HTTPS and no Settings. To see those parts of the home page, set `current` and `adminData` to sample values in the browser console and call `draw()`; set `busy = true` first so the 1.5-second poll does not overwrite them.
 
@@ -99,13 +100,18 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/sites.py`, `stream.py` | The addresses the server answers on, and streaming cloud desktops from their own address |
 | `allmachine/accounts.py`, `control.py`, `devices.py` | Users and sessions, the control channel for cloud desktops, machine enrollment |
 | `allmachine/release.py`, `selfupdate.py` | Server version and change log, release signing keys, the protocol minimum, signed server updates |
-| `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js`, `theme.js`; the browser terminal (`terminal.*`) and the remote desktop viewer (`remote.*`) |
+| `allmachine/web/` | Dashboard: `app.js` (home page), `admin.js`, `desktops.js`, `integrations.js`, `settings.js`, `apps.js` (cloud apps), `theme.js`; the notes page (`notes.*`), the browser terminal (`terminal.*`) and the remote desktop viewer (`remote.*`) |
 | `allmachine/desktops.py`, `deploy/container/manager.py` | Desktop settings and the only service with the Docker socket |
-| `allmachine/linux.py`, `client.py` | Qt client and its connections |
+| `allmachine/linux.py`, `client.py` | Qt client and its connections, on Linux and Windows |
 | `allmachine/headless.py`, `console_menu.py`, `desktop_cli.py` | The `allmachine` command for headless and graphical installs |
 | `allmachine/updates.py`, `download.py` | Client version, client change log, client update verification and the client packages |
 | `allmachine/storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` | Server and client folders |
 | `allmachine/agent.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
+| `allmachine/apps.py`, `app_spec.py`, `app_calls.py`, `app_proxy.py`, `deploy/container/app.py`, `app_control.py`, `app_host.py` | Cloud apps |
+| `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
+| `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |
+| `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
+| `deploy/windows/` | A Windows virtual machine for testing, and the Windows runtime |
 | `deploy/container/` | Scripts that run inside the containers |
 
 ## Dashboard conventions
@@ -132,6 +138,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 2. Add an entry at the top of `SERVER_CHANGES` in `release.py` for a server change; the dashboard's **What’s new** shows it. For a client change, add an entry at the top of `CHANGES` in `updates.py`; What’s new shows that too. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
 3. Run the checks above.
 4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures. Before a stable release, review every guide and picture against the product and record it with `--approve`; publishing to stable refuses without a current record. See [Publishing a server release](../deploy/release/README.md#documentation-review-before-a-stable-release).
+5. Before a stable release, have the code reviewed for security by someone who did not write it, fix what comes up and record it with `python deploy/release/check_security.py --approve`. Publishing to stable refuses without a record of exactly the code being released. See [Security review before a stable release](../deploy/release/README.md#security-review-before-a-stable-release).
 
 ## A Windows virtual machine that installs itself
 
@@ -178,11 +185,11 @@ Allmachine is released as the server. "Allmachine 0.13" is a server version: the
 | What | Where its version is | Released |
 | --- | --- | --- |
 | Server: dashboard, manager and desktop image | `SERVER_VERSION` in `allmachine/release.py` | As the release itself |
-| Linux client and command line | `VERSION` in `allmachine/updates.py` | Inside the server image; each client updates from its own server |
-| A client for another platform | Its own version, same bump rules | Inside the server image, or through that platform's own channel |
+| Linux and Windows client, and command line | `VERSION` in `allmachine/updates.py` | Inside the server image; each client updates from its own server |
+| A further client that is a program of its own | Its own version, same bump rules | Inside the server image, or through that platform's own channel |
 | A plugin for another system | Its own version, in its own repository | On its own schedule, never in the server image |
 
-A fix to one client raises only that client's version, so the others are not offered an update. When a server release carries a new client version, say so in its `SERVER_CHANGES` entry: the published release notes are that entry.
+The Linux and Windows clients share one version, so a fix for either is offered to both. When a server release carries a new client version, say so in its `SERVER_CHANGES` entry: the published release notes are that entry.
 
 What keeps these working together is not matching version numbers but the protocol number, `PROTOCOL` in `allmachine/common.py`. It is one whole number for the interface that programs use: the API calls and sockets of clients, the command line and plugins.
 
@@ -197,14 +204,14 @@ Before 1.0 the protocol, the container's settings and the data folder layout may
 
 ## Deploying
 
-The running application is separate from the checkout; committing or pushing publishes nothing. In outline:
+The running application is separate from the checkout; committing, or pushing to `main`, publishes nothing. Pushing to `stable` or `edge` publishes a release. In outline:
 
 1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
-2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes and the previous image.
+2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes, the data volumes of cloud apps and the previous image.
 3. Get the new image: `docker compose pull` for a published one, or build it under the name the compose file uses.
 4. Run `docker compose up -d`. Compose replaces the manager, and the manager replaces the dashboard. Running desktops keep their containers.
 5. Verify the served version, the public and LAN routes, storage and that desktops were not recreated.
 
-On a host that set `SELF_DEPLOY_SOURCE`, a cloud desktop at the Development control level does steps 2 to 4 with `allmachine admin deploy <commit>`. The older two-service layout builds with `docker compose build` and replaces both services with `docker compose up -d --wait`.
+On a host that set `SELF_DEPLOY_SOURCE`, a cloud desktop at the Development control level does steps 3 and 4 with `allmachine admin deploy <commit>`, after backing up the compose files, the database and the previous image. It does not back up home volumes. The older two-service layout builds with `docker compose build` and replaces both services with `docker compose up -d --wait`.
 
 Test container changes in a separate Compose project with its own image tag, ports and volumes. Never mount production homes or databases into a test. See [Updates and recovery](../deploy/README.md#updates-and-recovery).

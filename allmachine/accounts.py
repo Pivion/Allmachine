@@ -33,6 +33,12 @@ def transaction(path):
 # and for the whole server.
 ATTEMPTS = 10
 ATTEMPTS_OVERALL = 300
+# Checking a password is slow on purpose. One at a time is checked for people
+# signing in, and one for people signed in, so neither waits for the other. A few
+# more wait their turn; beyond that they are asked to come back, so that a flood
+# does not take the threads everyone else needs.
+WAITING = 8
+PATIENCE = 5
 # The answer (428) that makes the dashboard ask for the password and try again.
 CONFIRM = "Confirm with your password."
 
@@ -76,6 +82,10 @@ class Accounts:
         # Recent sign-in attempts, per account and address, plus all of them.
         self.failures = deque()
         self.attempts = {}
+        self.turns = {lane: threading.Lock() for lane in ("sign-in", "signed-in")}
+        self.places = {
+            lane: threading.BoundedSemaphore(1 + WAITING) for lane in self.turns
+        }
         self.token = None
         with transaction(path) as db:
             db.execute(
@@ -352,11 +362,19 @@ class Accounts:
         launcher=False,
         source="",
     ):
+        known = None
+        if action in ("login", "password"):
+            # Before anything is locked: this is the slow part, and open to anyone.
+            who = body.get("name") if action == "login" else (actor or {}).get("name")
+            known = self._verify(
+                "sign-in" if action == "login" else "signed-in",
+                who,
+                body.get("password" if action == "login" else "current", ""),
+                source,
+                "Incorrect username or password.",
+            )
         with self.lock:
-            tried = None
-            if action in ("login", "setup", "password"):
-                who = body.get("name") if action != "password" else (actor or {}).get("name")
-                tried = self._begin(who, source)
+            tried = self._begin(body.get("name"), source) if action == "setup" else None
             with transaction(self.path) as db:
                 if action == "manage" and (not actor or actor["role"] != "admin"):
                     raise HTTPException(403, "Administrator access required.")
@@ -379,9 +397,8 @@ class Accounts:
                     if initialize:
                         initialize(db)
                 elif action in ("login", "password"):
-                    check = body.get("password" if action == "login" else "current", "")
-                    candidate = derive(check, row["salt"] if row else bytes(16))
-                    if not row or not hmac.compare_digest(row["pwhash"], candidate):
+                    # Still the password that was checked a moment ago.
+                    if not row or (row["salt"], row["pwhash"]) != known:
                         raise HTTPException(403, "Incorrect username or password.")
                     if action == "password":
                         self._save(db, name, row["role"], body.get("password"))
@@ -436,12 +453,41 @@ class Accounts:
                 self.token = None
             return sid
 
-    def _begin(self, who, source):
+    def _verify(self, lane, who, password, source, refusal):
+        """Check a password with nothing locked meanwhile. Returns what it matched."""
+        busy = HTTPException(429, "Too many people are signing in. Try again in a moment.")
+        if not self.places[lane].acquire(blocking=False):
+            raise busy
+        try:
+            if not self.turns[lane].acquire(timeout=PATIENCE):
+                raise busy
+            try:
+                return self._compare(lane == "sign-in", who, password, source, refusal)
+            finally:
+                self.turns[lane].release()
+        finally:
+            self.places[lane].release()
+
+    def _compare(self, anyone, who, password, source, refusal):
+        with self.lock:
+            tried = self._begin(who, source, anyone)
+        name = username(who)
+        with closing(sqlite3.connect(self.path, timeout=8)) as db:
+            row = db.execute("SELECT salt,pwhash FROM users WHERE name=?", (name,)).fetchone()
+        candidate = derive(password, row[0] if row else bytes(16))
+        if not row or not hmac.compare_digest(row[1], candidate):
+            raise HTTPException(403, refusal)
+        with self.lock:
+            self._passed(tried, anyone)
+        return row
+
+    def _begin(self, who, source, anyone=True):
         """Count one password attempt; refuse when there were too many.
 
         Counted per account and per address the attempt came from, so
         guessing at one account, or from one address, does not lock everyone
-        else out. The overall ceiling only bounds the work a flood can cause.
+        else out. The overall ceiling only bounds the work a flood can cause, and
+        people who are signed in (not anyone) are neither counted nor held by it.
         """
         now = time.monotonic()
         while self.failures and now - self.failures[0] > 60:
@@ -453,22 +499,40 @@ class Accounts:
         tried = self.attempts.setdefault(key, deque())
         while tried and now - tried[0] > 60:
             tried.popleft()
-        if len(tried) >= ATTEMPTS or len(self.failures) >= ATTEMPTS_OVERALL:
+        if len(tried) >= ATTEMPTS or anyone and len(self.failures) >= ATTEMPTS_OVERALL:
             raise HTTPException(429, "Too many unsuccessful attempts. Wait a minute.")
         tried.append(now)
-        self.failures.append(now)
+        if anyone:
+            self.failures.append(now)
         return tried
 
-    def _passed(self, tried):
+    def _passed(self, tried, anyone=True):
         if tried is None:
             return
         if tried:
             tried.pop()
-        if self.failures:
+        if anyone and self.failures:
             self.failures.pop()
 
     def _check(self, db, actor, password, source):
         """The acting person's own password, for a step that raises privileges."""
+        self._asked(actor, password)
+        tried = self._begin(actor["name"], source, False)
+        row = db.execute(
+            "SELECT salt,pwhash FROM users WHERE name=?", (actor["name"],)
+        ).fetchone()
+        candidate = derive(password, row["salt"] if row else bytes(16))
+        if not row or not hmac.compare_digest(row["pwhash"], candidate):
+            raise HTTPException(403, "Incorrect password.")
+        self._passed(tried, False)
+
+    def confirm(self, actor, password, source=""):
+        """Check the acting administrator's password before a raising step."""
+        self._asked(actor, password)
+        self._verify("signed-in", actor["name"], password, source, "Incorrect password.")
+
+    @staticmethod
+    def _asked(actor, password):
         if not actor or ":" in actor["name"]:
             # A cloud desktop's service account has no password to give.
             raise HTTPException(
@@ -476,19 +540,6 @@ class Accounts:
             )
         if not isinstance(password, str) or not password:
             raise HTTPException(428, CONFIRM)
-        tried = self._begin(actor["name"], source)
-        row = db.execute(
-            "SELECT salt,pwhash FROM users WHERE name=?", (actor["name"],)
-        ).fetchone()
-        candidate = derive(password, row["salt"] if row else bytes(16))
-        if not row or not hmac.compare_digest(row["pwhash"], candidate):
-            raise HTTPException(403, "Incorrect password.")
-        self._passed(tried)
-
-    def confirm(self, actor, password, source=""):
-        """Check the acting administrator's password before a raising step."""
-        with self.lock, transaction(self.path) as db:
-            self._check(db, actor, password, source)
 
     @staticmethod
     def _save(db, name, role, password):

@@ -25,9 +25,10 @@ Know what will run on your host before you start it. Every container below is cr
 | `allmachine-dashboard` | The manager | The web dashboard, its API and the relay to each desktop's stream. Runs as an unprivileged account. | Your ports, and your proxy's network if set | No | Runs always |
 | `allmachine-desktop-<id>` | The manager, when a cloud desktop is created | One Linux desktop streamed to the browser. `main` is the first one. Each has its own home volume. | Outbound only; its stream is reached through a private socket | No | Runs until stopped or deleted |
 | `allmachine-nfs-probe-<name>` | The manager, when an NFS share is tried | Mounts the share read-only for a moment to learn whether it is reachable, so the dashboard never waits on a dead NAS. | None | No | No, removed at once |
-| `allmachine-deploy` | The manager, when a Development cloud desktop asks for a redeploy on a host that set `SELF_DEPLOY_SOURCE` | Builds the image from a commit of your checkout and restarts the manager with it. | Outbound | Yes | Yes, stopped, so its log can be read; the next one replaces it |
+| `allmachine-app-<id>` | The manager, when an administrator starts a cloud app | One small web app that an agent published. Read-only filesystem, half a CPU core and 512 MB at most. | None; it is reached through a private socket | No | Runs until stopped or deleted |
+| `allmachine-deploy` | The manager, when an administrator installs a server update (`SELF_UPDATE=1`) or a Development cloud desktop asks for a redeploy (`SELF_DEPLOY_SOURCE`) | Downloads the signed release, or builds the image from a commit of your checkout, and restarts the manager with it. | Outbound | Yes | Yes, stopped, so its log can be read; the next one replaces it |
 
-Volumes it creates: `allmachine_agent-home` for the first cloud desktop's home, `allmachine_home-<id>` for each further one, and `allmachine_nfs-<name>` for each attached NFS share. Everything else lives in the data folder.
+Volumes it creates: `allmachine_agent-home` for the first cloud desktop's home, `allmachine_home-<id>` for each further one, `allmachine_nfs-<name>` for each attached NFS share, and for each cloud app `allmachine_app-<id>-data` with what it saves and `allmachine_app-<id>-v<number>` with the code of a version. Everything else lives in the data folder.
 
 `docker compose ps` lists only the manager, because the manager creates the rest itself. To see everything:
 
@@ -75,7 +76,7 @@ docker logs allmachine-dashboard 2>&1 | grep 'Allmachine setup token' | tail -1
 
 The first start pulls the image, which is several gigabytes because it contains a full desktop. Open the dashboard, enter the one-time token and create the administrator. The token changes if the dashboard restarts before setup, and stops working once the first administrator exists. Limit who can read the container logs, and keep a second trusted administrator for recovery.
 
-Until release images are published, build the image in a checkout of the repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
+To build the image yourself instead of downloading it, run this in a checkout of the repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
 
 If the dashboard does not appear, `docker logs allmachine` says why. A setting the manager cannot accept, such as a malformed address, is reported there and the dashboard is not started until it is fixed.
 
@@ -99,6 +100,8 @@ All settings are environment variables on the one container. Changing one and ru
 | `PROXY_NETWORK` | none | Name of an existing Docker network. The dashboard joins it under the manager container's name, `allmachine` unless you renamed it. |
 | `ALLOW_NFS_MOUNTS` | off | `1` allows administrators to attach NFS shares from the dashboard. |
 | `SELF_UPDATE` | off | `1` allows administrators to install published, signed server releases from the dashboard. |
+| `SELF_DEPLOY_SOURCE` | off | Source checkout that a Development cloud desktop may redeploy from, as a path the dashboard sees. Read [Redeploying from a Development desktop](#redeploying-from-a-development-desktop) first. |
+| `SELF_DEPLOY_DOCKER`, `SELF_DEPLOY_PLUGINS` | `/usr/bin/docker`, `/usr/libexec/docker/cli-plugins` | Where the host keeps Docker and its Compose plugin, for `SELF_UPDATE` and `SELF_DEPLOY_SOURCE`. |
 | `MACHINE_FOLDERS` | off | `1` allows folders from registered PCs to be mounted into cloud desktops. Grants the dashboard mount privileges. |
 | `DEV_ACCOUNT` | off | Development builds and testing only: `name:password` for a preset administrator. See below. |
 
@@ -112,30 +115,30 @@ Map one host folder to `/config`. It must be a folder on a local disk: it holds 
 
 | Inside `/config` | Content |
 | --- | --- |
-| `data/` | Accounts, settings, job history, graphics settings and the LAN certificate with its private key |
+| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, and the LAN certificate with its private key |
 | `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
 | `workspace/` | Links and the socket that workspace cloud desktops use |
-| `run/` | Private sockets between the manager, the dashboard and each desktop |
+| `run/` | Private sockets between the manager, the dashboard, each desktop and each cloud app |
 | `machine-folders/` | Only with `MACHINE_FOLDERS=1`: where folders from registered PCs are mounted |
-| `backups/` | Only after a redeploy from a Development desktop: a copy of the database from before each one |
+| `backups/` | Only after a server update from the dashboard or a redeploy from a Development desktop: the compose files and a copy of the database from before each one |
 
-Back up `/config` and the desktop home volumes while Allmachine is stopped. Treat a desktop home like a set of credentials: it holds the sign-ins of every app used in that desktop.
+Back up `/config`, the desktop home volumes and the data volumes of cloud apps (`allmachine_app-<id>-data`) while Allmachine is stopped. Treat a desktop home like a set of credentials: it holds the sign-ins of every app used in that desktop.
 
 ## Managed desktops
 
 Docker control is powerful enough to modify the host. Review the image and run Allmachine only on infrastructure you trust. The manager creates containers from its own image with fixed startup commands, and only uses the storage and GPU devices that the host's settings name. The dashboard and the desktops have no Docker access.
 
-1. In **Home → Cloud desktops**, select **New cloud desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. The General desktop access policy also applies. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
+1. In **Home → Cloud desktops**, select **New cloud desktop**. Use HTTPS or the default localhost installation. Choose a unique name and who can open the desktop. Administrators can manage up to 12 desktops per installation. **Settings → General → Shared cloud desktop → Who may open it** also applies, to every desktop. Each session has a persistent home. People opening the same desktop share all windows and signed-in accounts.
 2. Select CPU and memory limits. Zero uses available host resources. Rendering and encoding are independent. Additional desktops start with software graphics. Hermes is chosen like any other app under **Choose apps**. Its dependencies and caches can consume several GiB.
 3. Enable workspace access only for trusted desktops. This grants access to the entire mapped storage roots, opted-in machine folders, and the same agent broker and work-enabled machines. Which machine a desktop sends agent commands to is chosen separately per desktop. Leave it off for an independent home. On the default desktop, workspace access follows the existing global sharing model.
-4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The management panel can start, stop, restart and edit a desktop. Resource or workspace changes recreate it. Save open work before applying changes.
+4. Use the dashboard selector to open the desktop. The default path is `/desktop/`. Additional paths use `/desktop-<id>/`. Route the whole origin through the proxy. The **⋯** menu on its card can start, stop, restart and edit it. The name, who can open it, the control level and a CPU or memory limit above 0 change at once. Setting a limit back to 0, or changing applications, the graphics device or workspace access, recreates the desktop, so save open work first.
 5. The manager starts desktops with the Docker restart policy `unless-stopped`. They keep running while the dashboard is replaced and they are outside the Compose service list. Stop each desktop before taking the whole installation offline. `docker ps -a --filter label=lt.allmachine.project=allmachine` lists them.
 
 ### Delete and restore desktops
 
-**Delete** stops and removes the selected desktop container. It closes the applications and discards its disposable layer. The home is retained unless you explicitly select permanent deletion and type the current desktop name. Shared NAS, server project and PC folders remain intact. Workspace operations wait for the job queue to be idle. If you delete the default desktop, it stays deleted. The client can open the first remaining desktop your account can access.
+**Delete** stops and removes the selected desktop container. It closes the applications and discards its disposable layer. The home is retained unless you explicitly select permanent deletion and type the current desktop name. Shared NAS, server project and PC folders remain intact. A desktop with workspace access is not deleted while a job is queued or running. If you delete the default desktop, it stays deleted. The client can open the first remaining desktop your account can access.
 
-**Saved homes** lists retained volumes and allows **Restore** or **Delete home**. Saved homes contain credentials and still occupy disk space. Restoring uses the previous desktop settings, including who can open the session, and the current installation image. Check those sharing settings before restoring a desktop used by others. Permanent deletion removes only the verified home volume and cannot be undone. Back up any files you need first.
+**Saved homes** lists retained volumes and allows **Restore** or **Delete home**. Saved homes contain credentials and still occupy disk space. Restoring uses the previous desktop settings, including who can open the session, and the current installation image. Check those sharing settings before restoring a desktop used by others. Its Allmachine control level, its Proxmox permissions and its permission to publish cloud apps are not restored. Permanent deletion removes only the verified home volume and cannot be undone. Back up any files you need first.
 
 ### Upgrade from 0.5.x
 
@@ -149,7 +152,7 @@ Select **New cloud desktop → Choose apps** or **Recreate** on an existing desk
 
 The manager applies the selection in the new desktop container. It removes deselected optional desktop packages and uses Ubuntu or the configured vendor source for missing packages. Internet access is required for downloads. A saved marker avoids reinstalling packages on an ordinary restart. If a replacement fails during system package setup, the manager attempts to recover the previous container. If a first install fails, the desktop stays listed so you can change the choices with **Recreate** or remove it. Hermes is prepared separately as the desktop user after startup. Deselecting it stops automatic preparation and removes managed shortcuts while retaining user files.
 
-**Update apps** is an on-demand action for one desktop. Save open work before confirming. The manager waits for an idle workspace, recreates the selected desktop from the installed image and starts it using the same home and catalog choices. Even selected packages already present in the image are checked against the configured repositories. Codex uses the vendor's current Debian package. An existing Hermes installation runs its own updater and desktop build as the desktop user. The dashboard records the last successful check. Ordinary restarts reuse the installed packages.
+**Update apps** is an on-demand action for one desktop. Save open work before confirming. On a desktop with workspace access it is refused while a job is queued or running. The manager recreates the selected desktop from the installed image and starts it using the same home and catalog choices. Even selected packages already present in the image are checked against the configured repositories. Codex uses the vendor's current Debian package. An existing Hermes installation runs its own updater and desktop build as the desktop user. The dashboard records the last successful check. Ordinary restarts reuse the installed packages.
 
 The replacement discards manual changes outside the home and mounted storage. A failed replacement can restore the old container, but changes that Hermes has already made in the persistent home remain. Keep a backup. This action does not update the host, unrelated packages or tools installed manually in the home. **Apply image update** uses the server image and can reset applications to the versions in that image. Choose **Update apps** to apply that image and refresh selected apps together.
 
@@ -173,7 +176,7 @@ Treat the switch as granting system-level control of that one container to every
 
 ### Allmachine control from a cloud desktop
 
-**Edit → Allmachine control from inside this desktop** lets people and agents in one cloud desktop manage Allmachine itself with `allmachine admin`. It is off by default, set per desktop, and changing it recreates that desktop. Each level includes the ones before it:
+**Edit → Allmachine control from inside this desktop** lets people and agents in one cloud desktop manage Allmachine itself with `allmachine admin`. It is off by default, set per desktop, and a change applies at once, without recreating the desktop. Each level includes the ones before it:
 
 | Level | Adds |
 | --- | --- |
@@ -188,16 +191,18 @@ How it is kept in bounds:
 - Each desktop reaches the dashboard through a socket in its own private bridge folder, so the dashboard knows which desktop is asking. The desktop never holds a password or a stored session; its tool only passes requests to a root-side relay.
 - The dashboard checks every request against the level's list of allowed actions, then runs it through the same API and validation the dashboard itself uses, as a service account named `desktop:<id>`. That account cannot sign in with a password and is not listed under Users.
 - Through its control channel or its own web session, a desktop cannot change a control level, its own or another's, and a desktop it creates starts with control off. It cannot act on a desktop that has a higher level than its own, and it cannot change who may open a desktop that has any control level. Permanently deleting a home is refused the same way. A deleted desktop loses its control level, so restoring it starts from none.
-- Three steps that raise privileges take the acting administrator's own password, which the dashboard asks for: raising a desktop's control level, creating an administrator, promoting someone to one or resetting an administrator's password, and attaching an NFS share. A desktop's service account has no password, so a desktop at any level, Full administration and Development included, cannot do any of them, through its control channel or its web session.
+- Steps that raise privileges take the acting administrator's own password, which the dashboard asks for: raising a desktop's control level, creating an administrator, promoting someone to one or resetting an administrator's password, attaching an NFS share, connecting or changing a Proxmox host or giving a desktop more permissions there, and allowing a cloud app something marked high risk or its automatic updates. A desktop's service account has no password, so a desktop at any level, Full administration and Development included, cannot do any of them, through its control channel or its web session. Nor can it start or approve a cloud app.
 - Full administration still covers server settings, storage, machine registrations and the accounts of operators and viewers, and Development can replace the dashboard's code on a host that opted in. Treat both as trusted.
 - Every change made this way is recorded with the desktop it came from. **Edit** on the desktop's card shows the latest ones and `allmachine admin log` lists them.
 - Lowering the level or deleting the desktop ends that desktop's own sessions at once, web sessions included. A dashboard restart ends them too. What a desktop created while it had Full administration or Development stays: operator and viewer accounts, machine registrations and their keys. Review those when you take such a level away.
 
-Treat the level as a grant to everyone who can open that desktop and to every program running in it. Full administration can change nearly everything an administrator can, and Development adds a browser session and, where the host opted in, deploying code. Keep both for desktops only administrators can open.
+Treat the level as a grant to everyone who can open that desktop and to every program running in it. Full administration can change nearly everything an administrator can. Keep it for desktops only administrators can open.
+
+**Development is insecure by design.** It exists for working on Allmachine itself, and a desktop that has it can do anything: it uses the dashboard as an administrator and, where the host set `SELF_DEPLOY_SOURCE`, replaces Allmachine's own code, which holds the Docker socket and with it the host. The limits listed above protect such a desktop from mistakes, not you from the desktop. Use it only on an installation meant for development, or where you would hand that desktop the host itself.
 
 #### Redeploying from a Development desktop
 
-*In a single-container installation, set `SELF_DEPLOY_SOURCE` as an environment variable on the container instead of in `.env`. The checkout must be inside storage the dashboard has (the `projects` folder, or a folder mapped at `/storage/nas`), and the container must have been started with Compose. The deployment then builds the image the container was started from, under the same name, restarts the container with Compose and waits for the new dashboard to be healthy; if it is not, the previous image is put back. The backup goes to `backups/` in the data folder. The steps below describe the older two-service layout.*
+*In a single-container installation, set `SELF_DEPLOY_SOURCE` as an environment variable on the container instead of in `.env`. The checkout must be inside storage the dashboard has (the `projects` folder, which is `/storage/local` to the dashboard, or a folder mapped at `/storage/nas`), and the container must have been started with Compose. The deployment then builds the image the container was started from, under the same name, restarts the container with Compose and waits for the new dashboard to be healthy; if it is not, the previous image is put back. The backup goes to `backups/` in the data folder. The steps below describe the older two-service layout.*
 
 This is off unless the host operator turns it on. Add the source checkout to `.env` beside `compose.yaml`, as a path the dashboard sees inside its storage, then run `docker compose up -d` once:
 
@@ -223,7 +228,7 @@ Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `de
 
 ### Proxmox: virtual machines and containers for agents
 
-**Settings → Integrations → Proxmox** connects Proxmox VE hosts or clusters, as many as you have, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
+**Settings → Integrations → Proxmox** connects Proxmox VE hosts or clusters, up to 16, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
 
 Prepare Proxmox first:
 
@@ -231,7 +236,7 @@ Prepare Proxmox first:
 2. Give the token a role only where it should reach: a resource pool for the guests, the storage for their disks, the templates to clone and, for backups, the backup storage. `PVEVMAdmin` on the pool, `PVEDatastoreUser` on the storage and `PVETemplateUser` on the templates cover creating and running guests; registering a virtual machine through its guest agent also needs `VM.GuestAgent.Unrestricted` (`VM.Monitor` before Proxmox 9), and host status needs `Sys.Audit` on `/`.
 3. Make at least one template to clone. For virtual machines a cloud image with cloud-init and the QEMU guest agent works best.
 
-Then, in **Settings → Integrations → Proxmox**, choose **Add a Proxmox host**, give it a short name and enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
+Then, in **Settings → Integrations → Proxmox**, choose **Add a Proxmox host**, give it a short name and enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the network bridge for new guests, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
 
 Each host has its own token, settings, limits and permissions. What each cloud desktop may do is ticked per desktop and per host, and nothing is allowed until you tick it. A desktop that may use several hosts names one with `allmachine vm --host NAME`; `allmachine vm hosts` lists them.
 
@@ -239,7 +244,7 @@ Each host has its own token, settings, limits and permissions. What each cloud d
 | --- | --- |
 | view | Seeing the hosts, storage and every virtual machine and container |
 | power | Start, shut down, stop and restart |
-| create | Creating from templates, and changing cores, memory and disk |
+| create | Creating from templates or from an ISO, and changing cores, memory and disk |
 | snapshot | Taking, rolling back and removing snapshots |
 | backup | Backing up to the backup storage |
 | delete | Deleting a guest and its disks for good |
@@ -256,7 +261,7 @@ How it is kept in bounds:
 - What the token cannot do in Proxmox, nothing here can do. Scope the token, not only the tick boxes.
 - **api** is deliberately everything else: attaching disks and ISOs, changing any setting, downloading an ISO to a storage, acting on any guest. Only user, token and permission management in Proxmox (`/access`) stays out of reach, and every call that is not a plain read is logged with its path. Tick it only for a desktop you would hand the token itself.
 
-A new virtual machine can also be made empty, from an ISO on a storage: `allmachine vm create NAME --iso local:iso/FILE --disk GB --cores N --memory MB`. It gets a new disk on the storage for new guests, the ISO in its CD drive and a network card on the bridge. With `--ostype win11` (or `win10`, `w2k22`, `w2k25`) it is set up the way Windows expects: UEFI, a q35 machine and, for Windows 11 and Server 2025, a TPM. Windows has no VirtIO drivers of its own, so without `--drivers` the disk is SATA and the network card an e1000, which its installer handles unaided; with `--drivers local:iso/virtio-win.iso` the driver ISO becomes a second CD drive and disk and network are VirtIO. The operating system still has to be installed: an API token cannot open a guest's console, so someone clicks through the installer in the Proxmox console, unless it installs unattended. For that, `--unattend local:iso/FILE` attaches an ISO with an answer file as a further CD drive, and `allmachine vm upload FILE --storage local` puts such an ISO, up to 2 MB, on a storage. `deploy/windows/devvm.py` builds one for Windows 11 and does the whole run; see [the development guide](../docs/development.md#a-windows-virtual-machine-that-installs-itself).
+A new virtual machine can also be made empty, from an ISO on a storage: `allmachine vm create NAME --iso local:iso/FILE --disk GB --cores N --memory MB`. It gets a new disk on the storage for new guests, the ISO in its CD drive and a network card on the bridge. With `--ostype win11` (or `win10`, `w2k22`, `w2k25`) it is set up the way Windows expects: UEFI, a q35 machine and, for Windows 11 and Server 2025, a TPM. Windows has no VirtIO drivers of its own, so without `--drivers` the disk is SATA and the network card an e1000, which its installer handles unaided; with `--drivers local:iso/virtio-win.iso` the driver ISO becomes a second CD drive and disk and network are VirtIO. The operating system still has to be installed: an API token cannot open a guest's console, so someone clicks through the installer in the Proxmox console, unless it installs unattended. For that, `--unattend local:iso/FILE` attaches an ISO with an answer file as a further CD drive, and `allmachine vm upload FILE --storage local`, which needs the **api** permission, puts such an ISO, up to 2 MB, on a storage. `deploy/windows/devvm.py` builds one for Windows 11 and does the whole run; see [the development guide](../docs/development.md#a-windows-virtual-machine-that-installs-itself).
 
 Registering is a choice made each time: `allmachine vm create … --register`, or `allmachine vm register ID` later. For a virtual machine with the guest agent running, the dashboard runs the Allmachine installer inside it as the Linux user you name (`ubuntu` by default), with agent commands and the remote terminal on and started at boot. For a container, or a virtual machine without the agent, it prints a command that works once, within 15 minutes, for the agent to run inside the guest, for example over SSH. Either way the guest then appears under **Machines**, and `allmachine run` works on it like on any machine. Treat **register** together with **create** as the ability to add machines that take commands.
 
@@ -267,10 +272,10 @@ Treat these permissions as a grant to everyone who can open that desktop and to 
 Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.
 
 - **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing.
-- **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` on the container (in `.env` in the older two-service layout), followed by `docker compose up -d`. Without it the dialog explains this instead of installing, and you update on the host with `docker compose pull` and `docker compose up -d`.
+- **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` on the container (in `.env` in the older two-service layout), followed by `docker compose up -d`. Without it the dialog explains this instead of installing, and you update on the host with `docker compose pull` and `docker compose up -d`. If the host keeps Docker's programs elsewhere, set `SELF_DEPLOY_DOCKER` and `SELF_DEPLOY_PLUGINS`.
 - **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image and refuses anything that is not newer. It copies the compose file and the database to `backups/before-update-<version>.<random>` in the data folder, keeps the running image as `allmachine:before-update-<version>`, pulls the new image by its digest and gives it the name your compose file uses. Compose then starts the manager again, and the new manager replaces the dashboard. If the dashboard does not become healthy, the previous image is put back the same way. Your compose file is never changed. (The older two-service layout also takes a new `compose.yaml` from the image and backs up `.env` and `compose.override.yaml`.)
 - **What it needs:** the container started with Compose, and an image the host can pull without signing in, since the update container has no registry credentials. After such an update the name in your compose file, such as `:latest`, points at the installed release on this host, whatever the registry's tag says.
-- **What is not touched:** cloud desktops keep running on their image until you choose **Apply image update** on each.
+- **What is not touched:** cloud desktops keep running on their image until you choose **Apply image update** on each, and cloud apps until you stop and start them.
 
 Turning `SELF_UPDATE` on means an administrator of the dashboard, and whoever holds the publisher's signing key, can replace the software that has access to this host's Docker socket. See [Publishing a server release](release/README.md) for how releases are signed.
 
@@ -289,7 +294,7 @@ A reverse proxy on the host forwards to `http://127.0.0.1:8790`. If your proxy r
       - PROXY_NETWORK=proxy_default
 ```
 
-The network must already exist. Configure the proxy yourself: preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. For access from the internet, put a VPN or an access gateway with multi-factor sign-in in front; the dashboard itself offers password sign-in. Registered machines need non-interactive HTTPS access to `/api/worker` with their own tokens.
+The network must already exist. Configure the proxy yourself: preserve the original Host and Origin, route the whole hostname, enable WebSockets and allow long connections. For access from the internet, put a VPN or an access gateway with multi-factor sign-in in front; the dashboard itself offers password sign-in. Registered machines and the installer need HTTPS and WebSocket access to `/api/` without a sign-in page in between; Allmachine checks their own keys there. A gateway that lets only `/api/worker` through breaks installation, configuration from the dashboard, the terminal, remote desktop, folders and tunnels.
 
 ### A separate address for cloud desktops
 
@@ -312,7 +317,7 @@ Through a reverse proxy it is one setting and one proxy change:
 
 A second hostname works the same way, `DESKTOP_URL=https://desktops.example.com`, with a certificate that covers it, and needs no extra port. It is also the stricter choice, because browsers share cookies between ports of one hostname but not between hostnames.
 
-People keep using the dashboard address. Opening a desktop there sends the browser to the desktop address with a ticket that works once and for a minute, and the desktop address keeps its own sign-in, which ends when the dashboard's does. The desktop address serves desktops only: no dashboard page, no API, no terminal. Once it is set, the dashboard address stops serving desktops, so check the new route before relying on it; removing `DESKTOP_URL` and recreating the container goes back.
+People keep using the dashboard address. Opening a desktop there sends the browser to the desktop address with a ticket that works once and for a minute, and the desktop address keeps its own sign-in, which ends when the dashboard's does and outlives a restart of the dashboard. The desktop address serves desktops only: no dashboard page, no API, no terminal. Once it is set, the dashboard address stops serving desktops, so check the new route before relying on it; removing `DESKTOP_URL` and recreating the container goes back.
 
 All cloud desktops share that one address. It separates every desktop from the dashboard, not the desktops from each other: a page in one desktop can reach another desktop the same person may open. To separate those too, give each desktop an address of its own with a `*` in the name:
 
@@ -326,6 +331,8 @@ Without `DESKTOP_URL`, desktops opened through `PUBLIC_URL` stay on the dashboar
 
 ### Addresses for cloud apps
 
+Cloud apps are experimental and off. An administrator switches them on under **Settings → Experimental features → Cloud apps** and ticks the cloud desktops that may publish. A new app runs only after an administrator reviewed and started it on the home page, and only administrators can open it. Without `APP_URL` apps run and agents can use their functions, but a browser cannot open them.
+
 A cloud app is code that an agent wrote. Each one is opened from a hostname of its own, so that its pages cannot act as the dashboard, a desktop or another app:
 
 ```yaml
@@ -338,7 +345,7 @@ A cloud app is code that an agent wrote. Each one is opened from a hostname of i
 
 To check the proxy before setting `APP_URL`, open `https://allmachine-app-test.example.com`: Allmachine answers "Unexpected hostname".
 
-A page of an app can load and call only its own address. It still shares the parent domain with your other sites and can set a cookie for all of it. A domain you use for nothing else avoids that.
+A page of an app can load and call only its own address. It can still send the browser on to another page, as any link does. It still shares the parent domain with your other sites and can set a cookie for all of it. A domain you use for nothing else avoids that.
 
 ### Change hostnames without a restart
 
@@ -416,15 +423,15 @@ Hardware support varies by driver and codec. With a stream open, `docker logs al
 
 ### Install from Clients
 
-Open **Clients** on the HTTPS dashboard and choose the **Linux** or the **Windows** tab. Both Linux clients support monitoring, agent commands, shared folders, a remote terminal and optional dashboard management. Choose **Wayland or Xorg** for the graphical client with screen sharing or **Headless** for the terminal interface. The headless client has no remote desktop server.
+Open **Clients** on the HTTPS dashboard and choose the **Linux** or the **Windows** tab. Both Linux clients support monitoring, agent commands, shared folders, a remote terminal and optional dashboard management. Choose **Wayland or Xorg** for the graphical client with screen sharing or **Headless** for the terminal interface. The headless client has no remote desktop server. **Temporary** registers a computer for one hour to seven days with one command and installs nothing; see [A temporary machine](../docs/usage.md#a-temporary-machine).
 
-Select **Copy install command** and run the generated command under the intended unprivileged Linux account. You need curl, Python 3.11 or newer, and a trusted HTTPS connection to the primary dashboard address. The command carries a single-use download capability in an HTTP header. It expires in ten minutes or on dashboard sign-out. Do not share it. The installer checks the downloaded package before running it. Only use commands from a server you trust.
+Select **Copy install command** and run the generated command under the intended unprivileged Linux account. You need curl, Python 3.11 or newer, and a trusted HTTPS connection to the primary dashboard address. The command carries a single-use download capability in an HTTP header. It expires in ten minutes or on dashboard sign-out. Do not share it. The installer checks the downloaded package before running it. Only use commands from a server you trust. On Windows the command is pasted into PowerShell and installs for that user only, without administrator rights; [Using Allmachine](../docs/usage.md#machines) says what the Windows client does and needs.
 
-Admins can check **Register and start this machine during installation**, choose a new ID and display name, and choose the services and permissions. Review the settings on the target machine and type `yes` when requested. A second single-use enrollment code expires in twenty minutes. The machine key is issued to the client over HTTPS after enrollment. Sign in separately for account-specific features like shared folder access. An installed machine can start approved services without a browser login.
+Admins can check **Register and start this machine during installation**, choose a new ID and display name, and choose the services (folders, agent commands, remote terminal, remote desktop and port tunnels) and permissions. Review the settings on the target machine and type `yes` when requested. A second single-use enrollment code expires in twenty minutes. The machine key is issued to the client over HTTPS after enrollment. Sign in separately for account-specific features like shared folder access. An installed machine can start approved services without a browser login.
 
 - **Automatic startup** uses an application menu entry in the graphical user's autostart directory or a systemd user unit on a headless server. A user service starts when the user's systemd manager starts. Without lingering, that manager stops when the account's last session ends, so a headless server goes offline when you log out and returns at your next login. With Automatic startup on, the headless client turns lingering on for its own account, so the service starts at boot and keeps running after logout. Turning Automatic startup off leaves lingering as it is, since other services may rely on it. `allmachine status` reports `stays_running_after_logout`; where login policy refuses the change it prints the administrator command.
-- **Remote configuration** lets an admin change all supported service options, including those initially disabled. This includes startup, resource reporting, agent commands, time limits, terminal access and graphical desktop sharing. Terminal and command access can control files anywhere the Linux user has access. Choose this only for trusted administrators. Local dependencies and Linux display permission still apply.
-- **Remote updates** separately allows an admin to request installation of a newer client from its configured server. The updater checks the release version, HTTPS origin and SHA-256 digest. The server must have client updates enabled. The Machines page refreshes its status automatically. Clients wait for active jobs, terminal sessions, viewers and temporary folder sessions. Starting with 0.6.5 the dashboard asks you to save open files before an update can interrupt mounted or published folders. A saved sign-in restores remembered folders when possible. A temporary sign-in may need to be repeated. On older graphical clients, use **Updates → Check for updates** locally if an open folder prevents a remote update.
+- **Remote configuration** lets an admin change all supported service options, including those initially disabled. This includes startup, resource reporting, folders, agent commands, time limits, terminal access, graphical desktop sharing and port tunnels. Switching folders needs a graphical client of version 0.26.0 or newer. Terminal and command access can control files anywhere the Linux user has access. Choose this only for trusted administrators. Local dependencies and Linux display permission still apply.
+- **Remote updates** separately allows an admin to request installation of a newer client from its configured server. The updater checks the release version, HTTPS origin and SHA-256 digest. The server must have client updates enabled. The machine's card on the home page refreshes its status automatically. Clients wait for active jobs, terminal sessions, viewers and temporary folder sessions. Starting with 0.6.5 the dashboard asks you to save open files before an update can interrupt mounted or published folders. A saved sign-in restores remembered folders when possible. A temporary sign-in may need to be repeated. On older graphical clients, use **Updates → Check for updates** locally if an open folder prevents a remote update.
 - Account credentials, connection settings, enrollment keys and the two dashboard permissions stay under local control. Use **Preferences → Machine** or `allmachine config-menu` on the machine to change permissions. Without remote configuration, the service settings stay local.
 
 Use **Home → Machines** to configure or request an update on machines that have granted the corresponding permission. Clients contact the dashboard periodically, so allow a few seconds. A paused or offline service picks up saved changes when running again. Revoke a lost registration by rotating or removing its key.
@@ -459,6 +466,8 @@ After installation, run `allmachine config-menu` over SSH. Use the arrow keys to
 | `allmachine run --publish /srv/source` | Share a specific local folder after local confirmation. Add `--once` to limit sharing to this session. Use `--publish-desktop` to also allow the shared desktop to edit it. |
 | `allmachine update --check` | Check the configured server. Use `allmachine update` to install a newer version. |
 | `allmachine forget` | Forget the local registration after stopping the client. |
+
+[Using Allmachine](../docs/usage.md#the-allmachine-command) has the full list, with `allmachine set` for single settings and `allmachine tunnels` for port tunnels.
 
 Run one client per machine ID. The configured installer starts a systemd user service where available. Leave that service running for `allmachine login` and dashboard management. On an upgrade from 0.6.3, the login command recognizes the original unmodified unit and updates it so the Linux FUSE helper can mount folders. Restart the user service once when prompted and idle. Agent commands and, by default, headless terminals still run with Linux no-new-privileges enabled. Custom service files stay untouched.
 
@@ -497,7 +506,7 @@ Under **Settings → General**, set the offline limit from 1 to 365 days. The de
 
 1. Configure each NAS or Docker-host location under **Settings → Storage**. Keep the NAS on the server network. The dashboard service account and the desktop both need read and write permissions on the project data.
 2. **Settings → General → Mount folders through Allmachine** defaults to admins. You can enable operators or disable mounting. The account must also have client access. The permission grants read and write access to all configured storage locations, subject to server filesystem permissions. Only enable it for people you trust with those files. Removing a location or revoking access disconnects affected sessions.
-3. On each Linux machine choose **Folders → Connect folder** for each desired location. Setup offers to install any missing tools. To retry, open **Folders → Check connection tools**. Newly connected folders are remembered per account, server and location. **Forget** closes the connection and clears that choice. Your own local folders remain private unless you choose to share them.
+3. On each Linux machine choose **Folders → Connect folder** for each desired location. **Connect and share folders** at the top of that page has to be on, as it is by default; turning it off disconnects and stops sharing, and remembers both. Setup offers to install any missing tools. To retry, open **Folders → Check connection tools**. Newly connected folders are remembered per account, server and location. **Forget** closes the connection and clears that choice. Your own local folders remain private unless you choose to share them.
 4. Save changes directly in the mounted folder. Keep the client running. The app reconnects remembered locations after sign-in and retries a lost connection while the session is valid. Close files before signing out, updating or quitting. After a network interruption, reopen affected files and verify unsaved changes. An interrupted write may have failed. There is no offline copy. Symlinks and special files inside shared storage are excluded. For symlink-heavy builds, use the server desktop.
 
 By default, each connected server location has a shortcut under `~/allmachine-mounts/` on that computer. For example, open `~/allmachine-mounts/Projects` in your file manager to work directly on a location called **Projects**. This works for manual connections, remembered locations and agent requests. If a name is taken, the client uses a numbered name such as `Projects (2)`. Disconnecting removes the client’s shortcut and leaves the files on the server.
@@ -545,11 +554,11 @@ Allow WebSocket upgrades and long connections through your HTTPS reverse proxy. 
 2. The machine shows as online as soon as its registered client is running, signed in or not, except in browser-only mode. Nothing needs enabling for that; **Preferences → Client → Report system details** controls whether usage figures are sent.
 3. To let agents run commands, check **Allow agent commands** and review the warning. People and programs on the shared cloud desktop can run arbitrary commands as this Linux user while agent commands are allowed. A project sets the working directory. Commands can access files outside the project. Changing this permission, the command timeout or monitoring settings reconnects the client after the current command finishes. Remote desktop stays independent.
 4. **Command time limit** defaults to 1,800 seconds. Set it to **0** for **No limit**. This applies to new commands. Cancel an existing job from the HTTPS dashboard if needed.
-5. On supported desktops, right-click the system tray icon to turn folders, agent commands, the remote terminal, remote desktop and port tunnels on or off independently, or to open a cloud desktop. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
+5. On supported desktops, right-click the system tray icon to turn folders, agent commands, the remote terminal, remote desktop and port tunnels on or off independently, or to open a cloud desktop. Port tunnels let a cloud desktop or another computer reach a port of this one through the server; see [Port tunnels](../docs/usage.md#port-tunnels). Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
 
 When an action needs agent commands or remote desktop to stop, the client pauses only the affected services before asking you to confirm. For example, forgetting a folder pauses agent commands, and changing the shared display pauses remote desktop. Updates, quitting, signing out and forgetting a registration pause both. **If you are using this PC remotely, the viewer disconnects before the prompt appears on the PC.** Canceling resumes the previously active services. You can also cancel while waiting for a long command to finish. A running command is allowed to finish either way. After a successful update, sign back in to resume saved services.
 
-The machine key lives in a user-private `~/.config/allmachine/machine.json`. Forgetting the registration removes that computer's local copy. Revoke or rotate it under **Home → Machines**. The agent command and remote desktop choices are stored with the machine key. The client stores other preferences and mount choices in `preferences.json`. Keep secrets out of command arguments and output. A machine set up from a checkout can still use [worker.example.toml](worker.example.toml) with `python3 -m allmachine worker /path/to/worker.toml`, or adapt the [user service](allmachine-worker.service). Run one per machine ID.
+The machine key lives in a user-private `~/.config/allmachine/machine.json`. Forgetting the registration removes that computer's local copy. Revoke or rotate it under **Home → Machines**. The remote desktop and terminal choices are stored with the machine key, port tunnels in `tunnels.json`, and agent commands, other preferences and mount choices in `preferences.json`. A registration set up from the dashboard also keeps its service settings with the key. Keep secrets out of command arguments and output. A machine set up from a checkout can still use [worker.example.toml](worker.example.toml) with `python3 -m allmachine worker /path/to/worker.toml`, or adapt the [user service](allmachine-worker.service). Run one per machine ID.
 
 ### Cancel a job
 
@@ -569,9 +578,9 @@ allmachine run desktop --project "My Game" --wait 0 -- ctest --test-dir build
 allmachine status 42
 ```
 
-Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, every role allowed to open the shared cloud desktop must also have **Agent command access**.
+Use real machine IDs, project names and returned job numbers. The local tool contacts the running dashboard over a Unix socket restricted to the shared desktop account. Context is a live snapshot of settings, storage, project mappings, machines, reported resources and recent job metadata. It excludes accounts, credentials, command arguments and logs. **Settings → General** controls context access and command submission separately. For commands, everyone allowed under **Shared cloud desktop → Who may open it** must also be allowed under **Agent commands → Who may use them**.
 
-On a cloud desktop's card, open its menu and pick a machine under **Default machine for agent commands** to set the shared desktop's preferred test machine and open it. Opening the cloud desktop from a work-enabled client also sets this hint. The preference is shared by the desktop and lasts while that machine stays connected. Give the agent a specific machine name to override it.
+On a cloud desktop's card, open its menu and pick a machine under **Default machine for agent commands** to set that desktop's preferred test machine. Opening the cloud desktop from a work-enabled client also sets this hint. The preference is shared by the desktop and lasts while that machine stays connected. Give the agent a specific machine name to override it.
 
 When a signed-in client enables work, it advertises which server storage locations it can mount. The agent can pass a new project to `--project` without manual mounting. The client checks folder access, opens the share if necessary and runs the command in the actual project directory. Use **Folders → Connect folder** to keep a connection across sign-ins. Otherwise a work-triggered mount lasts until sign-out or disconnection. Project changes go straight to shared storage.
 
@@ -597,7 +606,7 @@ In the HTTPS dashboard, choose **Remote desktop** on the machine's card. Only on
 
 ### Client updates
 
-**Updates → Check for updates** contacts the original configured HTTPS update source. Checks remain available while working, including when already up to date. Choose **Install update** to update. From 0.6.2 onward the client pauses agent commands and remote desktop before the confirmation prompt. Earlier versions still need to be stopped manually once. Save and close open files before confirming. Shared folders disconnect on restart. The installer checks the version, SHA-256 digest and expected package file list and preserves local settings. Only update from a trusted server. Administrators can disable the code-only feed under **Settings → General**. Existing clients can upgrade in place. Older direct NFS approvals are unused. Select **Connect folder** once for each location. Version 0.5.7 retires named tasks. Old definitions are ignored. Job history and existing role restrictions on agent commands are preserved. Existing system mounts are left alone. If the Qt interface is unavailable following an upgrade, install PySide6 or run the latest ZIP installer once.
+**Updates → Check for updates** contacts the original configured HTTPS update source. Checks remain available while working, including when already up to date. When a newer version is found, choose **Install X.Y.Z**. From 0.6.2 onward the client pauses agent commands and remote desktop before the confirmation prompt. Earlier versions still need to be stopped manually once. Save and close open files before confirming. Shared folders disconnect on restart. The installer checks the version, SHA-256 digest and expected package file list and preserves local settings. Only update from a trusted server. Administrators can disable the code-only feed under **Settings → General**. Existing clients can upgrade in place. Older direct NFS approvals are unused. Select **Connect folder** once for each location. Version 0.5.7 retires named tasks. Old definitions are ignored. Job history and existing role restrictions on agent commands are preserved. Existing system mounts are left alone. If the Qt interface is unavailable following an upgrade, install PySide6 or run the latest ZIP installer once.
 
 By default the dashboard shows the latest 25 jobs with up to 8 KiB of output per job. Keep secrets out of command output. A machine shows as offline after about 20 seconds without a heartbeat. Check the original machine for running processes after a disconnect. A machine that comes back idle marks its previous unfinished job interrupted.
 
@@ -610,18 +619,18 @@ docker compose pull
 docker compose up -d
 ```
 
-The manager restarts on the new image and replaces the dashboard with it. Cloud desktops keep running on the image they were created from; choose **Apply image update** on each card when its work is saved, since that recreates the desktop and closes its windows.
+The manager restarts on the new image and replaces the dashboard with it. Cloud desktops keep running on the image they were created from; choose **Apply image update** on each card when its work is saved, since that recreates the desktop and closes its windows. Cloud apps stay on their image until you stop and start them.
 
-**Back up** before an update: the data folder and the desktop home volumes, with Allmachine stopped, plus a note of the image you were running (`docker inspect allmachine --format '{{.Image}}'`). To go back, start that image again with the saved data folder.
+**Back up** before an update: the data folder, the desktop home volumes and the data volumes of cloud apps, with Allmachine stopped, plus a note of the image you were running (`docker inspect allmachine --format '{{.Image}}'`). To go back, start that image again with the saved data folder.
 
-**Stop everything:** `docker compose down` stops the manager only. The dashboard and the desktops keep running until you stop them:
+**Stop everything:** `docker compose down` stops the manager only. The dashboard, the desktops and the cloud apps keep running until you stop them:
 
 ```sh
 docker compose down
 docker ps -aq --filter label=lt.allmachine.project=allmachine | xargs -r docker stop
 ```
 
-Nothing above removes data. The data folder and the home volumes stay until you delete them yourself.
+Nothing above removes data. The data folder, the home volumes and the volumes of cloud apps stay until you delete them yourself.
 
 **Recovery notes**
 

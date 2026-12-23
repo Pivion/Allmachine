@@ -272,7 +272,7 @@ class Desktops:
             probe=probe,
         )
 
-    def update_graphics(self, body):
+    def update_graphics(self, body, limit=None):
         if body.get("restart") is not True:
             raise HTTPException(400, "Confirm the desktop restart.")
         values = body.get("values")
@@ -290,7 +290,8 @@ class Desktops:
                 name=main["name"],
                 access=main["access"],
                 options={**main["options"], **values},
-            )
+            ),
+            limit,
         )
         return True
 

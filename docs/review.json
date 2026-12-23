@@ -1,11 +1,11 @@
 {
- "server": "0.14.0",
- "client": "0.8.1",
+ "server": "0.40.1",
+ "client": "0.26.2",
  "pictures": {
-  "docs/images/client-agent-commands.png": "7d3290896db5a458e262a0e48c7bc4a5ba435429d202bb338b7bfe671157691f",
-  "docs/images/client-updates.png": "6963b35da4b4ee1ebe0cbca37b0f71c0b421bee26f4c43345241a12840ae325e",
-  "docs/images/dashboard-card-menu.png": "ba7605967222574b73bf03b86bccd5c37da256862cd168b9967c8bf25ccb3818",
-  "docs/images/dashboard-home.jpg": "0a939b9a2b1fb15d71c18440fcf4bb26d3d32b2d10db0ed9159bd3a45befa1ca",
-  "docs/images/dashboard-whats-new.png": "0128e82fed0149d5ac9dce2ba76c80239f753755d3de05e4166610a275806307"
+  "docs/images/client-agent-commands.png": "529d1d091c0621f57640f4cba7ec29385c2f9f6c9d1dc51e0869f8253e41904e",
+  "docs/images/client-updates.png": "90312b5e2bf2b1c53c34d6ae53f3ca45d5a9f937818804f193bfdd54ce778fb1",
+  "docs/images/dashboard-card-menu.png": "50ca958e4cd69f6272f2be3a76a959bf1e15e914b95df6a36c2cba2a78536943",
+  "docs/images/dashboard-home.jpg": "9032ec40e3dcea0bdaff263c54e11476161f61b7239c3a36e88a9b2360a9ed75",
+  "docs/images/dashboard-whats-new.png": "622de6904acc2b1892400e1effbf12d520aebcc6ba0dfb08b60f88f34f70658d"
  }
 }

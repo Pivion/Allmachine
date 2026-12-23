@@ -101,7 +101,7 @@ class Shares:
         ):
             await ws.close(code=1008)
             return
-        self.active += 1
+        counted = False
         process = None
         tasks = []
         try:
@@ -112,8 +112,11 @@ class Shares:
             if not grant:
                 return
             expires, origin, sid, identity = grant
-            if expires <= time.monotonic() or origin != site.origin:
+            if expires <= time.monotonic() or origin != site.origin or self.active >= 32:
                 return
+            # Only who brought a ticket takes one of the places.
+            self.active += 1
+            counted = True
 
             if isinstance(identity, Publication):
 
@@ -201,7 +204,7 @@ class Shares:
         except (HTTPException, *CLOSED, KeyError, RecursionError):
             pass
         finally:
-            self.active -= 1
+            self.active -= counted
             for task in tasks:
                 task.cancel()
             if process and process.returncode is None:

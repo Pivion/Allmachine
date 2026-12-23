@@ -20,7 +20,7 @@ import ssl
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 from .common import label
 
@@ -369,6 +369,15 @@ class Proxmox:
             self.save()
         return self.public()
 
+    def forget(self, desktop):
+        """Take from a deleted desktop what it was given. A home that is
+        restored later starts without it."""
+        with self.lock:
+            if any(desktop in cfg["grants"] for cfg in self.hosts.values()):
+                for cfg in self.hosts.values():
+                    cfg["grants"].pop(desktop, None)
+                self.save()
+
     def raises(self, body):
         """Whether a grant gives a desktop something it does not have yet."""
         cfg = self.hosts.get(body.get("host")) if isinstance(body.get("host"), str) else None
@@ -633,7 +642,7 @@ class Host:
         method, path = body.get("method"), body.get("path")
         if method not in ("GET", "POST", "PUT", "DELETE"):
             raise ValueError("Use GET, POST, PUT or DELETE.")
-        if not isinstance(path, str) or not API_PATH.fullmatch(path) or ".." in path:
+        if not isinstance(path, str) or not API_PATH.fullmatch(path) or ".." in unquote(unquote(path)):
             raise ValueError(
                 "Give an API path under /nodes, /cluster, /storage or /pools, such as /nodes/pve/qemu/100/config. Users, tokens and permissions (/access) are not reachable from here."
             )

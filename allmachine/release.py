@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.45.1"
+SERVER_VERSION = "0.45.2"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.45.2",
+        (
+            "TrueNAS: the connection stays open between requests. Until now many requests in a row were refused by TrueNAS, with a message that blamed the key.",
+            "allmachine nas call: methods that only read have a limit of their own, 120 a minute.",
+        ),
+    ),
     (
         "0.45.1",
         ("Fixed: about one request in two hundred to a TrueNAS, or to a Home Assistant over HTTPS, got stuck and failed after ten seconds.",),

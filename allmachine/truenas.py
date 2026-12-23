@@ -30,6 +30,7 @@ from .proxmox import fingerprint_of
 
 LEVELS = ("read", "snapshot", "manage")
 FRESH = 300  # seconds until the overview is asked for again
+IDLE = 600  # seconds an unused connection is kept
 PACE = 20  # changes one desktop or app may make in a minute
 OWN = 50  # snapshots one desktop or app may have at a time
 ANSWER = 32 * 1024 * 1024
@@ -129,45 +130,101 @@ class Running:
     """A method that has not answered yet: long operations do so when they are done."""
 
 
-def ask(saved, calls):
-    """Sign in and call some methods one after the other.
+class Line:
+    """A signed-in connection, kept open for a while.
 
-    calls is [(method, params)]. Returns a result or a Failed for each.
+    TrueNAS refuses who signs in more than about twenty times a minute, so
+    not every request does.
     """
-    from websockets.exceptions import WebSocketException
 
-    from .wire import dial
+    def __init__(self, saved):
+        from .wire import dial
 
-    host, port = address(saved["url"])
-    try:
+        host, port = address(saved["url"])
         sock = tls(host, port, saved["fingerprint"])
         name = f"[{host}]" if ":" in host else host
         # Over the socket that is encrypted already, whose certificate was checked.
-        with dial(f"ws://{name}:{port}/api/current", sock=sock, max_size=ANSWER) as ws:
-
-            def call(number, method, params, wait=60):
-                ws.send(json.dumps(dict(jsonrpc="2.0", id=number, method=method, params=params)))
-                until = time.monotonic() + wait
-                while (left := until - time.monotonic()) > 0:
-                    try:
-                        answer = json.loads(ws.recv(timeout=left))
-                    except TimeoutError:
-                        break
-                    if isinstance(answer, dict) and answer.get("id") == number:
-                        if "error" not in answer:
-                            return answer.get("result")
-                        error = answer["error"] if isinstance(answer["error"], dict) else {}
-                        data = error.get("data") if isinstance(error.get("data"), dict) else {}
-                        return Failed(str(data.get("reason") or error.get("message") or "It gave no reason.")[:600])
-                return Running()
-
+        self.ws = dial(f"ws://{name}:{port}/api/current", sock=sock, max_size=ANSWER)
+        self.number = 0
+        try:
             login = dict(mechanism="API_KEY_PLAIN", username=saved["user"], api_key=saved["key"])
-            entered = call(1, "auth.login_ex", [login], 15)
+            entered = self.call("auth.login_ex", [login], 15)
+            if isinstance(entered, (Failed, Running)):
+                raise ValueError(f"TrueNAS did not let this server sign in now: {entered or 'no answer'}. Try again in a minute.")
             if not isinstance(entered, dict) or entered.get("response_type") != "SUCCESS":
                 raise ValueError("TrueNAS does not accept this user name and key.")
-            return [call(number, *one) for number, one in enumerate(calls, 2)]
-    except (OSError, WebSocketException, json.JSONDecodeError) as exc:
-        raise ValueError(f"TrueNAS cannot be reached: {str(exc)[:120] or 'no answer in time'}") from None
+        except BaseException:
+            self.ws.close()
+            raise
+
+    def alive(self):
+        from websockets.protocol import State
+
+        return self.ws.protocol.state is State.OPEN
+
+    def call(self, method, params, wait=60):
+        self.number += 1
+        number = self.number
+        self.ws.send(json.dumps(dict(jsonrpc="2.0", id=number, method=method, params=params)))
+        until = time.monotonic() + wait
+        while (left := until - time.monotonic()) > 0:
+            try:
+                answer = json.loads(self.ws.recv(timeout=left))
+            except TimeoutError:
+                break
+            # Also passed over: the late answer to one that was not waited for.
+            if isinstance(answer, dict) and answer.get("id") == number:
+                if "error" not in answer:
+                    return answer.get("result")
+                error = answer["error"] if isinstance(answer["error"], dict) else {}
+                data = error.get("data") if isinstance(error.get("data"), dict) else {}
+                return Failed(str(data.get("reason") or error.get("message") or "It gave no reason.")[:600])
+        return Running()
+
+
+class Lines:
+    """Asks over the open connection, or over one more while that is busy."""
+
+    def __init__(self, line=Line, now=time.monotonic):
+        self.line, self.now = line, now
+        self.lock = threading.Lock()
+        self.open, self.whose, self.used = None, None, 0
+
+    def __call__(self, saved, calls):
+        """calls is [(method, params)]. Returns a result, a Failed or a Running for each."""
+        from websockets.exceptions import WebSocketException
+
+        whose = tuple(saved[name] for name in ("url", "user", "key", "fingerprint"))
+        mine = self.lock.acquire(blocking=False)
+        line = None
+        try:
+            if mine and self.open and (self.whose != whose or self.now() - self.used > IDLE or not self.open.alive()):
+                self.drop()
+            line = self.open if mine and self.open else self.line(saved)
+            if mine:
+                self.open, self.whose = line, whose
+            result = [line.call(*one) for one in calls]
+            self.used = self.now()
+            return result
+        except (OSError, WebSocketException, json.JSONDecodeError) as exc:
+            if mine:
+                self.drop()
+            raise ValueError(f"TrueNAS cannot be reached: {str(exc)[:120] or 'no answer in time'}") from None
+        finally:
+            if mine:
+                self.lock.release()
+            elif line:
+                line.ws.close()
+
+    def drop(self):
+        old, self.open = self.open, None
+        if old:
+            old.ws.close()
+
+    def close(self):
+        """End the connection when the settings change or the key is forgotten."""
+        with self.lock:
+            self.drop()
 
 
 def plain(text):
@@ -287,14 +344,18 @@ def overview(answers):
     )  # fmt: skip
 
 
+# Methods that change nothing, as far as their name says. They have a wider limit.
+LOOKS = re.compile(r".*\.(query|get_\w+|config|info|version\w*|status|state|stat\w*|list\w*|details|processes|attachments|\w*choices)")
+
+
 def closed(method):
     return any(method == one or method.startswith(one + ".") for one in CLOSED)
 
 
 class TrueNAS:
-    def __init__(self, folder, ask=ask, presented=presented, now=time.time):
+    def __init__(self, folder, ask=None, presented=presented, now=time.time):
         self.path = Path(folder) / "truenas.json"
-        self.ask, self.presented, self.now = ask, presented, now
+        self.ask, self.presented, self.now = ask or Lines(), presented, now
         self.lock = threading.Lock()
         self.asking = threading.Lock()
         self.error, self.seen, self.looked = "", None, 0
@@ -402,6 +463,8 @@ class TrueNAS:
         with self.lock:
             self.path.unlink(missing_ok=True)
             self.saved, self.seen, self.error = {}, None, ""
+        if isinstance(self.ask, Lines):
+            self.ask.close()
         return self.public()
 
     def forget(self, desktop):
@@ -465,13 +528,13 @@ class TrueNAS:
     def allows(self, desktop):
         return self.saved.get("desktops", {}).get(desktop) if self.saved else None
 
-    def pace(self, sender):
+    def pace(self, sender, limit=PACE, what="changes were made"):
         with self.lock:
             now, done = self.now(), self.recent.setdefault(sender, deque())
             while done and now - done[0] > 60:
                 done.popleft()
-            if len(done) >= PACE:
-                raise TooMany(f"{PACE} changes were made within a minute. Wait a little.")
+            if len(done) >= limit:
+                raise TooMany(f"{limit} {what} within a minute. Wait a little.")
             done.append(now)
 
     def snapshots(self, dataset=""):
@@ -543,7 +606,10 @@ class TrueNAS:
                 named = method
             if confirm != str(named):
                 raise ValueError(f"This cannot be taken back. Ask the user, then repeat it with --confirm {named}")
-        self.pace(sender)
+        if LOOKS.fullmatch(method):
+            self.pace(sender + " looking", 6 * PACE, "questions were asked")
+        else:
+            self.pace(sender)
         result = self.one(method, *params)
         if isinstance(result, Running):
             return dict(result=None, running=True)

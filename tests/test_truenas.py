@@ -301,6 +301,9 @@ class Changing(Base):
                     self.desk("call", method=method, params=params, confirm=confirm)
             self.assertEqual(len(self.stand.seen), before)
             self.desk("call", method=method, params=params, confirm=name)
+        for number in range(truenas.PACE + 5):  # Looking has a wider limit.
+            self.clock[0] += 0.01
+            self.desk("call", method="pool.query", params=[[["id", "=", number]]])
         for method in ("pool.query", "update.status", "app.start", "pool.dataset.create", "system.info"):
             self.desk("call", method=method)
 
@@ -321,8 +324,12 @@ class Wire(unittest.TestCase):
             )  # fmt: skip
             cls.pem[name] = (cert, key)
 
+    def setUp(self):
+        self.ask = truenas.Lines()
+        self.addCleanup(self.ask.close)
+
     def start(self, name="one"):
-        self.got = []
+        self.got, self.refuse = [], False
 
         def talk(ws):
             for text in ws:
@@ -333,6 +340,12 @@ class Wire(unittest.TestCase):
                 if method == "auth.login_ex":
                     good = asked["params"][0] == dict(mechanism="API_KEY_PLAIN", username="allmachine", api_key=KEY)
                     reply["result"] = dict(response_type="SUCCESS" if good else "AUTH_ERR")
+                    if self.refuse:
+                        reply = dict(reply, error=dict(message="Rate Limit Exceeded"))
+                        del reply["result"]
+                elif method == "slow.method":
+                    self.slow = (ws, reply)
+                    continue
                 elif method == "bad.method":
                     reply["error"] = dict(code=-32001, message="Method call error", data=dict(reason="[ENOENT] no such dataset", trace="x"))
                 else:
@@ -351,23 +364,60 @@ class Wire(unittest.TestCase):
         shown = truenas.presented("127.0.0.1", port)
         self.assertRegex(shown, r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
         saved = dict(url=f"https://127.0.0.1:{port}", user="allmachine", key=KEY, fingerprint=shown)
-        first, second = truenas.ask(saved, [("pool.query", []), ("bad.method", [1])])
+        first, second = self.ask(saved, [("pool.query", []), ("bad.method", [1])])
         self.assertEqual((first, str(second)), ("pool.query", "[ENOENT] no such dataset"))
         self.assertIsInstance(second, Failed)
         with self.assertRaisesRegex(ValueError, "user name and key"):
-            truenas.ask(dict(saved, key="wrong" * 5), [])
+            self.ask(dict(saved, key="wrong" * 5), [])
         self.got.clear()
         # Not confirmed, and another one than confirmed: nothing is sent.
         with self.assertRaises(ValueError):
-            truenas.ask(dict(saved, fingerprint=""), [])
+            self.ask(dict(saved, fingerprint=""), [])
         other = self.start("two")
         with self.assertRaisesRegex(ValueError, "another certificate"):
-            truenas.ask(dict(saved, url=f"https://127.0.0.1:{other}"), [])
+            self.ask(dict(saved, url=f"https://127.0.0.1:{other}"), [])
         time.sleep(0.2)
         self.assertEqual(self.got, [])
         with self.assertRaisesRegex(ValueError, "reached"):
-            truenas.ask(dict(saved, url="https://127.0.0.1:9"), [])
+            self.ask(dict(saved, url="https://127.0.0.1:9"), [])
 
+
+    def test_one_sign_in_serves_many_requests(self):
+        port = self.start()
+        saved = dict(url=f"https://127.0.0.1:{port}", user="allmachine", key=KEY, fingerprint=truenas.presented("127.0.0.1", port))
+        entered = lambda: sum(one["method"] == "auth.login_ex" for one in self.got)  # noqa: E731
+        for _ in range(30):
+            self.assertEqual(self.ask(saved, [("pool.query", [])]), ["pool.query"])
+        self.assertEqual(entered(), 1)
+        # Another key signs in anew, and a connection that ended or rested too long does too.
+        with self.assertRaisesRegex(ValueError, "user name and key"):
+            self.ask(dict(saved, key="wrong" * 5), [])
+        self.ask(saved, [])
+        self.assertEqual(entered(), 3)
+        self.ask.open.ws.close()
+        self.assertEqual(self.ask(saved, [("pool.query", [])]), ["pool.query"])
+        self.ask.used -= truenas.IDLE + 1
+        self.ask(saved, [])
+        self.assertEqual(entered(), 5)
+        # While it is busy, others do not wait for it.
+        with self.ask.lock:
+            self.assertEqual(self.ask(saved, [("disk.query", [])]), ["disk.query"])
+        self.assertEqual(entered(), 6)
+        # A limit of TrueNAS is not blamed on the key.
+        self.ask.close()
+        self.refuse = True
+        with self.assertRaisesRegex(ValueError, "Rate Limit Exceeded.*Try again"):
+            self.ask(saved, [])
+        self.assertIsNone(self.ask.open)
+
+    def test_a_late_answer_is_not_taken_for_the_next_one(self):
+        port = self.start()
+        saved = dict(url=f"https://127.0.0.1:{port}", user="allmachine", key=KEY, fingerprint=truenas.presented("127.0.0.1", port))
+        self.ask(saved, [])
+        self.assertIsInstance(self.ask.open.call("slow.method", [], 0.2), Running)
+        ws, reply = self.slow
+        ws.send(json.dumps(dict(reply, result="late")))
+        self.assertEqual(self.ask(saved, [("pool.query", [])]), ["pool.query"])
 
     def test_the_request_is_written_before_anything_is_read(self):
         """Otherwise about one TLS connection in two hundred got stuck."""

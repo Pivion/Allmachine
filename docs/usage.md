@@ -215,7 +215,7 @@ Where an administrator connected a TrueNAS, the home page shows its pools to adm
 | `allmachine nas drop DATASET@NAME` | Deletes a snapshot that this desktop took |
 | `allmachine nas call METHOD [JSON]` | Any other method of the TrueNAS API, where the desktop may change anything |
 
-A snapshot keeps a dataset as it was and takes space only for what changes later. It covers that dataset, not the datasets inside it. A desktop can have 50 at a time and make 20 changes a minute. See the [deployment guide](../deploy/README.md#truenas-health-snapshots-and-changes) for connecting it.
+A snapshot keeps a dataset as it was and takes space only for what changes later. It covers that dataset, not the datasets inside it. A desktop can have 50 at a time, make 20 changes a minute and ask 120 questions. See the [deployment guide](../deploy/README.md#truenas-health-snapshots-and-changes) for connecting it.
 
 ## Your home, through Home Assistant
 

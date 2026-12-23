@@ -3084,43 +3084,130 @@ RFB_KEYS = {
 # Keys Windows tells apart from their number pad twins by an extra flag.
 RFB_EXTENDED = {0x2D, 0x2E, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0xA3, 0xA5, 0x5B, 0x5C, 0x5D}
 RFB_MODIFIERS = {0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C}
-RFB_BAND = 32
 RFB_CHUNK = 256 * 1024
+RFB_TILE = 64
+RFB_TALLEST = 256  # rows of one rectangle, so that several can be packed side by side
+RFB_FAST, RFB_SLOW = 1 / 30, 0.1  # seconds between two looks at a busy and a quiet screen
+RFB_TIGHT, RFB_POINTER, RFB_RESIZE = 7, 0x574D5664, -223
+RFB_FENCE, RFB_CONTINUOUS = -312, -313
+
+
+def rfb_changes(old, new, width, height):
+    """The tiles that differ, as (x, y, width, height). Everything when old is None."""
+    row, found = width * 4, []
+    for y in range(0, height, RFB_TILE):
+        end = min(y + RFB_TILE, height)
+        if old is not None and old[y * row : end * row] == new[y * row : end * row]:
+            continue
+        for x in range(0, width, RFB_TILE):
+            wide = min(RFB_TILE, width - x)
+            if old is None or any(
+                old[at : at + wide * 4] != new[at : at + wide * 4]
+                for at in range(y * row + x * 4, end * row, row)
+            ):
+                found.append((x, y, wide, end - y))
+    return found
+
+
+def rfb_photo(picture, width, tile):
+    """Whether a tile is more like a photo than like text: hardly a colour comes twice."""
+    x, y, wide, high = tile
+    row, seen = width * 4, set()
+    lines = range(y, y + high, 8)
+    for line in lines:
+        at = line * row + x * 4
+        seen.update(memoryview(picture)[at : at + wide * 4].cast("I"))
+    return len(seen) > 0.4 * wide * len(lines)
+
+
+def rfb_join(tiles):
+    """Neighbouring tiles of one kind as larger rectangles: [(x, y, width, height, kind)]."""
+    runs = []
+    for x, y, wide, high, kind in tiles:
+        if runs and runs[-1][1] == y and runs[-1][0] + runs[-1][2] == x and runs[-1][4] == kind:
+            runs[-1][2] += wide
+        else:
+            runs.append([x, y, wide, high, kind])
+    joined, above = [], {}
+    for run in runs:
+        x, y, wide, high, kind = run
+        top = above.get((x, wide, kind))
+        # The format allows 2048 pixels of width; screens can be wider.
+        if top and top[1] + top[3] == y and top[3] + high <= RFB_TALLEST:
+            top[3] += high
+        else:
+            above[x, wide, kind] = run
+            joined.append(run)
+    return [
+        (x + left, y, min(2048, wide - left), high, kind)
+        for x, y, wide, high, kind in joined
+        for left in range(0, wide, 2048)
+    ]
+
+
+def rfb_jpeg(pixels, width, height, quality):
+    """A JPEG of blue, green, red, unused pixels, or None where Qt cannot make one."""
+    try:
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QImage
+    except ImportError:
+        return None
+    data = QByteArray()
+    out = QBuffer(data)
+    out.open(QIODevice.OpenModeFlag.WriteOnly)
+    image = QImage(pixels, width, height, width * 4, QImage.Format.Format_RGB32)
+    return bytes(data) if image.save(out, "JPG", quality) else None
+
+
+def rfb_box(x, y, width, height, kind):
+    return b"".join(n.to_bytes(2, "big") for n in (x, y, width, height)) + (
+        kind & 0xFFFFFFFF
+    ).to_bytes(4, "big")
 
 
 class RfbSession:
     """One viewer's session: sends what changed on the screen, takes keys and pointer.
 
+    Two threads, so that neither waits for the other: run() reads what the
+    viewer sends, and paint() looks at the screen and sends pictures. Only
+    paint() sends once the greeting is over.
+
     screen gives the picture and takes the input, so the protocol can be
-    tested without a Windows desktop: size() -> (width, height), grab() ->
-    the pixels as blue, green, red, unused bytes from the top row down,
-    pointer(mask, x, y) and key(down, keysym).
+    tested without a Windows desktop: size() -> (width, height), grab(own) ->
+    the pixels as blue, green, red, unused bytes from the top row down, where
+    own says that the viewer draws the pointer itself, cursor() -> (width,
+    height, x, y, RGBA bytes) when the pointer's shape changed and otherwise
+    None, pointer(mask, x, y), key(down, keysym) and done().
     """
 
     def __init__(self, screen, receive, send, stopped):
         self.screen, self.receive, self.send, self.stopped = screen, receive, send, stopped
         self.pending = b""
         self.swap = False  # The viewer wants red first; Windows gives blue first.
-        self.zlib = False
-        self.resizable = False
+        self.encodings = frozenset()
         self.wanted = None  # None, "changes" or "all"
         self.shown = None
         self.size = None
-        import zlib
+        self.change = threading.Condition()
+        self.ended = False
+        self.failed = None
+        self.announce = self.continuous = False
+        self.active = 0  # when something last happened
+        # Pictures on their way: the viewer confirms each once it has drawn it.
+        self.flying, self.number = deque(), 0
+        self.window, self.quickest = 2, None
+        self.pool = None
 
-        self.packer = zlib.compressobj(1)
+    # What the viewer sends
 
-    def take(self, count, wait=None):
-        """The next count bytes from the viewer, or None when wait ran out first."""
-        deadline = None if wait is None else time.monotonic() + wait
+    def take(self, count):
+        """The next count bytes from the viewer."""
         while len(self.pending) < count:
+            if self.failed:
+                raise self.failed
             if self.stopped():
                 raise ConnectionError("stopped")
-            data = self.receive(0.05 if wait is not None else 0.5)
-            if data:
-                self.pending += data
-            elif deadline is not None and time.monotonic() >= deadline and not self.pending:
-                return None
+            self.pending += self.receive(0.5) or b""
         data, self.pending = self.pending[:count], self.pending[count:]
         return data
 
@@ -3160,97 +3247,235 @@ class RfbSession:
             self.swap = shifts == (0, 8, 16)
         elif kind == 2:
             count = int.from_bytes(self.take(3)[1:], "big")
-            wanted = [
-                int.from_bytes(self.take(4), "big", signed=True) for _ in range(min(count, 512))
-            ]
-            self.zlib = 6 in wanted
-            self.resizable = -223 in wanted
+            wanted = [int.from_bytes(self.take(4), "big", signed=True) for _ in range(count)]
+            with self.change:
+                self.encodings = frozenset(wanted)
+                # Offered only with both: without confirmations nothing would
+                # say that the connection cannot keep up.
+                self.announce = {RFB_FENCE, RFB_CONTINUOUS} <= self.encodings
+                self.change.notify()
         elif kind == 3:
             incremental = self.take(9)[0]
-            if self.wanted != "all":
-                # Everything, when asked for it or when nothing was shown yet.
-                self.wanted = "changes" if incremental and self.shown is not None else "all"
+            with self.change:
+                if self.wanted != "all":
+                    # Everything, when asked for it or when nothing was shown yet.
+                    self.wanted = "changes" if incremental and self.shown is not None else "all"
+                self.change.notify()
         elif kind == 4:
             data = self.take(7)
             self.screen.key(bool(data[0]), int.from_bytes(data[3:], "big"))
+            self.stir()
         elif kind == 5:
             data = self.take(5)
             self.screen.pointer(
                 data[0], int.from_bytes(data[1:3], "big"), int.from_bytes(data[3:5], "big")
             )
+            self.stir()
         elif kind == 6:
-            length = int.from_bytes(self.take(7)[3:], "big")
-            if length > 1024 * 1024:
+            length = int.from_bytes(self.take(7)[3:], "big", signed=True)
+            # Below zero it is the length of a message about other kinds of text.
+            if abs(length) > 1024 * 1024:
                 raise ValueError("Unexpected viewer.")
-            self.take(length)  # Text copied in the viewer is not taken over.
+            self.take(abs(length))  # Text copied in the viewer is not taken over.
+        elif kind == 150:
+            on = self.take(9)[0]
+            with self.change:
+                self.continuous = bool(on) and RFB_FENCE in self.encodings
+                self.change.notify()
+        elif kind == 248:
+            data = self.take(8)
+            payload = self.take(data[7])
+            if len(payload) == 4 and not data[3] & 0x80:
+                self.arrived(int.from_bytes(payload, "big"))
         else:
             raise ValueError("Unexpected viewer.")
 
-    def rectangle(self, picture, width, top, bottom):
-        raw = picture[top * width * 4 : bottom * width * 4]
-        if self.swap:
-            raw = bytearray(raw)
-            raw[0::4], raw[2::4] = raw[2::4], raw[0::4]
-        head = (
-            (0).to_bytes(2, "big")
-            + top.to_bytes(2, "big")
-            + width.to_bytes(2, "big")
-            + (bottom - top).to_bytes(2, "big")
-        )
-        if not self.zlib:
-            return head + (0).to_bytes(4, "big") + bytes(raw)
+    def stir(self):
+        """Something was typed or clicked: look at the screen soon."""
+        with self.change:
+            self.active = time.monotonic()
+            self.change.notify()
+
+    def arrived(self, number):
+        """The viewer has drawn a picture. How long it took says what the connection can carry."""
+        with self.change:
+            while self.flying and self.flying[0][0] <= number:
+                took = time.monotonic() - self.flying.popleft()[1]
+                # Let go of slowly, since a connection can change for good.
+                self.quickest = took if self.quickest is None else min(took, self.quickest * 1.02)
+                late = took > 2 * self.quickest + 0.05
+                self.window = max(1, self.window - 1) if late else min(8, self.window + 0.25)
+            self.change.notify()
+
+    # What it is sent
+
+    def pack(self, picture, width, rect, quality):
+        """One rectangle in the viewer's format."""
         import zlib
 
-        packed = self.packer.compress(bytes(raw)) + self.packer.flush(zlib.Z_SYNC_FLUSH)
-        return head + (6).to_bytes(4, "big") + len(packed).to_bytes(4, "big") + packed
+        x, y, wide, high, photo = rect
+        row = width * 4
+        if wide == width:
+            raw = picture[y * row : (y + high) * row]
+        else:
+            raw = b"".join(
+                picture[at : at + wide * 4] for at in range(y * row + x * 4, (y + high) * row, row)
+            )
+        if RFB_TIGHT not in self.encodings:
+            if self.swap:
+                raw = bytearray(raw)
+                raw[0::4], raw[2::4] = raw[2::4], raw[0::4]
+            return rfb_box(x, y, wide, high, 0) + bytes(raw)
+        control, packed = 0x90, rfb_jpeg(raw, wide, high, quality) if photo else None
+        if packed is None:
+            colours = bytearray(wide * high * 3)
+            colours[0::3], colours[1::3], colours[2::3] = raw[2::4], raw[1::4], raw[0::4]
+            if len(colours) < 12:
+                return rfb_box(x, y, wide, high, RFB_TIGHT) + b"\x00" + bytes(colours)
+            # Each on its own, with the viewer's unpacker started afresh, so
+            # that several can be packed at the same time.
+            packer = zlib.compressobj(1)
+            control, packed = 0x01, packer.compress(bytes(colours)) + packer.flush(zlib.Z_SYNC_FLUSH)
+            if not photo and len(packed) > len(colours) // 3:
+                # It looked like text and is not.
+                smaller = rfb_jpeg(raw, wide, high, quality)
+                if smaller and len(smaller) < len(packed):
+                    control, packed = 0x90, smaller
+        size, length = len(packed), b""
+        while True:
+            # Seven bits at a time, and all eight in a third byte.
+            more = size > 127 and len(length) < 2
+            length += bytes([size & 127 | 128 if more else size])
+            if not more:
+                break
+            size >>= 7
+        return rfb_box(x, y, wide, high, RFB_TIGHT) + bytes([control]) + length + packed
 
-    def update(self):
-        """Send what the viewer asked for, if there is something to send."""
+    def update(self, everything, quality):
+        """Send what changed since the last picture. Returns whether anything did."""
+        own = RFB_POINTER in self.encodings
+        shape = self.screen.cursor() if own else None
         size = self.screen.size()
-        picture = self.screen.grab()
+        picture = self.screen.grab(own)
         width, height = size
         if not picture or len(picture) != width * height * 4:
-            return
+            return False
         rects = []
         if size != self.size:
-            if not self.resizable:
+            if RFB_RESIZE not in self.encodings:
                 raise ValueError("The screen size changed. Connect again.")
-            self.size, self.shown, self.wanted = size, None, "all"
-            rects.append(
-                bytes(4) + width.to_bytes(2, "big") + height.to_bytes(2, "big")
-                + (-223).to_bytes(4, "big", signed=True)
-            )  # fmt: skip
-        old = None if self.wanted == "all" else self.shown
-        start = None
-        row = width * 4
-        for top in range(0, height + RFB_BAND, RFB_BAND):
-            bottom = min(top + RFB_BAND, height)
-            changed = top < height and (
-                old is None or picture[top * row : bottom * row] != old[top * row : bottom * row]
-            )
-            if changed and start is None:
-                start = top
-            # Neighbouring changed bands go as one rectangle, up to a size
-            # that still packs into a few messages.
-            if start is not None and (not changed or top - start >= 256):
-                rects.append(self.rectangle(picture, width, start, min(top, height)))
-                start = top if changed else None
+            self.size, everything = size, True
+            rects.append(rfb_box(0, 0, width, height, RFB_RESIZE))
+        if shape:
+            wide, high, x, y, pixels = shape
+            rects.append(rfb_box(x, y, wide, high, RFB_POINTER) + b"\x01\x00" + pixels)
+        tight = RFB_TIGHT in self.encodings
+        tiles = [
+            (*tile, tight and rfb_photo(picture, width, tile))
+            for tile in rfb_changes(None if everything else self.shown, picture, width, height)
+        ]
+        rects.extend(
+            self.pool.map(lambda rect: self.pack(picture, width, rect, quality), rfb_join(tiles))
+        )
+        self.shown = picture
         if not rects:
-            return
-        self.shown, self.wanted = picture, None
-        self.write(b"\x00\x00" + len(rects).to_bytes(2, "big") + b"".join(rects))
+            return False
+        data = b"\x00\x00" + len(rects).to_bytes(2, "big") + b"".join(rects)
+        if RFB_FENCE in self.encodings:
+            self.number = (self.number + 1) % 2**32
+            with self.change:
+                self.flying.append((self.number, time.monotonic()))
+            # Asks for an answer, which comes when all before it was drawn.
+            data += b"\xf8\x00\x00\x00" + (0x80000001).to_bytes(4, "big") + b"\x04"
+            data += self.number.to_bytes(4, "big")
+        self.write(data)
+        return True
+
+    def paint(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        looked = 0
+        try:
+            with ThreadPoolExecutor(3) as self.pool:
+                while True:
+                    with self.change:
+                        while not self.ended:
+                            if self.announce:
+                                break
+                            now = time.monotonic()
+                            pause = RFB_FAST if now - self.active < 1 else RFB_SLOW
+                            asked = self.wanted or self.continuous
+                            if not asked or len(self.flying) >= self.window:
+                                self.change.wait(1)
+                            elif looked + pause > now:
+                                self.change.wait(looked + pause - now)
+                            else:
+                                break
+                        if self.ended:
+                            return
+                        if self.announce:
+                            self.announce = False
+                            self.write(b"\x96")
+                            continue
+                        # Taken now: the next request can come before this
+                        # picture is out, and must not be lost.
+                        asked, self.wanted = self.wanted, None
+                        # A connection that is behind gets smaller pictures.
+                        quality = 80 if self.window >= 2 else 50
+                    looked = time.monotonic()
+                    sent = self.update(asked == "all", quality)
+                    with self.change:
+                        if sent:
+                            self.active = time.monotonic()
+                        elif asked == "all" or not self.wanted:
+                            self.wanted = asked
+        except Exception as exc:
+            self.failed = exc
+        finally:
+            self.screen.done()
 
     def run(self):
         self.greet()
-        last = 0
-        while not self.stopped():
-            kind = self.take(1, wait=0.04)
-            if kind is not None:
-                self.handle(kind[0])
-                continue
-            if self.wanted and time.monotonic() - last >= 0.08:
-                self.update()
-                last = time.monotonic()
+        painter = threading.Thread(target=self.paint, daemon=True)
+        painter.start()
+        try:
+            while True:
+                self.handle(self.take(1)[0])
+        except ConnectionError:
+            if not self.stopped():
+                raise
+        finally:
+            with self.change:
+                self.ended = True
+                self.change.notify()
+            painter.join(5)
+
+
+def pointer_pixels(black, white, width):
+    """A pointer as red, green, blue and opacity, from how it looks on black and on white."""
+    count, clear = len(black) // 4, []
+    pixels = bytearray(count * 4)
+    for i in range(count):
+        at = i * 4
+        through = [white[at + n] - black[at + n] for n in range(3)]
+        if min(through) < -8:
+            # It turns what is below into its opposite, which no browser can draw.
+            clear.append(i)
+            pixels[at + 3] = 255
+            continue
+        opaque = 255 - min(255, max(0, max(through)))
+        if opaque:
+            for n in range(3):
+                pixels[at + n] = min(255, black[at + 2 - n] * 255 // opaque)
+            pixels[at + 3] = opaque
+    # Such a pointer is black here, with a white edge to be seen on black too.
+    for i in clear:
+        for x in (-1, 0, 1):
+            for y in (-1, 0, 1):
+                near = i + x + y * width
+                if 0 <= i % width + x < width and 0 <= near < count and not pixels[near * 4 + 3]:
+                    pixels[near * 4 : near * 4 + 4] = b"\xff\xff\xff\xff"
+    return bytes(pixels)
 
 
 class WindowsScreen:
@@ -3279,46 +3504,68 @@ class WindowsScreen:
             wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
             ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
         ]  # fmt: skip
+        self.gdi.PatBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]  # fmt: skip
         self.user.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
         try:
             # Real pixels, not ones scaled for a high-resolution display.
             self.user.SetProcessDPIAware()
         except (AttributeError, OSError):
             pass
+        self.gdi.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
         self.buttons = 0
         self.held = set()
+        # Where the viewer last put the pointer. Anywhere else it was moved here.
+        self.at, self.moving = None, threading.Lock()
+        self.shape = None  # the pointer whose shape was last told
+        self.canvas = None  # what the screen is copied into, kept between pictures
 
     def size(self):
         return self.user.GetSystemMetrics(0), self.user.GetSystemMetrics(1)
 
-    def grab(self):
+    def done(self):
+        """Give back what grab() keeps. For the thread that called it."""
+        if self.canvas:
+            _, memory, bitmap, _ = self.canvas
+            self.canvas = None
+            self.gdi.DeleteDC(memory)
+            self.gdi.DeleteObject(bitmap)
+
+    def grab(self, own=False):
+        """The screen's pixels. With own, the viewer draws the pointer where it put it."""
         c = self.c
         width, height = self.size()
         screen = self.user.GetDC(None)
-        memory = self.gdi.CreateCompatibleDC(screen)
-        bitmap = self.gdi.CreateCompatibleBitmap(screen, width, height)
         try:
-            self.gdi.SelectObject(memory, bitmap)
+            if not self.canvas or self.canvas[0] != (width, height):
+                self.done()
+                memory = self.gdi.CreateCompatibleDC(screen)
+                bitmap = self.gdi.CreateCompatibleBitmap(screen, width, height)
+                self.gdi.SelectObject(memory, bitmap)
+                self.canvas = (width, height), memory, bitmap, c.create_string_buffer(width * height * 4)
+            _, memory, bitmap, pixels = self.canvas
             # 0x00CC0020 copies; 0x40000000 includes layered windows.
             if not self.gdi.BitBlt(memory, 0, 0, width, height, screen, 0, 0, 0x40CC0020):
+                self.done()
                 return b""
-            self.draw_pointer(memory)
+            with self.moving:
+                elsewhere = self.position() != self.at
+            if elsewhere or not own:
+                self.draw_pointer(memory)
             header = c.create_string_buffer(40)
             # Size, width, minus height for top-down rows, one plane, 32 bits.
             import struct
 
             struct.pack_into("<IiiHHI", header, 0, 40, width, -height, 1, 32, 0)
-            pixels = c.create_string_buffer(width * height * 4)
             if not self.gdi.GetDIBits(memory, bitmap, 0, height, pixels, header, 0):
                 return b""
             return pixels.raw
         finally:
-            self.gdi.DeleteObject(bitmap)
-            self.gdi.DeleteDC(memory)
             self.user.ReleaseDC(None, screen)
 
-    def draw_pointer(self, target):
-        """Paint the mouse pointer where it is: a screen copy does not include it."""
+    def pointer_shape(self):
+        """The pointer showing now: its handle, its hot spot and its place. None when hidden."""
         c, w = self.c, self.w
 
         class Info(c.Structure):
@@ -3331,22 +3578,72 @@ class WindowsScreen:
         info.size = c.sizeof(Info)
         # Flag 1: the pointer is showing. Programs hide it while typing or in video.
         if not self.user.GetCursorInfo(c.byref(info)) or not info.flags & 1 or not info.cursor:
-            return
+            return None
         shape = Icon()
-        spot = (0, 0)
+        spot, size = (0, 0), (32, 32)
         self.user.GetIconInfo.argtypes = [w.HANDLE, c.c_void_p]
         if self.user.GetIconInfo(info.cursor, c.byref(shape)):
             # Where in its picture the pointer points, and two bitmaps to give back.
             spot = (shape.x, shape.y)
+            about = (c.c_long * 8)()
+            if self.gdi.GetObjectW(shape.color or shape.mask, c.sizeof(about), about):
+                # Without colours, the two masks stand one above the other.
+                size = (about[1], about[2] if shape.color else about[2] // 2)
             for bitmap in (shape.mask, shape.color):
                 if bitmap:
                     self.gdi.DeleteObject(bitmap)
+        return info.cursor, spot, size, (info.at.x, info.at.y)
+
+    def draw_icon(self, target, x, y, icon):
+        c, w = self.c, self.w
         self.user.DrawIconEx.argtypes = [
             w.HDC, c.c_int, c.c_int, w.HANDLE, c.c_int, c.c_int, w.UINT, w.HANDLE, w.UINT,
         ]  # fmt: skip
-        self.user.DrawIconEx(
-            target, info.at.x - spot[0], info.at.y - spot[1], info.cursor, 0, 0, 0, None, 0x0003
+        self.user.DrawIconEx(target, x, y, icon, 0, 0, 0, None, 0x0003)
+
+    def draw_pointer(self, target):
+        """Paint the mouse pointer where it is: a screen copy does not include it."""
+        found = self.pointer_shape()
+        if found:
+            icon, spot, _, at = found
+            self.draw_icon(target, at[0] - spot[0], at[1] - spot[1], icon)
+
+    def cursor(self):
+        """The pointer's shape for a viewer that draws it, when it changed since the last time."""
+        found = self.pointer_shape()
+        icon = found and found[0]
+        if icon == self.shape:
+            return None
+        self.shape = icon
+        if not found:
+            return 0, 0, 0, 0, b""
+        _, spot, (width, height), _ = found
+        if not (0 < width <= 256 and 0 < height <= 256):
+            return 0, 0, 0, 0, b""
+        # Drawn on black and on white: the difference is how much shines through.
+        return width, height, *spot, pointer_pixels(
+            self.icon_on(0x00000042, icon, width, height), self.icon_on(0x00FF0062, icon, width, height), width
         )
+
+    def icon_on(self, ground, icon, width, height):
+        import struct
+
+        screen = self.user.GetDC(None)
+        memory = self.gdi.CreateCompatibleDC(screen)
+        bitmap = self.gdi.CreateCompatibleBitmap(screen, width, height)
+        try:
+            self.gdi.SelectObject(memory, bitmap)
+            self.gdi.PatBlt(memory, 0, 0, width, height, ground)
+            self.draw_icon(memory, 0, 0, icon)
+            header = self.c.create_string_buffer(40)
+            struct.pack_into("<IiiHHI", header, 0, 40, width, -height, 1, 32, 0)
+            pixels = self.c.create_string_buffer(width * height * 4)
+            self.gdi.GetDIBits(memory, bitmap, 0, height, pixels, header, 0)
+            return pixels.raw
+        finally:
+            self.gdi.DeleteDC(memory)
+            self.gdi.DeleteObject(bitmap)
+            self.user.ReleaseDC(None, screen)
 
     def inputs(self, *events):
         """Hand keyboard events to Windows as if they were typed."""
@@ -3392,7 +3689,9 @@ class WindowsScreen:
         self.inputs((vk, 0, release | (0x0001 if vk in RFB_EXTENDED else 0)))
 
     def pointer(self, mask, x, y):
-        self.user.SetCursorPos(x, y)
+        with self.moving:
+            self.user.SetCursorPos(x, y)
+            self.at = (x, y)
         for bit, press, lift in ((1, 0x0002, 0x0004), (2, 0x0020, 0x0040), (4, 0x0008, 0x0010)):
             if (mask ^ self.buttons) & bit:
                 self.user.mouse_event(press if mask & bit else lift, 0, 0, 0, 0)

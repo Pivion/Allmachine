@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.42.0"
+SERVER_VERSION = "0.42.1"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.42.1",
+        (
+            "Remote desktops, cloud desktops and tunnels: what is packed already is no longer compressed a second time on its way through the server.",
+            "Client 0.26.4 makes remote desktop on Windows faster, and the picture no longer stands still while the mouse moves.",
+        ),
+    ),
     (
         "0.42.0",
         (

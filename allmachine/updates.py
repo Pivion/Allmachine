@@ -15,9 +15,18 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.3"
+VERSION = "0.26.4"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.4",
+        (
+            "Remote desktop on Windows: the picture no longer stands still while the mouse moves.",
+            "Remote desktop on Windows is faster: only the parts of the screen that changed are sent, photos and video as JPEG and text exactly as it is.",
+            "Remote desktop on Windows: pictures follow without a request for each, which helps most over a distance, and fewer are sent where the connection cannot keep up.",
+            "Remote desktop on Windows: the browser draws the mouse pointer itself, so it follows at once.",
+        ),
+    ),
     (
         "0.26.3",
         (

@@ -65,6 +65,7 @@ What the suite covers:
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_notify.py` | Messages through a stand-in Gotify: the token, what counts as news and who may send |
+| `tests/test_hosted.py` | How the dashboard's listeners are set up |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |

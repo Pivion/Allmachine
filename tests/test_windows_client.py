@@ -552,13 +552,27 @@ class Picture:
     def __init__(self, width=64, height=96):
         self.width, self.height = width, height
         self.pixels = bytearray(bytes([10, 20, 30, 0]) * (width * height))
-        self.events = []
+        self.events, self.looks, self.ended = [], 0, 0
+        self.shape = None
 
     def size(self):
         return self.width, self.height
 
-    def grab(self):
+    def grab(self, own=False):
+        self.looks += 1
+        self.own = own
         return bytes(self.pixels)
+
+    def step(self):
+        """A picture unlike the ones just before it."""
+        self.pixels[0] = (self.pixels[0] + 1) % 256
+
+    def cursor(self):
+        shape, self.shape = self.shape, None
+        return shape
+
+    def done(self):
+        self.ended += 1
 
     def key(self, down, keysym):
         self.events.append(("key", down, keysym))
@@ -581,7 +595,7 @@ class ScreenProtocol(unittest.TestCase):
         self.screen = Picture()
         self.inbox, self.sent = queue.Queue(), bytearray()
         self.stop = threading.Event()
-        self.unpack = zlib.decompressobj()
+        self.zlib = zlib
         self.lock = threading.Lock()
 
         def receive(wait):
@@ -624,7 +638,7 @@ class ScreenProtocol(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"The screen server sent {len(self.sent)} of {count} bytes. {self.error}")
 
-    def connect(self, red_first=True, zlib=True):
+    def connect(self, *more, red_first=True, tight=True):
         self.assertEqual(self.read(12), b"RFB 003.008\n")
         self.inbox.put(b"RFB 003.008\n")
         self.assertEqual(self.read(2), b"\x01\x01")  # One way in: no password.
@@ -636,7 +650,7 @@ class ScreenProtocol(unittest.TestCase):
         self.assertEqual(self.read(int.from_bytes(head[20:24], "big")), b"Windows desktop")
         shifts = (0, 8, 16) if red_first else (16, 8, 0)
         self.inbox.put(bytes([0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, *shifts, 0, 0, 0]))
-        wanted = ([6] if zlib else []) + [0, -223]
+        wanted = ([7] if tight else []) + [0, -223, *more]
         self.inbox.put(
             bytes([2, 0]) + len(wanted).to_bytes(2, "big")
             + b"".join(w.to_bytes(4, "big", signed=True) for w in wanted)
@@ -654,8 +668,23 @@ class ScreenProtocol(unittest.TestCase):
             x, y, w, h = (int.from_bytes(box[i : i + 2], "big") for i in (0, 2, 4, 6))
             kind = int.from_bytes(box[8:12], "big", signed=True)
             data = b""
-            if kind == 6:
-                data = self.unpack.decompress(self.read(int.from_bytes(self.read(4), "big")))
+            if kind == 7:
+                control, length = self.read(1)[0], 0
+                for part in range(3):
+                    byte = self.read(1)[0]
+                    length |= (byte if part == 2 else byte & 127) << (7 * part)
+                    if not byte & 128:
+                        break
+                data = self.read(length)
+                self.assertIn(control, (0x01, 0x90))
+                if control == 0x90:
+                    kind = "jpeg"
+                else:
+                    data = self.zlib.decompressobj().decompress(data)
+                    self.assertEqual(len(data), w * h * 3)
+            elif kind == 0x574D5664:
+                self.assertEqual(self.read(2), b"\x01\x00")
+                data = self.read(w * h * 4)
             elif kind == 0:
                 data = self.read(w * h * 4)
             found.append((x, y, w, h, kind, data))
@@ -665,21 +694,21 @@ class ScreenProtocol(unittest.TestCase):
         self.connect()
         self.ask(0)
         (x, y, w, h, kind, data), = self.rects()
-        self.assertEqual((x, y, w, h, kind), (0, 0, 64, 96, 6))
-        # The viewer asked for red first; the desktop gives blue first.
-        self.assertEqual(data, bytes([30, 20, 10, 0]) * (64 * 96))
+        self.assertEqual((x, y, w, h, kind), (0, 0, 64, 96, 7))
+        # This format is red, green, blue; the desktop gives blue first.
+        self.assertEqual(data, bytes([30, 20, 10]) * (64 * 96))
         # Nothing changed: an incremental request waits and is not answered.
         self.ask(1)
         import time
 
         time.sleep(0.4)
         self.assertEqual(len(self.sent), 0)
-        # One pixel in the second band of rows changes.
-        offset = (40 * 64 + 5) * 4
+        # One pixel in the second row of tiles changes.
+        offset = (70 * 64 + 5) * 4
         self.screen.pixels[offset : offset + 4] = bytes([1, 2, 3, 0])
         (x, y, w, h, kind, data), = self.rects()
-        self.assertEqual((x, y, w, h), (0, 32, 64, 32))
-        self.assertEqual(data[(8 * 64 + 5) * 4 :][:4], bytes([3, 2, 1, 0]))
+        self.assertEqual((x, y, w, h), (0, 64, 64, 32))
+        self.assertEqual(data[(6 * 64 + 5) * 3 :][:3], bytes([3, 2, 1]))
 
     def test_keys_and_pointer_reach_the_desktop(self):
         self.connect()
@@ -698,7 +727,7 @@ class ScreenProtocol(unittest.TestCase):
         )
 
     def test_without_compression_and_blue_first_the_picture_goes_as_it_is(self):
-        self.connect(red_first=False, zlib=False)
+        self.connect(red_first=False, tight=False)
         self.ask(0)
         (x, y, w, h, kind, data), = self.rects()
         self.assertEqual((kind, data[:4]), (0, bytes([10, 20, 30, 0])))
@@ -712,7 +741,174 @@ class ScreenProtocol(unittest.TestCase):
         self.ask(1)
         resize, picture = self.rects()
         self.assertEqual((resize[2], resize[3], resize[4]), (32, 64, -223))
-        self.assertEqual((picture[2], picture[3], len(picture[5])), (32, 64, 32 * 64 * 4))
+        self.assertEqual((picture[2], picture[3], len(picture[5])), (32, 64, 32 * 64 * 3))
+
+    def confirm(self):
+        """Read the question that follows a picture and say that it was drawn."""
+        asked = self.read(13)
+        self.assertEqual((asked[0], asked[4], asked[8]), (248, 0x80, 4))
+        self.inbox.put(b"\xf8" + bytes(6) + b"\x01\x04" + asked[9:])
+
+    def move(self, x):
+        self.inbox.put(bytes([5, 0]) + x.to_bytes(2, "big") + (9).to_bytes(2, "big"))
+
+    def test_pictures_keep_coming_while_the_mouse_moves(self):
+        import threading
+        import time
+
+        self.connect()
+        self.ask(0)
+        self.rects()
+        stop, seen = threading.Event(), 0
+
+        def mouse():
+            while not stop.wait(0.01):
+                self.move(5)
+
+        thread = threading.Thread(target=mouse)
+        thread.start()
+        try:
+            until = time.monotonic() + 1.5
+            while time.monotonic() < until:
+                self.screen.pixels[0] ^= 1
+                self.ask(1)
+                self.rects()
+                seen += 1
+        finally:
+            stop.set()
+            thread.join()
+        self.assertGreater(seen, 15)
+
+    def test_a_request_during_a_picture_is_not_lost(self):
+        # The viewer asks for the next one the moment it has this one, while
+        # the sending side is still returning from the call.
+        self.connect()
+        send = self.session.send
+
+        def eager(data):
+            send(data)
+            if data[:2] == bytes(2):
+                self.screen.pixels[0] ^= 1
+                self.ask(1)
+                import time
+
+                time.sleep(0.05)
+
+        self.session.send = eager
+        self.ask(0)
+        for _ in range(5):
+            self.assertEqual(len(self.rects()), 1)
+
+    def test_a_photo_goes_as_jpeg_and_text_stays_exact(self):
+        try:
+            from PySide6.QtGui import QImage
+        except ImportError:
+            self.skipTest("Qt is not installed")
+        import random
+
+        chance = random.Random(4)
+        self.screen.pixels[64 * 64 * 4 :] = b"".join(
+            bytes([x * 4, y * 7, chance.randrange(40), 0]) for y in range(32) for x in range(64)
+        )
+        self.connect()
+        self.ask(0)
+        flat, photo = self.rects()
+        self.assertEqual((flat[1], flat[3], flat[4]), (0, 64, 7))
+        self.assertEqual((photo[1], photo[3], photo[4]), (64, 32, "jpeg"))
+        image = QImage.fromData(photo[5])
+        colour = image.pixelColor(32, 16)
+        self.assertEqual((image.width(), image.height()), (64, 32))
+        self.assertLess(abs(colour.blue() - 128) + abs(colour.green() - 112), 40)
+        self.assertLess(len(photo[5]), 64 * 32 * 3 // 3)
+
+    def test_the_viewer_draws_the_pointer_where_it_can(self):
+        self.screen.shape = (2, 1, 1, 0, bytes(range(8)))
+        self.connect(0x574D5664)
+        self.ask(0)
+        pointer, picture = self.rects()
+        self.assertEqual(pointer, (1, 0, 2, 1, 0x574D5664, bytes(range(8))))
+        self.assertTrue(self.screen.own)
+        # Only its shape changed: that alone is sent.
+        self.screen.shape = (0, 0, 0, 0, b"")
+        self.ask(1)
+        self.assertEqual(self.rects(), [(0, 0, 0, 0, 0x574D5664, b"")])
+
+    def test_pictures_come_without_asking_until_the_viewer_falls_behind(self):
+        import time
+
+        self.connect(-312, -313)
+        self.assertEqual(self.read(1), b"\x96")
+        self.inbox.put(b"\x96\x01" + bytes(8))
+        self.ask(0)
+        self.rects()
+        self.confirm()
+        for _ in range(4):
+            self.screen.step()
+            self.rects()
+            self.confirm()
+        # Nothing is confirmed any more: soon nothing more is sent.
+        until = time.monotonic() + 1
+        while time.monotonic() < until:
+            self.screen.step()
+            time.sleep(0.005)
+        self.assertLessEqual(len(self.session.flying), 4)
+        waiting = len(self.sent)
+        self.screen.step()
+        time.sleep(0.2)
+        self.assertEqual(len(self.sent), waiting)
+        for _ in range(len(self.session.flying)):
+            self.rects()
+            self.confirm()
+        self.screen.step()
+        self.assertTrue(self.rects())
+
+    def test_a_slow_connection_gets_fewer_pictures_at_a_time(self):
+        import time
+
+        session = self.session
+        for number, took in enumerate((0.01, 0.01, 0.01, 0.5, 0.5, 0.5), 1):
+            session.flying.append((number, time.monotonic() - took))
+            session.arrived(number)
+            if number == 3:
+                self.assertGreater(session.window, 2)
+        self.assertEqual(session.window, 1)
+        # Far away and steady is not slow.
+        session.quickest = None
+        for number in range(7, 40):
+            session.flying.append((number, time.monotonic() - 0.3))
+            session.arrived(number)
+        self.assertEqual(session.window, 8)
+
+    def test_a_screen_that_cannot_be_read_is_not_asked_without_pause(self):
+        import time
+
+        self.connect()
+        self.screen.pixels = b""
+        self.ask(0)
+        time.sleep(1)
+        self.assertLess(self.screen.looks, 15)
+        self.screen.pixels = bytearray(64 * 96 * 4)
+        self.assertEqual(len(self.rects()), 1)
+
+    def test_the_session_ends_with_its_picture_thread(self):
+        self.connect()
+        self.ask(0)
+        self.rects()
+        self.finish()
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual((self.error, self.screen.ended), ([], 1))
+
+    def test_a_connection_that_breaks_while_sending_ends_the_session(self):
+        self.connect()
+
+        def broken(data):
+            raise OSError("gone")
+
+        self.session.send = broken
+        self.ask(0)
+        self.thread.join(5)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(str(self.error[0]), "gone")
 
     def test_a_viewer_that_asks_for_something_else_is_let_go(self):
         self.connect()
@@ -721,11 +917,68 @@ class ScreenProtocol(unittest.TestCase):
         self.assertEqual(len(self.error), 1)
         self.assertIn("picture format", str(self.error[0]))
 
+    def test_changed_tiles_are_found_and_joined(self):
+        width, height = 200, 130
+        old = bytes(width * height * 4)
+        new = bytearray(old)
+        for x, y in ((0, 0), (70, 10), (199, 129)):
+            new[(y * width + x) * 4] = 1
+        found = self.client.rfb_changes(old, bytes(new), width, height)
+        self.assertEqual(found, [(0, 0, 64, 64), (64, 0, 64, 64), (192, 128, 8, 2)])
+        self.assertEqual(self.client.rfb_changes(old, old, width, height), [])
+        tiles = self.client.rfb_changes(None, old, width, height)
+        self.assertEqual(self.client.rfb_join([(*t, False) for t in tiles]), [(0, 0, 200, 130, False)])
+        # Every pixel once, whatever the kinds, and no wider than the format allows.
+        width, height = 5000, 300
+        tiles = [
+            (*t, (t[0] // 64 + t[1] // 64) % 5 == 0)
+            for t in self.client.rfb_changes(None, bytes(width * height * 4), width, height)
+        ]
+        joined = self.client.rfb_join(tiles)
+        self.assertEqual(sum(w * h for _, _, w, h, _ in joined), width * height)
+        self.assertLess(len(joined), len(tiles))
+        plain = self.client.rfb_join([(*t[:4], False) for t in tiles])
+        self.assertEqual({(x, w) for x, _, w, _, _ in plain}, {(0, 2048), (2048, 2048), (4096, 904)})
+        self.assertEqual({(y, h) for _, y, _, h, _ in plain}, {(0, 256), (256, 44)})
+
+    def test_a_pointer_keeps_its_colours_and_its_transparency(self):
+        # Blue, green, red: a red pixel, a clear one, a half-dark shadow, one that inverts.
+        black = bytes([0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0])
+        white = bytes([0, 0, 200, 0, 255, 255, 255, 0, 127, 127, 127, 0, 0, 0, 0, 0])
+        made = self.client.pointer_pixels(black, white, 4)
+        self.assertEqual(made[:8], bytes([200, 0, 0, 255, 0, 0, 0, 0]))
+        self.assertEqual(made[8:], bytes([0, 0, 0, 128, 0, 0, 0, 255]))
+        # An inverting one gets a white edge.
+        made = self.client.pointer_pixels(bytes([255] * 4 + [0] * 4), bytes([0] * 4 + [255] * 4), 2)
+        self.assertEqual(made, bytes([0, 0, 0, 255, 255, 255, 255, 255]))
+
     def test_special_keys_map_to_windows_keys(self):
         keys = self.client.RFB_KEYS
         self.assertEqual((keys[0xFF0D], keys[0xFF1B], keys[0xFFBE], keys[0xFFC9]), (0x0D, 0x1B, 0x70, 0x7B))
         self.assertEqual((keys[0xFFE3], keys[0xFFE9], keys[0xFF51]), (0xA2, 0xA4, 0x25))
         self.assertTrue(self.client.RFB_MODIFIERS <= set(keys.values()))
+
+
+@unittest.skipUnless(os.name == "nt", "needs a Windows desktop")
+class RealScreen(unittest.TestCase):
+    def test_the_picture_and_the_pointer_of_this_desktop(self):
+        from allmachine import client
+
+        screen = client.WindowsScreen()
+        try:
+            width, height = screen.size()
+            for own in (False, True, True):
+                self.assertEqual(len(screen.grab(own)), width * height * 4)
+            shape = screen.cursor()
+            self.assertEqual(len(shape[4]), shape[0] * shape[1] * 4)
+            self.assertIsNone(screen.cursor())
+            x, y = screen.position()
+            screen.pointer(0, 300, 200)
+            self.assertEqual(screen.position(), screen.at)
+            screen.pointer(0, x, y)
+        finally:
+            screen.done()
+        self.assertIsNone(screen.canvas)
 
 
 if __name__ == "__main__":

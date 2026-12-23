@@ -27,6 +27,9 @@ async def serve(app, tls):
         host="0.0.0.0",
         ws="websockets",
         ws_max_size=32 * 1024 * 1024,
+        # Screens, video and tunnels are packed already. Once more costs this
+        # server 30 ms a megabyte, and time on the way, for nothing.
+        ws_per_message_deflate=False,
         proxy_headers=False,
         access_log=False,
         lifespan="off",

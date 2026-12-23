@@ -187,6 +187,16 @@ def reach(host):
     raise ValueError(f"{host} did not answer.")
 
 
+def asked_host(url):
+    try:
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+    except ValueError:
+        host = None
+    if not host:
+        raise ValueError("Send the address as url, such as https://api.example.com/.")
+    return host
+
+
 def fetch(host, body):
     """One HTTPS request to the one host an app may talk to."""
     url, method = body.get("url"), body.get("method", "GET")

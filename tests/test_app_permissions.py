@@ -411,6 +411,25 @@ class Permissions(test_apps.Functions):
         self.permit("chat.post", "chat.mention")
         self.use("chat.post", dict(text="@claude go"))
 
+    def test_the_address_says_which_host_is_meant(self):
+        hosts = [dict(use="internet", host=f"{n}.example.com", reason="x") for n in ("a", "b")]
+        self.key = self.publish(manifest=dict(self.WEATHER, name="Two", permissions=hosts))["id"]
+        self.post("apps", dict(op="start", id=self.key))
+        self.settle()
+        keys = [p["key"] for p in self.card()["permissions"]]
+        body = dict(op="permissions", id=self.key, version=1, authorize=self.creds["password"])
+        self.post("apps", dict(body, allowed=keys))
+        with patch("allmachine.app_calls.fetch", return_value={}) as fetch:
+            self.use("internet", dict(url="https://b.example.com/x"))
+            self.assertEqual(fetch.call_args[0][0], "b.example.com")
+            self.use("internet", dict(url="https://c.example.com/"), 403)
+            for url in (None, 5, "https://[", "x"):
+                self.use("internet", dict(url=url), 400)
+            # One that was taken back is refused, and not sent to the other.
+            self.post("apps", dict(body, allowed=keys[:1]))
+            self.use("internet", dict(url="https://b.example.com/x"), 403)
+            self.assertEqual(fetch.call_count, 1)
+
     def test_images_of_another_group_stay_there(self):
         self.permit("chat.read")
         chat = self.queue.chat

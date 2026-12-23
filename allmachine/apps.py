@@ -31,7 +31,7 @@ from pathlib import Path
 from starlette.exceptions import HTTPException
 
 from .accounts import CONFIRM, transaction
-from .app_calls import CHAT_OFF, Refused
+from .app_calls import CHAT_OFF, Refused, asked_host
 from .app_spec import (
     LIMIT,
     MEANS,
@@ -341,6 +341,9 @@ class Apps:
             raise refusal(function[:40], "There is nothing of that name to call.")
         if function.startswith("chat.") and not self.calls.chat.enabled():
             raise Refused(403, error="chat_off", detail=CHAT_OFF)
+        if function == "internet":
+            # The address says it, so that an app does not have to twice.
+            body = dict(body, host=asked_host(body.get("url")))
         item = self.held(key, function, body)
         if function == "chat.post" and re.search(r"@[\w.-]", str(body.get("text"))):
             # Stricter than what a responder takes for a mention, so that it

@@ -41,6 +41,58 @@ function origin(message){
 // The agents that answer in the open group. What is said about a request has
 // its own place, so that the next refresh does not take it away.
 const STATES={idle:"idle",working:"working",waiting:"in use in the app",queued:"waiting its turn",offline:"offline"};
+// What an agent does now, and did before; %s is a file's name, where there is one.
+const DOING={
+  thinking:["Thinking","Thought"],writing:["Writing","Wrote"],reading:["Reading","Read"],editing:["Editing","Edited"],
+  searching:["Searching the files","Searched the files"],testing:["Running tests","Ran tests"],running:["Running a command","Ran a command"],
+  browsing:["Looking on the web","Looked on the web"],delegating:["Working with a helper agent","Asked a helper agent"],
+  using:["Using a tool","Used a tool"],noting:["Writing a note about the work in the app","Wrote a note"],app:["Answering in its own app","Answered in its own app"],
+};
+let works=[], unfolded=new Set();
+function doing([kind,name],past){
+  const words=(DOING[kind]||["Working","Worked"])[past?1:0];
+  if(name)return words+" "+name;
+  return kind==="reading"||kind==="editing"?words+(past?" a file":" files"):words;
+}
+function lasted(seconds){
+  const s=Math.max(0,Math.floor(seconds)), two=n=>String(n).padStart(2,"0");
+  if(s<60)return s+"s";
+  return s<3600?`${Math.floor(s/60)}m ${two(s%60)}s`:`${Math.floor(s/3600)}h ${two(Math.floor(s/60)%60)}m`;
+}
+function tick(){
+  for(const work of works)if(work.began!==undefined)work.time.textContent=lasted(Date.now()/1000-work.began);
+}
+// Filled in at every refresh without a redraw, so that nothing moves under the pointer.
+function showWork(list){
+  for(const work of works){
+    const now=list.find(agent=>keyOf(agent,"work")===work.key)?.work;
+    work.box.hidden=!now;
+    if(!now)continue;
+    const began=Date.now()/1000-now.seconds;
+    // Two reports are never quite a whole number of seconds apart: do not jump for that.
+    if(work.began===undefined||Math.abs(began-work.began)>3)work.began=began;
+    const said=JSON.stringify([now.now,now.steps,now.count]);
+    if(said===work.said)continue;
+    work.said=said;
+    work.now.textContent=doing(now.now);
+    work.count.textContent=now.count?`${now.count} ${now.count===1?"step":"steps"}`:"";
+    const items=now.steps.map(step=>el("li",doing(step,true)));
+    if(now.count>now.steps.length)items.unshift(el("li",`${now.count-now.steps.length} earlier`,"agent-earlier"));
+    work.list.replaceChildren(...items.length?items:[el("li","No steps yet.","agent-earlier")]);
+  }
+  tick();
+}
+function workBox(agent){
+  const key=keyOf(agent,"work"), box=el("details",undefined,"agent-work"), head=el("summary");
+  const work={key,box,now:el("span",undefined,"agent-now"),time:el("span",undefined,"agent-time"),count:el("span",undefined,"agent-count"),list:el("ul")};
+  head.append(work.now,work.time,work.count);
+  box.append(head,work.list);
+  box.hidden=true;
+  box.open=unfolded.has(key);
+  box.ontoggle=()=>{if(box.open)unfolded.add(key);else unfolded.delete(key);};
+  works.push(work);
+  return box;
+}
 function showAgents(){
   $("#chatAgents").hidden=!["#agentRows","#agentDoubles","#agentNote"].some(part=>$(part).children.length);
 }
@@ -154,6 +206,7 @@ function agentRow(agent){
       agentButton(agent,"New session",away,name,()=>ask("new",agent)));
     row.append(buttons);
   }
+  if(agent.state==="working")row.append(workBox(agent));
   return row;
 }
 function doubles(list){
@@ -171,13 +224,17 @@ function doubles(list){
 function drawAgents(list){
   agents=list;
   // Redrawn only for news, so that a button does not vanish under the pointer.
-  const now=JSON.stringify(list);
-  if(now===drawn)return;
+  const now=JSON.stringify(list.map(agent=>({...agent,work:undefined})));
+  if(now===drawn)return showWork(list);
   drawn=now;
   const held=actions.find(action=>action.button===document.activeElement)?.key;
   actions=[];
+  const before=new Map(works.map(work=>[work.key,work.began]));
+  works=[];
   const away=agent=>Number(agent.state==="offline");
   $("#agentRows").replaceChildren(...[...list].sort((a,b)=>away(a)-away(b)).map(agentRow));
+  for(const work of works)work.began=before.get(work.key);
+  showWork(list);
   $("#agentDoubles").replaceChildren(...doubles(list));
   enable();
   focusAction(held);
@@ -352,3 +409,4 @@ $("#chatCreate").onclick=async()=>{
 };
 refresh();
 setInterval(()=>{if(!document.hidden)refresh();},3000);
+setInterval(tick,1000);

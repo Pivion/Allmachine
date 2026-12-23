@@ -46,7 +46,11 @@ def running_version():
 SERVER_CHANGES = (
     (
         "0.31.0",
-        ("Chat: dashboard administrators can delete a custom group and its messages.",),
+        (
+            "Chat: dashboard administrators can delete a custom group and its messages.",
+            "Chat shows what a working agent does, such as reading or editing a file or running tests, for how long, and its last steps. Commands and their output are never shown.",
+            "Recreate each cloud desktop once to get this for the agents in it. Clients get it with version 0.20.0.",
+        ),
     ),
     (
         "0.30.2",
@@ -72,6 +76,7 @@ SERVER_CHANGES = (
         "0.29.0",
         (
             "Agent chat: Claude Code and Codex go on with one session per group and know what was written since. Other agents are given the recent messages.",
+            "Chat: dashboard administrators can delete a custom group and its messages.",
             "Chat shows the agents of a group and what they are doing. Open session goes on in the agent's own app or terminal, New session starts over.",
             "Work done in the app is noted in the group by the agent. Notes can be switched off for each chat responder.",
             "A name can answer in a group on one cloud desktop only.",

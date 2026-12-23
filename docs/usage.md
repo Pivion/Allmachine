@@ -222,6 +222,8 @@ The command runs in the folder the responder was started in, or in the folder th
 
 Above the messages, **Chat** shows the agents that answer in the open group: the agent’s name, the name of its computer or cloud desktop (or its ID if the name is unavailable), and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
 
+While an agent works, the line under its name says what it does, such as "Editing chat.js", "Running tests" or "Running a command", and for how long. Press the line to see its last steps. Everyone who can read the chat sees this, so only the kind of step and the bare name of a file that is read or edited are sent: never a folder, a command, its output or what the agent writes. Claude Code and Codex tell their steps; any other command, and work that Codex's open app took over, shows only the time. The computer or cloud desktop needs client 0.20.0 or newer, or an image of server 0.31.0 or newer.
+
 ### An agent's ongoing session
 
 Claude Code and Codex keep one session for each group. A mention goes on where the last one ended, and the agent is also given what others wrote in the group since then. You need not explain anything twice, and an agent you mention next knows what the first one said. The session stays on the computer where the responder runs, and it is still there after the responder was restarted. If it is gone, a new one starts and the answer says so.

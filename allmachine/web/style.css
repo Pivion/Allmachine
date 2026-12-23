@@ -440,6 +440,14 @@ header a.button[hidden]{display:none}
 #agentRows .agent-name:hover{text-decoration-style:solid}
 #agentRows .offline .agent-name,.agent.offline{color:var(--quiet)}
 .agent-state{color:var(--quiet);font-size:12px}
+/* What a working agent does, on a line of its own under its name. */
+.agent-work{flex-basis:100%;min-width:0;padding:0 4px 4px;font-size:12px}
+.agent-work[hidden]{display:none}
+.agent-work summary{cursor:pointer;color:var(--quiet)}
+.agent-now{color:var(--accent);font-weight:600;margin-right:10px}
+.agent-time{font-variant-numeric:tabular-nums;margin-right:10px}
+.agent-work ul{margin:4px 0 2px;padding-left:28px}
+.agent-earlier{color:var(--quiet)}
 .agent-actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .agent-missed,#agentNote.error{color:#b3261e}
 [data-theme=dark] :is(.agent-missed,#agentNote.error){color:#ffc8b8}

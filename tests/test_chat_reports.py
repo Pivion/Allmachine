@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
+from starlette.exceptions import HTTPException
+
 from allmachine import client, worker
 from tests.test_chat_sessions import (
     AGENT,
@@ -116,6 +118,89 @@ class Reports(Reporting):
                                  "sessions": [], "app": False, "activity": {}})  # fmt: skip
         self.reported(activity=dict(website="working"))
         self.assertNotIn(self.record()["id"], json.dumps(self.asked))
+
+    @for_both
+    def test_it_tells_what_it_does_but_no_commands_or_folders(self):
+        os.environ["FAKE"] = "works"
+        real, shown = worker._chat_output, []
+
+        def output(argv, text, limit, *rest, **more):
+            return real(argv, text, 1.5, *rest, **more)
+
+        with mock.patch.object(worker, "_chat_output", output):
+            stop = threading.Event()
+
+            def watch():
+                while not stop.wait(0.02):
+                    shown.extend(r["work"] for r in self.chat.responders("website") if "work" in r)
+
+            thread = threading.Thread(target=watch)
+            thread.start()
+            try:
+                self.run_responder(self.says(f"@{self.name} a"), self.fetched)
+            finally:
+                stop.set()
+                thread.join()
+        first = ["reading" if self.name == "claude" else "editing", "chat.js"]
+        last = {k: v for k, v in shown[-1].items() if k != "seconds"}
+        self.assertEqual(last, dict(now=["running", ""], steps=[first, ["running", ""]], count=2))
+        said = json.dumps(self.reports())
+        self.assertNotIn("secret", said)
+        self.assertNotIn("hidden", said)
+        # Nothing is left of it once the run is over.
+        self.assertNotIn("work", self.reports()[-1])
+
+    def test_an_older_server_gets_the_rest(self):
+        os.environ["FAKE"] = "hang"
+        refused = []
+
+        def ask(body):
+            if "work" in body:
+                refused.append(body)
+                raise ValueError("Unknown field in a responder's report.")
+            return self.ask(body)
+
+        with soon():
+            self.run_responder(self.says("@claude a"), ask=ask)
+        self.reported(activity=dict(website="working"))
+        self.assertEqual((len(refused), self.said("took no report")), (1, 0))
+
+    def test_what_a_command_is_for(self):
+        for command, kind in {
+            "python -m unittest discover -s tests": "testing", "node --test tests/web/*.mjs": "testing",
+            "/bin/bash -lc 'cd /a/b && npm run test'": "testing", "cargo test": "testing",
+            "rg -n secret": "searching", "bash -lc \"sed -n 1,20p a.py\"": "reading", "sed -i s/a/b/ x": "running",
+            "cat a.txt": "reading", "git push": "running", "catalog": "running", "": "running",
+        }.items():  # fmt: skip
+            self.assertEqual(worker._chat_command_step(command), (kind, ""), command)
+        for odd in (None, 7, ["git", "log"], {}):
+            self.assertEqual(worker._chat_command_step(odd), ("running", ""))
+        self.assertEqual(worker._chat_file_step("reading", "C:\\Users\\me\\a\n.txt"), ("reading", "a.txt"))
+        self.assertEqual(worker._chat_file_step("reading", None), ("reading", ""))
+
+    def test_the_server_takes_steps_only_as_they_are_meant(self):
+        good = dict(seconds=5, now=["reading", "a.js"], steps=[["running", ""]], count=1)
+
+        def report(work, activity=None):
+            body = dict(op="responder", activity=activity or dict(website="working"), work=work, **{"as": "x"})
+            return self.chat.handle(body, "desktop", "main")
+
+        report(dict(website=good))
+        self.chat.clock = lambda real=self.chat.clock: real() + 7
+        self.assertEqual(self.chat.responders("website")[0]["work"], dict(good, seconds=12))
+        for wrong in (
+            [], dict(website=7), dict(website=dict(good, command="ls")), dict(general=good),
+            dict(website=dict(good, seconds=-1)), dict(website=dict(good, count=True)),
+            *[dict(website=dict(good, now=now)) for now in (["cooking", ""], ["reading"], ["reading", "/etc/x"],
+                                                             ["reading", "a\nb"], ["reading", "x" * 81], [["reading"], ""], None)],
+            dict(website=dict(good, steps=[["running", ""]] * 9)),
+        ):  # fmt: skip
+            with self.assertRaises(HTTPException, msg=wrong) as refused:
+                report(wrong)
+            self.assertEqual(refused.exception.status_code, 400)
+        # One that is silent is not said to do anything.
+        self.chat.clock = lambda real=self.chat.clock: real() + 60
+        self.assertNotIn("work", self.chat.responders("website")[0])
 
     def test_a_mention_that_waits_for_its_turn_is_queued(self):
         def both():

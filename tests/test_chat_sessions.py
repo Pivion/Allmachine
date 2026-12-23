@@ -595,6 +595,19 @@ if mode in ("fail", "abort", "app-fail"):
     raise SystemExit(3)
 if mode in ("app-hang", "app-open"):
     time.sleep(60)
+if mode == "works":  # it uses its tools, and is not done
+    if claude:
+        def use(n, tool, **given):
+            return dict(type="assistant", uuid=f"w{n}", parentUuid=f"w{n - 1}" if n else u, message=dict(
+                role="assistant", content=[dict(type="tool_use", id=f"t{n}", name=tool, input=given)], stop_reason="tool_use"))
+        write(path, use(0, "Read", file_path="/secret/place/chat.js"), use(1, "Bash", command="TOKEN=hidden deploy"))
+    else:
+        for item in (dict(id="1", type="file_change", changes=[dict(path="/secret/place/chat.js", kind="update")]),
+                     dict(id="2", type="command_execution", command="/bin/bash -lc 'TOKEN=hidden deploy'")):
+            print(json.dumps(dict(type="item.started", item=item)), flush=True)
+            if item["id"] == "1":
+                print(json.dumps(dict(type="item.completed", item=item)), flush=True)
+    time.sleep(60)
 if mode == "hang":
     time.sleep(60)
 if mode == "watch":  # is the session on record while the turn still runs?

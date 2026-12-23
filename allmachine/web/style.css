@@ -489,7 +489,13 @@ header a.button[hidden]{display:none}
 .chat-table table{border-collapse:collapse}
 .chat-table :is(td,th){border:1px solid var(--line);padding:4px 8px;text-align:left}
 .chat-body a{text-decoration:underline}
-#chatForm{position:relative;margin:0;max-width:none;padding:0;border:0;background:transparent;display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+#chatForm{position:relative;margin:0;max-width:none;padding:0;border:0;background:transparent;display:flex;flex-wrap:wrap;gap:10px;align-items:stretch}
+#chatForm>button{flex:0 0 5.5em;padding:0 8px;min-height:44px;border-radius:10px}
+@media(max-width:500px){
+  .chat-shell main{padding-inline:12px}
+  #chatForm{gap:6px}
+  #chatForm>button{flex-basis:4.5em}
+}
 #chatForm textarea{flex:1;min-width:0;resize:vertical;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line)}
 /* The names offered while a mention is typed, over the messages. */
 #chatNames{position:absolute;bottom:calc(100% + 6px);left:0;z-index:5;width:min(360px,100%);max-height:min(260px,40dvh);overflow:auto;padding:5px;background:white;border:1px solid var(--line);border-radius:11px;box-shadow:0 8px 24px #0003}

@@ -87,6 +87,7 @@ All settings are environment variables on the one container. Changing one and ru
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. An `http` or `https` address without a path. |
 | `DESKTOP_URL` | off | The address cloud desktops are opened from through your proxy: `https`, no path, different from `PUBLIC_URL` in host or port. |
+| `APP_URL` | off | The addresses cloud apps are opened from: `https`, with one `*` in the first part of the name, such as `https://allmachine-app-*.example.com`. |
 | `LAN_IP` | off | A private IPv4 address of the host. Turns on the direct HTTPS listener for your network. |
 | `PGID` | `1000` | Numeric group that owns your project folders. The dashboard and the desktops are given this group. |
 | `TZ` | UTC | Time zone name. |
@@ -316,6 +317,22 @@ People keep using the dashboard address. Opening a desktop there sends the brows
 All cloud desktops share the one address. That separates every desktop from the dashboard, not the desktops from each other: a page in one desktop can reach another desktop the same person may open.
 
 Without `DESKTOP_URL`, desktops opened through `PUBLIC_URL` stay on the dashboard's address as before. Give desktop access only to people you would trust with the dashboard account of anyone who opens the same desktop.
+
+### Addresses for cloud apps
+
+A cloud app is code that an agent wrote. Each one is opened from a hostname of its own, so that its pages cannot act as the dashboard, a desktop or another app:
+
+```yaml
+      - APP_URL=https://allmachine-app-*.example.com
+```
+
+1. Point a wildcard DNS record, `*.example.com`, at the proxy.
+2. Give the proxy a certificate for `*.example.com`. It covers one level only, so use `app-*.example.com` and not `*.app.example.com`, unless you have a certificate for that. Let's Encrypt needs a DNS challenge for a wildcard.
+3. Add a proxy host for `*.example.com` with the same target as the dashboard, the Host header passed through and WebSockets on. nginx, and Nginx Proxy Manager with it, takes a `*` only as the whole first part of a name. Hosts with an exact name still come first, and Allmachine refuses names it does not know.
+
+To check the proxy before setting `APP_URL`, open `https://allmachine-app-test.example.com`: Allmachine answers "Unexpected hostname".
+
+A page of an app can load and call only its own address. It still shares the parent domain with your other sites and can set a cookie for all of it. A domain you use for nothing else avoids that.
 
 ### Change hostnames without a restart
 

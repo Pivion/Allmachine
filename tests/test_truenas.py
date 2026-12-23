@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from websockets.sync.server import serve
 
-from allmachine import app_spec, notify, truenas
+from allmachine import app_spec, homeassistant, notify, truenas
 from allmachine.truenas import Failed, Refused, Running, TooMany, TrueNAS
 from tests import test_desktops
 
@@ -367,6 +367,32 @@ class Wire(unittest.TestCase):
         self.assertEqual(self.got, [])
         with self.assertRaisesRegex(ValueError, "reached"):
             truenas.ask(dict(saved, url="https://127.0.0.1:9"), [])
+
+
+    def test_the_request_is_written_before_anything_is_read(self):
+        """Otherwise about one TLS connection in two hundred got stuck."""
+        from allmachine import wire
+
+        order, reading = [], threading.Event()
+
+        class Slow(wire.Connection):
+            def send_data(self):
+                reading.wait(0.3)  # As if the reader were quicker.
+                order.append("written")
+                super().send_data()
+
+            def recv_events(self):
+                reading.set()
+                self.asked.wait(8)
+                order.append("read")
+                super().recv_events()
+
+        port = self.start()
+        sock = truenas.tls("127.0.0.1", port, truenas.presented("127.0.0.1", port))
+        with patch.object(wire, "Connection", Slow), wire.dial(f"ws://127.0.0.1:{port}/", sock=sock):
+            self.assertEqual(order[:2], ["written", "read"])
+        for module in (truenas, homeassistant):
+            self.assertNotIn("sync.client import connect", Path(module.__file__).read_text())
 
 
 class Alerts(Base):

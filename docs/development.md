@@ -117,6 +117,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/apps.py`, `app_spec.py`, `app_calls.py`, `app_proxy.py`, `deploy/container/app.py`, `app_control.py`, `app_host.py` | Cloud apps |
 | `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
 | `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |
+| `allmachine/wire.py` | WebSocket connections this server opens itself |
 | `allmachine/truenas.py`, `deploy/container/nas.py` | TrueNAS and `allmachine nas` |
 | `allmachine/homeassistant.py`, `deploy/container/home.py` | Home Assistant and `allmachine home` |
 | `allmachine/notify.py`, `deploy/container/notify.py` | Messages through Gotify and `allmachine notify` |

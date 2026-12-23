@@ -154,12 +154,11 @@ def ask(url, token, path, body=None, method=None):
 def command(url, token, message):
     """One command over Home Assistant's WebSocket, which has what its pages use."""
     from websockets.exceptions import WebSocketException
-    from websockets.sync.client import connect
+
+    from .wire import dial
 
     try:
-        with connect(
-            "ws" + url[4:] + "/api/websocket", open_timeout=10, close_timeout=2, max_size=ANSWER, proxy=None
-        ) as ws:
+        with dial("ws" + url[4:] + "/api/websocket", max_size=ANSWER, proxy=None) as ws:
             if json.loads(ws.recv(timeout=10)).get("type") != "auth_required":
                 raise ValueError("The address answered, but not like Home Assistant.")
             ws.send(json.dumps(dict(type="auth", access_token=token)))

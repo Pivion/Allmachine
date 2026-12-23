@@ -135,14 +135,15 @@ def ask(saved, calls):
     calls is [(method, params)]. Returns a result or a Failed for each.
     """
     from websockets.exceptions import WebSocketException
-    from websockets.sync.client import connect
+
+    from .wire import dial
 
     host, port = address(saved["url"])
     try:
         sock = tls(host, port, saved["fingerprint"])
         name = f"[{host}]" if ":" in host else host
         # Over the socket that is encrypted already, whose certificate was checked.
-        with connect(f"ws://{name}:{port}/api/current", sock=sock, open_timeout=10, close_timeout=2, max_size=ANSWER) as ws:
+        with dial(f"ws://{name}:{port}/api/current", sock=sock, max_size=ANSWER) as ws:
 
             def call(number, method, params, wait=60):
                 ws.send(json.dumps(dict(jsonrpc="2.0", id=number, method=method, params=params)))

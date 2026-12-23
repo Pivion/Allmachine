@@ -1593,6 +1593,7 @@ rm -f "$f"
             "app.js",
             "integrations.js",
             "desktops.js",
+            "apps.js",
             "theme.js",
             "terminal.html",
             "terminal.js",

@@ -10,6 +10,7 @@
 <script defer src="/app.js"></script>
 <script defer src="/admin.js"></script>
 <script defer src="/desktops.js"></script>
+<script defer src="/apps.js"></script>
 <script defer src="/integrations.js"></script>
 <script defer src="/settings.js"></script>
 </head>
@@ -393,6 +394,17 @@
     <div><button type="button" id="cancelReset">Cancel</button> <button class="primary">Reset password</button></div>
   </form>
 </dialog>
+<dialog id="cloudAppDialog" aria-labelledby="cloudAppTitle">
+  <h2 id="cloudAppTitle">Cloud apps</h2>
+  <form id="cloudAppForm">
+    <p id="cloudAppNote"></p>
+    <label class="check" id="cloudAppSwitch"><input type="checkbox" id="cloudAppEnabled">Switch on cloud apps</label>
+    <div id="cloudAppDesktops"></div>
+    <label id="cloudAppNameRow"><span id="cloudAppNameLabel"></span><input id="cloudAppName" autocomplete="off"></label>
+    <div id="cloudAppError" role="alert" hidden></div>
+    <div class="controls"><button type="button" id="cloudAppCancel">Cancel</button><button class="primary" id="cloudAppConfirm">Save</button></div>
+  </form>
+</dialog>
 <dialog id="desktopDialog" aria-labelledby="desktopTitle">
   <h2 id="desktopTitle">New cloud desktop</h2>
   <form id="desktopForm">
@@ -513,6 +525,13 @@
         <p>Each cloud desktop runs on this server and has its own home, applications and sign-ins. People with access to the same desktop share its windows and accounts. Update apps installs updates for the selected apps; it recreates the desktop and closes its windows. Where an administrator allows it, the Software app inside a desktop installs, removes and updates Ubuntu packages without recreating.</p>
         <p>The Allmachine manager runs beside this dashboard. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
       </details>
+    </section>
+    <section id="cloudAppsSection" hidden>
+      <div class="sectionHead"><h2>Cloud apps</h2>
+        <div class="controls"><button type="button" id="cloudAppsSetup">Set up</button></div>
+      </div>
+      <p class="section-note" id="cloudAppsHint" hidden></p>
+      <div id="cloudApps" class="cards"></div>
     </section>
     <section>
       <h2>Machines</h2>

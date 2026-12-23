@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {page} from "./dom.mjs";
 
-const SCRIPTS = ["theme.js", "app.js", "admin.js", "desktops.js", "integrations.js", "settings.js"];
+const SCRIPTS = ["theme.js", "app.js", "admin.js", "desktops.js", "apps.js", "integrations.js", "settings.js"];
 
 test("every dashboard script loads", () => {
   const web = page(...SCRIPTS);
@@ -434,4 +434,51 @@ test("the Hermes responder preset keeps the command and hides app notes", () => 
   field.preset.value = "claude -p";
   field.preset.onchange();
   assert.equal(notes.hidden, false);
+});
+
+const APP = {id: "a1", name: "<b>Board</b>", description: "<img src=x>", desktop: "Dev", publisher: "main", version: 2,
+  status: "healthy", step: "", error: "", outdated: false, icon: "", apis: [{name: "check"}], callers: []};
+const DESKTOPS = [{id: "main", name: "Dev"}, {id: "d1", name: "Other"}];
+const appPage = () => page("app.js", "admin.js", "desktops.js", "apps.js");
+const button = (node, label) => node.querySelectorAll("button").find(item => item.textContent === label);
+
+test("what an app says about itself is shown as text", () => {
+  const card = appPage().run("cloudAppCard")(APP, DESKTOPS);
+  assert.match(card.textContent, /<b>Board<\/b>/);
+  assert.match(card.textContent, /<img src=x>/);
+  assert.equal(card.querySelectorAll("b").length + card.querySelectorAll("img").length, 0);
+});
+
+test("a new app is started only after a person confirmed it", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")({...APP, status: "new"}, DESKTOPS);
+  assert.equal(button(card, "Stop"), undefined);
+  web.run("ask=async message=>{globalThis.asked=message;return false;}");
+  await button(card, "Look at it and start").onclick();
+  assert.match(web.run("asked"), /nobody has checked its code/);
+  assert.equal(web.sent.length, 0);
+});
+
+test("a desktop is chosen for an app's functions, and its own is not offered", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")(APP, DESKTOPS);
+  await button(card, "Who may use its functions").onclick();
+  const labels = web.$("#cloudAppDesktops").children;
+  assert.deepEqual(labels.map(label => label.textContent), ["Other"]);
+  labels[0].children[0].checked = true;
+  web.reply(200, {id: "a1"});
+  web.$("#cloudAppForm").onsubmit({preventDefault() {}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "callers", id: "a1", desktops: ["d1"]}));
+});
+
+test("deleting an app sends the name that was typed", async () => {
+  const web = appPage();
+  await button(web.run("cloudAppCard")(APP, DESKTOPS), "Delete").onclick();
+  assert.match(web.$("#cloudAppNote").textContent, /data it has saved/);
+  web.$("#cloudAppName").value = "wrong";
+  web.reply(400, "Type the app's name");
+  web.$("#cloudAppForm").onsubmit({preventDefault() {}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(web.sent[0].body.confirm, "wrong");
 });

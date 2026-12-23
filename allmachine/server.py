@@ -626,13 +626,13 @@ rm -f "$f"
             auth = request.headers.get("authorization", "")
             if not site.secure or not auth.startswith("Allmachine-Install "):
                 raise HTTPException(
-                    403, "Use an HTTPS install command from Integrations."
+                    403, "Use an HTTPS install command from Clients in the dashboard."
                 )
             # Consume before any await. The capability grants exactly one
             # installer and never contains the dashboard cookie or machine key.
             ticket = installers.pop(digest(auth.split(" ", 1)[1]), None)
             if not ticket or ticket[0] <= time.monotonic() or ticket[1] != site.origin:
-                raise HTTPException(403, "Copy a new install command in Integrations.")
+                raise HTTPException(403, "Copy a new install command under Clients in the dashboard.")
             _, origin, session, kind, setup, *approved = ticket
             owner = await run_in_threadpool(accounts.session_user, session)
             if not sites.permits("client_access", owner):

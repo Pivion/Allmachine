@@ -300,6 +300,60 @@ test("a machine's Configure dialog holds its port tunnels beside the other servi
   assert.equal(web.$("#deviceTunnels").hidden, true);
 });
 
+test("Clients has a tab for each platform and comes back to the Linux type that was chosen", () => {
+  const web = page("app.js", "admin.js", "desktops.js");
+  web.run('current={me:{role:"admin"},client_version:"0.0.0"}');
+  const dialog = web.$("#integrationsDialog"), el = web.run("el");
+  const make = (key, value) => { const node = el("button", value); node.dataset[key] = value; return node; };
+  const kinds = ["client", "cli", "temporary"].map(value => make("kind", value)), platforms = ["linux", "windows"].map(value => make("platform", value));
+  dialog.querySelectorAll = selector => selector === "[data-kind]" ? kinds : platforms;
+  web.load("integrations.js");
+  web.run("integrationEditor")();
+  assert.equal(web.$("#integrationsTitle").textContent, "Clients");
+  const state = () => [web.run("installKind"), web.$("#linuxClients").hidden, web.$("#windowsClient").hidden, ...platforms.map(tab => tab.getAttribute("aria-selected"))];
+  assert.deepEqual(state(), ["client", false, true, "true", "false"]);
+  kinds[1].onclick();
+  platforms[1].onclick();
+  assert.deepEqual(state(), ["windows", true, false, "false", "true"]);
+  platforms[0].onclick();
+  assert.deepEqual(state(), ["cli", false, true, "true", "false"]);
+  // An installed computer has its platform and type already.
+  web.run('adminData={configuration:{general:{tunnel_access:"admin"}}}');
+  web.run("integrationEditor")({id: "pc", name: "PC"}, {kind: "windows", desired: {}});
+  assert.equal(web.$("#clientPlatforms").hidden, true);
+  assert.equal(web.$("#linuxClients").hidden, true);
+  assert.equal(web.$("#integrationsTitle").textContent, "Configure PC");
+});
+
+test("cloud apps are switched on in Settings, with the desktops that may publish", async () => {
+  const web = page("app.js", "admin.js", "desktops.js", "apps.js", "integrations.js", "settings.js");
+  const desktops = [{id: "main", name: "<b>Dev</b>"}, {id: "d1", name: "Test"}], form = web.$("#cloudAppsForm");
+  const enabled = form.elements.namedItem("enabled");
+  Object.assign(enabled, {name: "enabled", type: "checkbox"});
+  web.run("renderCloudAppsSettings")({enabled: false, supported: true, publishers: ["d1"]}, desktops);
+  const labels = web.$("#cloudAppsPublishers").children;
+  assert.deepEqual(labels.map(label => label.textContent), ["<b>Dev</b>", "Test"]);
+  assert.deepEqual(labels.map(label => label.querySelector("input").checked), [false, true]);
+  assert.equal(enabled.checked, false);
+  assert.equal(enabled.disabled, false);
+  assert.equal(web.$("#cloudAppsOld").hidden, true);
+  enabled.checked = true;
+  labels[0].querySelector("input").checked = true;
+  const save = web.run("el")("button", "Save");
+  form.querySelector = () => save;
+  web.reply(200, {});
+  await form.onsubmit({preventDefault() {}, currentTarget: form});
+  const sent = web.sent.find(item => item.body);
+  assert.match(sent.url, /\/api\/apps$/);
+  assert.equal(JSON.stringify(sent.body), JSON.stringify({op: "configure", enabled: true, publishers: ["main", "d1"]}));
+  // An older manager cannot run them, but what is on can be switched off.
+  web.run("renderCloudAppsSettings")({enabled: false, supported: false, publishers: []}, desktops);
+  assert.equal(enabled.disabled, true);
+  assert.equal(web.$("#cloudAppsOld").hidden, false);
+  web.run("renderCloudAppsSettings")({enabled: true, supported: false, publishers: []}, desktops);
+  assert.equal(enabled.disabled, false);
+});
+
 test("a desktop is recreated only for the settings that need it", () => {
   const web = page("app.js", "admin.js", "desktops.js");
   const before = {cores: 2, memory: 4, workspace: true, apps: [], packages: [], software: false, control: "off", node: "", render: false, encode: false};

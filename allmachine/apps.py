@@ -819,13 +819,13 @@ class Apps:
         """One request of `allmachine app`. The caller established the desktop."""
         if not self.enabled:
             raise PermissionError(
-                "Cloud apps are switched off. An administrator can switch them on in the dashboard."
+                "Cloud apps are switched off. An administrator can switch them on in the dashboard: Settings, Experimental features."
             )
         if isinstance(body, dict) and body.get("op") in ("apis", "call"):
             return self.functions(desktop, body)
         if not self.publishes(desktop):
             raise PermissionError(
-                "This desktop may not publish apps. An administrator allows it in the dashboard: Home, Cloud apps."
+                "This desktop may not publish apps. An administrator allows it in the dashboard: Settings, Experimental features."
             )
         if not isinstance(body, dict):
             raise ValueError("Invalid request.")

@@ -223,7 +223,7 @@ Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `de
 
 ### Proxmox: virtual machines and containers for agents
 
-**Settings → Integrations** connects Proxmox VE hosts or clusters, as many as you have, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
+**Settings → Integrations → Proxmox** connects Proxmox VE hosts or clusters, as many as you have, so that agents in the cloud desktops you choose can create and look after virtual machines and containers with `allmachine vm`. It is available where Allmachine manages cloud desktops.
 
 Prepare Proxmox first:
 
@@ -231,7 +231,7 @@ Prepare Proxmox first:
 2. Give the token a role only where it should reach: a resource pool for the guests, the storage for their disks, the templates to clone and, for backups, the backup storage. `PVEVMAdmin` on the pool, `PVEDatastoreUser` on the storage and `PVETemplateUser` on the templates cover creating and running guests; registering a virtual machine through its guest agent also needs `VM.GuestAgent.Unrestricted` (`VM.Monitor` before Proxmox 9), and host status needs `Sys.Audit` on `/`.
 3. Make at least one template to clone. For virtual machines a cloud image with cloud-init and the QEMU guest agent works best.
 
-Then, in **Settings → Integrations**, choose **Add a Proxmox host**, give it a short name and enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
+Then, in **Settings → Integrations → Proxmox**, choose **Add a Proxmox host**, give it a short name and enter the address (`https://host:8006`), the token ID (`user@realm!name`) and its secret. A Proxmox host usually has a certificate of its own making: Allmachine shows its SHA-256 fingerprint, you compare it with **System → Certificates** on the host, and afterwards only that certificate is accepted. Saving asks for your password. Optional settings name the storage for new disks, the backup storage, a resource pool and the bridge for new containers, and four limits apply to what is created here: how many guests, and the most cores, memory and disk for one.
 
 Each host has its own token, settings, limits and permissions. What each cloud desktop may do is ticked per desktop and per host, and nothing is allowed until you tick it. A desktop that may use several hosts names one with `allmachine vm --host NAME`; `allmachine vm hosts` lists them.
 
@@ -414,9 +414,9 @@ Hardware support varies by driver and codec. With a stream open, `docker logs al
 
 ## Linux client and additional machines
 
-### Install from Integrations
+### Install from Clients
 
-Open **Integrations** on the HTTPS dashboard. Both Linux clients support monitoring, agent commands, shared folders, a remote terminal and optional dashboard management. Choose **Wayland or Xorg** for the graphical client with screen sharing or **Headless** for the terminal interface. The headless client has no remote desktop server.
+Open **Clients** on the HTTPS dashboard and choose the **Linux** or the **Windows** tab. Both Linux clients support monitoring, agent commands, shared folders, a remote terminal and optional dashboard management. Choose **Wayland or Xorg** for the graphical client with screen sharing or **Headless** for the terminal interface. The headless client has no remote desktop server.
 
 Select **Copy install command** and run the generated command under the intended unprivileged Linux account. You need curl, Python 3.11 or newer, and a trusted HTTPS connection to the primary dashboard address. The command carries a single-use download capability in an HTTP header. It expires in ten minutes or on dashboard sign-out. Do not share it. The installer checks the downloaded package before running it. Only use commands from a server you trust.
 
@@ -485,7 +485,7 @@ The client uses Terminado on a private socket pair. The browser uses a locally s
 
 ### Graphical client and sign-in
 
-For a file-based install, download the graphical client ZIP from **Integrations** and run `sh install.sh` in the extracted Allmachine directory as your usual Linux user. Each computer needs a desktop session with a private runtime directory, access to `/dev/fuse` and Python 3.11+. The installer checks the system for Python, Qt, Open Folder support, findmnt, FUSE 3, SSHFS and WebSockets. It uses distribution packages and user-private Python environments as needed. Package setup requires access to the relevant repositories. On distributions without APT, DNF, Pacman, Zypper or APK, the app lists missing system tools. On managed systems Linux may require an administrator to approve installations or enable FUSE.
+For a file-based install, download the graphical client ZIP from **Clients** and run `sh install.sh` in the extracted Allmachine directory as your usual Linux user. Each computer needs a desktop session with a private runtime directory, access to `/dev/fuse` and Python 3.11+. The installer checks the system for Python, Qt, Open Folder support, findmnt, FUSE 3, SSHFS and WebSockets. It uses distribution packages and user-private Python environments as needed. Package setup requires access to the relevant repositories. On distributions without APT, DNF, Pacman, Zypper or APK, the app lists missing system tools. On managed systems Linux may require an administrator to approve installations or enable FUSE.
 
 In **Preferences → Connection**, use your HTTPS domain for access at home and away. The client obtains the LAN certificate automatically when direct LAN access is available. If signing in directly by private IP with a self-signed certificate, get the verified file from **Settings → This browser → Download LAN certificate** on your trusted dashboard. The LAN certificate picker appears only for private IPv4 addresses. Browser-only mode skips folder mounts.
 
@@ -545,7 +545,7 @@ Allow WebSocket upgrades and long connections through your HTTPS reverse proxy. 
 2. The machine shows as online as soon as its registered client is running, signed in or not, except in browser-only mode. Nothing needs enabling for that; **Preferences → Client → Report system details** controls whether usage figures are sent.
 3. To let agents run commands, check **Allow agent commands** and review the warning. People and programs on the shared cloud desktop can run arbitrary commands as this Linux user while agent commands are allowed. A project sets the working directory. Commands can access files outside the project. Changing this permission, the command timeout or monitoring settings reconnects the client after the current command finishes. Remote desktop stays independent.
 4. **Command time limit** defaults to 1,800 seconds. Set it to **0** for **No limit**. This applies to new commands. Cancel an existing job from the HTTPS dashboard if needed.
-5. On supported desktops, right-click the system tray icon to allow or stop agent commands, the remote terminal and remote desktop independently, or to open a cloud desktop. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
+5. On supported desktops, right-click the system tray icon to turn folders, agent commands, the remote terminal, remote desktop and port tunnels on or off independently, or to open a cloud desktop. Closing the window keeps the app active by default. Choose **Quit** to stop it. On desktops without a tray, minimize the window instead.
 
 When an action needs agent commands or remote desktop to stop, the client pauses only the affected services before asking you to confirm. For example, forgetting a folder pauses agent commands, and changing the shared display pauses remote desktop. Updates, quitting, signing out and forgetting a registration pause both. **If you are using this PC remotely, the viewer disconnects before the prompt appears on the PC.** Canceling resumes the previously active services. You can also cancel while waiting for a long command to finish. A running command is allowed to finish either way. After a successful update, sign back in to resume saved services.
 

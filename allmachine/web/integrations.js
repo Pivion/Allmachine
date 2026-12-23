@@ -1,6 +1,8 @@
 "use strict";
 const integrationDialog=$("#integrationsDialog"), integrationForm=$("#integrationForm");
-let installKind="client",editingDevice=null,installSerial=0;
+// installKind is client, cli or temporary on Linux, and windows. linuxKind is the
+// one to come back to from the Windows tab.
+let installKind="client",linuxKind="client",editingDevice=null,installSerial=0;
 function installField(key){return integrationForm.elements.namedItem(key);}
 function clearInstaller(){
   installSerial++;
@@ -22,11 +24,16 @@ function integrationControls(){
   const windows=installKind==="windows"&&!editingDevice;
   const cli=installKind==="cli", editing=!!editingDevice;
   const setup=admin&&secure&&($("#configureInstall").checked||temporary);
-  $("#integrationsTitle").textContent=editing?"Configure "+editingDevice.name:"Integrations";
+  $("#integrationsTitle").textContent=editing?"Configure "+editingDevice.name:"Clients";
   for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
     tab.setAttribute("aria-pressed",tab.dataset.kind===installKind);
-    tab.disabled=editing;
   }
+  for(const tab of integrationDialog.querySelectorAll("[data-platform]"))
+    tab.setAttribute("aria-selected",String((tab.dataset.platform==="windows")===(installKind==="windows")));
+  // A computer that is installed already has its platform and type.
+  $("#clientPlatforms").hidden=editing;
+  $("#linuxClients").hidden=editing||windows;
+  $("#windowsClient").hidden=!windows;
   $("#integrationDownload").hidden=editing||setup||windows;
 
   $("#machineIdRow").hidden=temporary;
@@ -68,6 +75,7 @@ function integrationEditor(machine,device){
   editingDevice=machine||null;
   integrationForm.reset();
   installKind=device?.kind||"client";
+  linuxKind="client";
   if(device)loadValues("#integrationForm",device.desired);
   // Port tunnels sit with the machine's other services. They are the
   // computer's own settings, changed by asking it while it is connected.
@@ -91,7 +99,10 @@ $("#closeIntegration").onclick=()=>integrationDialog.close();
 integrationDialog.onclose=clearInstaller;
 $("#machineSettings").onclick=()=>{integrationDialog.close();if($(".shell").hidden)$("#back").click();$("#machines").scrollIntoView({block:"start"});};
 for(const tab of integrationDialog.querySelectorAll("[data-kind]")){
-  tab.onclick=()=>{installKind=tab.dataset.kind;integrationControls();};
+  tab.onclick=()=>{installKind=linuxKind=tab.dataset.kind;integrationControls();};
+}
+for(const tab of integrationDialog.querySelectorAll("[data-platform]")){
+  tab.onclick=()=>{installKind=tab.dataset.platform==="windows"?"windows":linuxKind;integrationControls();};
 }
 $("#configureInstall").onchange=integrationControls;
 integrationForm.oninput=clearInstaller;

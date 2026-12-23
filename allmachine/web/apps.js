@@ -149,25 +149,25 @@ function cloudAppOwn(app){
   if(app.said)box.append(el("small",app.said.label+": "+(app.said.text||"done")));
   return box.children.length?box:null;
 }
-// One dialog for the switch, a choice of desktops, an app's settings and deletion.
-function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,fields,permissions,save}){
+// A desktop to tick.
+function cloudAppDesktop(desktop,chosen){
+  const label=el("label",undefined,"check"),box=el("input");
+  box.type="checkbox";
+  box.value=desktop.id;
+  box.checked=chosen.includes(desktop.id);
+  label.append(box,desktop.name);
+  return {box,label};
+}
+// One dialog for a choice of desktops, an app's settings and deletion.
+function cloudAppAsk({title,note,confirm,desktops,label,chosen,name,fields,permissions,save}){
   $("#cloudAppTitle").textContent=title;
   $("#cloudAppNote").textContent=note;
   $("#cloudAppConfirm").textContent=confirm;
   $("#cloudAppError").hidden=true;
-  $("#cloudAppSwitch").hidden=enabled===undefined;
-  $("#cloudAppEnabled").checked=!!enabled;
   $("#cloudAppNameRow").hidden=!name;
   $("#cloudAppNameLabel").textContent=name?"Type "+name+" to confirm":"";
   $("#cloudAppName").value="";
-  const boxes=(desktops||[]).map(desktop=>{
-    const label=el("label",undefined,"check"),box=el("input");
-    box.type="checkbox";
-    box.value=desktop.id;
-    box.checked=chosen.includes(desktop.id);
-    label.append(box,desktop.name);
-    return {box,label};
-  });
+  const boxes=(desktops||[]).map(desktop=>cloudAppDesktop(desktop,chosen));
   $("#cloudAppDesktopsLabel").hidden=!boxes.length;
   $("#cloudAppDesktopsLabel").textContent=label||"";
   $("#cloudAppDesktops").replaceChildren(...boxes.map(item=>item.label));
@@ -175,7 +175,7 @@ function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,fiel
   const wanted=(permissions||[]).map(cloudAppPermission);
   $("#cloudAppFields").hidden=!inputs.length&&!wanted.length;
   $("#cloudAppFields").replaceChildren(...[...inputs,...wanted].map(item=>item.node));
-  cloudAppSave=()=>save({allowed:wanted.filter(item=>item.box.checked).map(item=>item.key),values:Object.fromEntries(inputs.map(item=>[item.key,item.read()])),enabled:$("#cloudAppEnabled").checked,desktops:boxes.filter(item=>item.box.checked).map(item=>item.box.value),name:$("#cloudAppName").value});
+  cloudAppSave=()=>save({allowed:wanted.filter(item=>item.box.checked).map(item=>item.key),values:Object.fromEntries(inputs.map(item=>[item.key,item.read()])),desktops:boxes.filter(item=>item.box.checked).map(item=>item.box.value),name:$("#cloudAppName").value});
   cloudAppDialog.showModal();
 }
 $("#cloudAppCancel").onclick=()=>cloudAppDialog.close();
@@ -186,12 +186,17 @@ $("#cloudAppForm").onsubmit=async event=>{
   catch(error){$("#cloudAppError").textContent=error.message;$("#cloudAppError").hidden=false;}
   finally{$("#cloudAppConfirm").disabled=false;}
 };
-$("#cloudAppsSetup").onclick=()=>cloudAppAsk({
-  title:"Cloud apps",
-  note:"Agents in the desktops you tick can publish small web apps with allmachine app. Each app runs in a container of its own, without network access and without your files. A new app does not run until you start it here. Switching this off stops all of them.",
-  confirm:"Save",label:"Desktops that may publish",enabled:adminData.apps.enabled,desktops:adminData.desktops.items,chosen:adminData.apps.publishers,
-  save:({enabled,desktops})=>cloudAppRequest({op:"configure",enabled,publishers:desktops},"Cloud apps saved.")
-});
+// Settings, Experimental features: the switch, and which desktops may publish.
+let cloudAppsPublishers=[];
+function renderCloudAppsSettings(model,desktops){
+  controls("#cloudAppsForm","enabled").checked=model.enabled;
+  cloudAppsPublishers=desktops.map(desktop=>cloudAppDesktop(desktop,model.publishers));
+  $("#cloudAppsPublishers").replaceChildren(...cloudAppsPublishers.map(item=>item.label));
+  $("#cloudAppsOld").hidden=model.supported;
+  controls("#cloudAppsForm","enabled").disabled=!model.supported&&!model.enabled;
+}
+handleForm("#cloudAppsForm",({enabled})=>cloudAppRequest(
+  {op:"configure",enabled,publishers:cloudAppsPublishers.filter(item=>item.box.checked).map(item=>item.box.value)},"Cloud apps saved."));
 function cloudAppCard(app,desktops){
   const idle=["exited","created","dead","missing"].includes(app.status);
   const busy=app.status==="updating";
@@ -255,11 +260,9 @@ function cloudAppCard(app,desktops){
   return card;
 }
 function drawCloudApps(apps,model,desktops){
-  $("#cloudAppsSetup").disabled=!model.supported&&!model.enabled;
   $("#cloudAppsHint").textContent=!model.supported?"The Allmachine manager on this host is older and cannot run apps. Update the server to use them.":
-    !model.enabled?"Agents can build small web apps that run here, each in a container of its own. This is off until you set it up.":
     !model.address?"Apps cannot be opened in the browser yet: set APP_URL on the Allmachine container, such as https://allmachine-app-*.example.com. Agents can already use their functions.":"";
   $("#cloudAppsHint").hidden=!$("#cloudAppsHint").textContent;
-  sync($("#cloudApps"),model.enabled?apps:[],app=>app.id,app=>JSON.stringify([app,desktops.map(d=>[d.id,d.name])]),app=>cloudAppCard(app,desktops),
-    model.enabled?model.publishers.length?"No apps yet. Ask an agent in a desktop that may publish to build one with allmachine app.":"No desktop may publish yet. Choose some under Set up.":"");
+  sync($("#cloudApps"),apps,app=>app.id,app=>JSON.stringify([app,desktops.map(d=>[d.id,d.name])]),app=>cloudAppCard(app,desktops),
+    model.publishers.length?"No apps yet. Ask an agent in a desktop that may publish to build one with allmachine app.":"No desktop may publish yet. Choose some in Settings → Experimental features.");
 }

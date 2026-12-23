@@ -21,7 +21,7 @@
   <span class="space"></span>
   <button hidden id="news">What’s new</button>
   <a hidden id="notesLink" class="button" href="/notes.html">Notes</a>
-  <button hidden id="integrations">Integrations</button>
+  <button hidden id="integrations">Clients</button>
   <button id="settings" hidden>Settings</button>
   <select id="theme" aria-label="Appearance" title="Appearance on this browser">
     <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -55,7 +55,8 @@
     <button data-panel="devicePane">This browser</button>
     <button data-panel="graphicsPane">Graphics</button>
     <button data-panel="hostPane">Docker</button>
-    <button data-panel="proxmoxPane">Integrations</button>
+    <button data-panel="integrationsPane">Integrations</button>
+    <button data-panel="experimentalPane">Experimental features</button>
     <button data-panel="myAccount">My account</button>
   </nav>
   <section class="pane" id="webPane" hidden>
@@ -165,9 +166,13 @@
       <button>Download volume mapping</button>
     </form>
   </section>
-  <section class="pane" id="proxmoxPane" hidden>
+  <section class="pane" id="integrationsPane" hidden>
     <h2>Integrations</h2>
     <p>Other systems Allmachine can act on for the cloud desktops you choose. Their credentials stay on this server and are never sent to a desktop or a browser.</p>
+    <div class="tabs" id="integrationTabs" role="tablist" aria-label="Kinds of integrations">
+      <button type="button" role="tab" id="proxmoxTab" aria-controls="proxmoxPanel" aria-selected="true">Proxmox</button>
+    </div>
+    <div id="proxmoxPanel" role="tabpanel" aria-labelledby="proxmoxTab">
     <h3>Proxmox hosts</h3>
     <p>Connect a Proxmox VE host or cluster so that agents in chosen cloud desktops can create and look after virtual machines and containers with <code>allmachine vm</code>. Add as many hosts as you have; each has its own token, limits and permissions.</p>
     <div id="proxmoxHosts" class="controls"></div>
@@ -194,6 +199,20 @@
       <p>Nothing is allowed until you tick it. Giving a desktop more asks for your password. Anyone who can open that desktop, and every program in it, can then do the same.</p>
       <div id="proxmoxGrants"></div>
     </div>
+    </div>
+  </section>
+  <section class="pane" id="experimentalPane" hidden>
+    <h2>Experimental features</h2>
+    <p>Not finished yet, and off unless you switch them on. They can change or go away.</p>
+    <form id="cloudAppsForm" class="fields">
+      <h3 class="wide">Cloud apps</h3>
+      <label class="wide check"><input name="enabled" type="checkbox">Switch on cloud apps</label>
+      <small class="wide">Agents in the desktops you tick can publish small web apps with <code>allmachine app</code>. Each app runs in a container of its own, without network access and without your files. A new app does not run until you start it on the home page. Switching this off stops all of them.</small>
+      <strong class="wide">Desktops that may publish</strong>
+      <div class="wide" id="cloudAppsPublishers"></div>
+      <small class="wide" id="cloudAppsOld" hidden>The Allmachine manager on this host is older and cannot run apps. Update the server to use them.</small>
+      <button class="primary">Save cloud apps</button>
+    </form>
   </section>
   <section class="pane" id="myAccount" hidden>
     <h2>My account</h2>
@@ -309,15 +328,19 @@
 </dialog>
 <dialog id="integrationsDialog" aria-labelledby="integrationsTitle">
   <div class="settingHead">
-    <h2 id="integrationsTitle">Integrations</h2>
+    <h2 id="integrationsTitle">Clients</h2>
     <button id="closeIntegration">Close</button>
   </div>
-  <div class="launcher-choice" role="group" aria-label="Client type">
+  <div class="tabs" id="clientPlatforms" role="tablist" aria-label="Platform">
+    <button type="button" role="tab" data-platform="linux" aria-controls="integrationForm" aria-selected="true">Linux</button>
+    <button type="button" role="tab" data-platform="windows" aria-controls="integrationForm" aria-selected="false">Windows</button>
+  </div>
+  <div class="launcher-choice" id="linuxClients" role="group" aria-label="Client type">
     <button data-kind="client"><strong>Wayland or Xorg</strong><small>Graphical client, terminal and desktop sharing</small></button>
     <button data-kind="cli"><strong>Headless</strong><small>Terminal, folders and agent commands · No graphical desktop</small></button>
-    <button data-kind="windows"><strong>Windows</strong><small>Window and tray · Agent commands, terminal and desktop sharing · Folders are being built</small></button>
     <button data-kind="temporary" id="temporaryKind"><strong>Temporary</strong><small>One command, nothing installed · Ends by itself · No dashboard access</small></button>
   </div>
+  <p id="windowsClient" hidden>Window and tray, with folders, agent commands, terminal and desktop sharing.</p>
   <form id="integrationForm">
     <div class="settingHead" id="integrationDownload">
       <small id="installSummary"></small>
@@ -400,7 +423,6 @@
   <h2 id="cloudAppTitle">Cloud apps</h2>
   <form id="cloudAppForm">
     <p id="cloudAppNote"></p>
-    <label class="check" id="cloudAppSwitch"><input type="checkbox" id="cloudAppEnabled">Switch on cloud apps</label>
     <strong id="cloudAppDesktopsLabel"></strong>
     <div id="cloudAppDesktops"></div>
     <label id="cloudAppNameRow"><span id="cloudAppNameLabel"></span><input id="cloudAppName" autocomplete="off"></label>
@@ -525,16 +547,14 @@
       </details>
     </section>
     <section id="cloudAppsSection" hidden>
-      <div class="sectionHead"><h2>Cloud apps</h2>
-        <div class="controls"><button type="button" id="cloudAppsSetup">Set up</button></div>
-      </div>
+      <h2>Cloud apps</h2>
       <p class="section-note" id="cloudAppsHint" hidden></p>
       <div id="cloudApps" class="cards"></div>
     </section>
     <section>
       <h2>Machines</h2>
       <div id="machines" class="cards"></div>
-      <p class="section-note" id="machineHint" hidden>To add a computer, open Integrations and run the install command on it, or register it under Preferences → Registration in its client.</p>
+      <p class="section-note" id="machineHint" hidden>To add a computer, open Clients and run the install command on it, or register it under Preferences → Registration in its client.</p>
       <div id="machineEditor" hidden>
         <h3 id="workerTitle">Edit machine</h3>
       <form id="workerForm" class="fields">

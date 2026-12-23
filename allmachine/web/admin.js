@@ -82,12 +82,13 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="proxmoxPane"?!data.proxmox||!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!data.proxmox||!config:id==="experimentalPane"?!data.apps||!data.desktops||!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
+  if(data.apps&&data.desktops)renderCloudAppsSettings(data.apps,data.desktops.items);
   renderTunnels(data.tunnels);
   const network=config.network;
   loadValues("#networkForm",{...network,aliases:network.aliases.join("\n")});
@@ -152,7 +153,7 @@ $("#applyStorage").onclick=async()=>{
     await changeLocation(editingLocation?"edit":"add",editingLocation,{...choice($("#changeStorage")),name:$("#locationName").value.trim()});
   }catch(e){failure(e);}finally{button.disabled=false;}
 };
-// Machines are added from Integrations or their client. The dashboard only
+// Machines are added from Clients or their client. The dashboard only
 // edits the name and screen link of one that is already registered.
 function editWorker(machine){
   $("#workerForm").reset();
@@ -396,7 +397,16 @@ async function browseFolders(kind,input){
   await navigate(input.value.trim());
 }
 
-// Settings → Integrations: the Proxmox hosts, and what each cloud desktop may do on each.
+// Settings → Integrations: a tab for each kind, whose panel its aria-controls names.
+for(const tab of document.querySelectorAll("#integrationTabs button")){
+  tab.onclick=()=>{
+    for(const other of document.querySelectorAll("#integrationTabs button")){
+      other.setAttribute("aria-selected",String(other===tab));
+      $("#"+other.getAttribute("aria-controls")).hidden=other!==tab;
+    }
+  };
+}
+// The Proxmox tab: the Proxmox hosts, and what each cloud desktop may do on each.
 // proxmoxChosen is the host being edited: its name, "" for a new one, null for none.
 let proxmoxChosen=null;
 function portLabel(item){return item.public+(item.proto==="udp"?"/udp":"")+(item.name?" · "+item.name:"");}

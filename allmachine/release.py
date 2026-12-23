@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.39.0"
+SERVER_VERSION = "0.39.1"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,14 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.39.1",
+        (
+            "Cloud apps are switched on under Settings → Experimental features, instead of with Set up on the home page. The home page shows them only while they are on.",
+            "Settings → Integrations has a tab for each kind of integration, starting with Proxmox.",
+            "Clients at the top of the home page, called Integrations before, has a tab for Linux and one for Windows.",
+        ),
+    ),
     (
         "0.39.0",
         (

@@ -49,13 +49,13 @@ Each card is a registered computer. The server itself is not listed here; the pa
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
 - The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
 
-Machines are not added here. Open **Integrations**, pick **Wayland or Xorg**, **Headless** or **Windows** and run the install command on the computer, or register it under **Preferences → Registration** in its client.
+Machines are not added here. Open **Clients**, choose the **Linux** or **Windows** tab, on Linux also **Wayland or Xorg** or **Headless**, and run the install command on the computer, or register it under **Preferences → Registration** in its client.
 
 The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program), the remote terminal (a PowerShell session in the browser), remote desktop, connecting shared folders and start at sign-in. A connected folder appears as a drive, named after the folder, taking the last free letter. That needs WinFsp and SSHFS-Win, which **Folders → Check connection tools** installs with `winget`; WinFsp is a file system driver, so Windows asks for an administrator's approval once. A folder on the Windows PC can be shared the same way as on Linux, with **Add local folder** and **Share folder**: it has to be on a local disk and outside system, program and settings folders. Links and junctions inside it are neither shown nor followed, and a file that also has a name outside the folder is left out. Approved parents, remote configuration and remote updates work as on Linux. In a terminal on the Windows PC, `allmachine status`, `start`, `show`, `restart`, `quit` and `update` talk to the running client; the fuller command set of the Linux client is not there yet. For remote desktop the Windows client serves the screen itself, so there is no screen server to install. It shows the main display of the signed-in session; the sign-in screen and administrator approval prompts are outside what it can show. The **Windows** install command is pasted into PowerShell; it installs for that user only, without administrator rights, into `%LOCALAPPDATA%\Allmachine` with a Python environment of its own, and keeps settings in `%APPDATA%\Allmachine`. It needs Python 3.11 or newer and fetches Python 3.12 with `winget` if there is none.
 
 #### A temporary machine
 
-To work on a computer once, without installing anything on it, an administrator opens **Integrations → Temporary**, gives it a name, ticks what is needed (agent commands, remote terminal, remote desktop), picks how long it may last, from one hour to seven days, and copies the command. It is one line with the server's address in it and works once, within an hour.
+To work on a computer once, without installing anything on it, an administrator opens **Clients → Linux → Temporary**, gives it a name, ticks what is needed (agent commands, remote terminal, remote desktop), picks how long it may last, from one hour to seven days, and copies the command. It is one line with the server's address in it and works once, within an hour.
 
 Whoever runs that line in a terminal on the computer is shown what was asked for and has to type `yes`. The computer then appears under **Machines** marked **Temporary** with the time it has left, and its terminal, remote desktop and agent commands work like those of any machine. It ends when the person there presses Ctrl+C or closes the terminal, when the time is up, or when an administrator chooses **End now** on its card. After that its key no longer works and it is gone from the list; commands still running are marked interrupted.
 
@@ -75,7 +75,9 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ### Settings
 
-**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations such as Proxmox, and your account. Desktops and machines are managed from their cards on the home page.
+**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations such as Proxmox, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
+
+**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. **Cloud apps** are there: switch them on and tick the cloud desktops whose agents may publish small web apps. The apps themselves then appear on the home page under **Cloud apps**, where you start, open and manage them. Switching cloud apps off stops all of them.
 
 ## The Linux client
 
@@ -86,15 +88,18 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 | Page | What you do there |
 | --- | --- |
 | Login | Sign in with your dashboard account. Keep the sign-in across restarts, optionally store the password in the Linux keyring. |
-| Folders | Connect shared folders, add or share local folders, approve parents that admins may share from. A folder this PC shares is never offered for mounting on the same PC. |
 | Cloud desktops | Open the cloud desktops your account may use, in the browser. |
-| Remote desktop | Install VNC tools, enable or disable screen sharing, read connection events. |
-| Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |
+| Folders | Turn folders on or off. Connect shared folders, add or share local folders, approve parents that admins may share from. A folder this PC shares is never offered for mounting on the same PC. |
 | Agent commands | Allow agents to run commands on this PC, and set the command time limit. |
+| Remote terminal | Enable or disable the browser shell and install its tools. The page states why it is unavailable. |
+| Remote desktop | Install VNC tools, enable or disable screen sharing, read connection events. |
+| Port tunnels | [Publish ports of this PC and take published ports of others](#port-tunnels). |
 | Preferences | **Connection:** server address, route and usage mode. **Registration:** register this PC or import a registration file. **Client:** appearance, editor, tray behaviour and status reporting. **Folder shortcuts.** **Machine:** automatic startup, remote configuration and dashboard updates. |
 | Updates | Installed version, check for a newer one, install it, and read the change log. |
 
-Agent commands, remote terminal and remote desktop are independent and off by default. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details** controls whether usage figures and the system description are sent.
+**Services** in the sidebar are folders, agent commands, the remote terminal, the remote desktop and port tunnels. Each shows **On** or **Off** and has a switch on its page and in the tray menu. Turning folders off disconnects the shared folders and stops sharing the ones of this PC; they come back when you turn it on again.
+
+Agent commands, remote terminal, remote desktop and port tunnels are independent and off by default. Folders are on, and connect only what you chose. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details** controls whether usage figures and the system description are sent.
 
 When an action must stop services first, such as installing an update or signing out, the client asks you to confirm:
 
@@ -290,5 +295,5 @@ Installing restarts the client and briefly disconnects shared folders, agent com
 | A headless server goes offline when you log out of it and returns when you log in | Turn on Automatic startup (`allmachine set autostart on`). The client then asks the system to keep its service running with nobody logged in. `allmachine status` shows `stays_running_after_logout`; if it stays `false`, the machine's login policy refused and an administrator must run `sudo loginctl enable-linger USER`. |
 | The machine shows offline but the PC is on | `allmachine status`, then `allmachine start` if it is not running |
 | Remote desktop asks for approval on the PC's screen at every connection | Run `allmachine quit`, then `allmachine start`. A client started that way runs as the application the saved approval belongs to. |
-| The Integrations install command says to quit Allmachine first | `allmachine quit`, then copy a fresh install command |
+| The install command says to quit Allmachine first | `allmachine quit`, then copy a fresh install command |
 | A connection error | The message names the server and what to check: the address, the network, or whether Allmachine is running there |

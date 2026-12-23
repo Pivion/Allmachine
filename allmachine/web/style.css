@@ -286,7 +286,7 @@ label.app-tile:has(:checked){background:#e8f5ef;border-color:#76ac97}
 #integrationsDialog h2{margin:0;overflow-wrap:anywhere}
 #integrationsDialog h3{margin:15px 0 8px;font-size:15px}
 .launcher-choice,.install-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-#proxmoxPane :is(p,small) code{display:inline;padding:1px 6px;margin:0;border-radius:5px;white-space:nowrap}
+:is(#proxmoxPanel,#experimentalPane) :is(p,small) code{display:inline;padding:1px 6px;margin:0;border-radius:5px;white-space:nowrap}
 #proxmoxHosts button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent)}
 /* One cloud desktop's Proxmox permissions: name, a grid of tick boxes, Save. */
 #preferences form.grantRow{margin:14px 0 0;padding:14px;border:1px solid var(--line);border-radius:10px;display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:12px}

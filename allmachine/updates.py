@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.24.0"
+VERSION = "0.25.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.25.0",
+        (
+            "Folders can be switched off and on like the other services. What was connected and shared is remembered.",
+            "The sidebar lists the services together, each marked On or Off.",
+            "The tray menu switches every service: folders, agent commands, remote terminal, remote desktop and port tunnels.",
+        ),
+    ),
     (
         "0.24.0",
         (

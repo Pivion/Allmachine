@@ -29,7 +29,7 @@ except ImportError:
 STYLE = """
 QWidget{background:#f5f8f6;color:#173c35;font-size:14px;}
 QFrame#sidebar,QFrame#sidebar QWidget{background:#103f36;color:#d9f4e9}
-QFrame#sidebar QPushButton{text-align:left;padding:11px 15px;border:none;color:#c2e0d5;font-weight:600}
+QFrame#sidebar QPushButton{text-align:left;padding:8px 15px;border:none;color:#c2e0d5;font-weight:600}
 QFrame#sidebar QPushButton:checked,QFrame#sidebar QPushButton:hover{background:#285e51;color:white}
 QFrame#sidebar QLabel#brand{color:#f2fff9;font-size:22px;font-weight:700}
 QFrame#sidebar QLabel#subtle{font-size:12px;color:#a6d8c6}
@@ -91,6 +91,9 @@ QCheckBox:disabled{color:#91aba3}
 
 # What the Windows client cannot do yet, said on the page itself.
 WINDOWS_LATER = {}
+# What this computer offers or connects. Each has a page with a switch, On or
+# Off beside its name in the sidebar, and an entry in the tray menu.
+SERVICES = ("Folders", "Agent commands", "Remote terminal", "Remote desktop", "Port tunnels")
 
 
 def wording(value):
@@ -386,12 +389,12 @@ class Window(W.QWidget if W else object):
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(235)
         nav = W.QVBoxLayout(sidebar)
-        nav.setContentsMargins(16, 28, 16, 22)
-        nav.setSpacing(7)
+        nav.setContentsMargins(16, 24, 16, 18)
+        nav.setSpacing(4)
         nav.addWidget(text(" Allmachine", "brand"))
         self.route_label = text("  Disconnected", "subtle")
         nav.addWidget(self.route_label)
-        nav.addSpacing(22)
+        nav.addSpacing(16)
         self.stack = W.QStackedWidget()
         self.links = []
         self.indicators = {}
@@ -401,18 +404,23 @@ class Window(W.QWidget if W else object):
         self.missing = {}
         for name, make in (
             ("Login", self.login_page),
-            ("Folders", self.folders_page),
             ("Cloud desktops", self.desktops_page),
-            ("Remote desktop", self.remote_page),
-            ("Remote terminal", self.terminal_page),
-            ("Port tunnels", self.ports_page),
+            ("Folders", self.folders_page),
             ("Agent commands", self.worker_page),
+            ("Remote terminal", self.terminal_page),
+            ("Remote desktop", self.remote_page),
+            ("Port tunnels", self.ports_page),
             ("Preferences", self.preferences_page),
             ("Updates", self.updates_page),
         ):
             tab = button(name, lambda n=name: self.go(n))
             tab.setCheckable(True)
-            if name in ("Agent commands", "Remote desktop", "Remote terminal", "Port tunnels"):
+            if name == SERVICES[0]:
+                nav.addSpacing(8)
+                nav.addWidget(text("  Services", "subtle"))
+            elif name == "Preferences":
+                nav.addSpacing(12)
+            if name in SERVICES:
                 badge = W.QLabel(tab)
                 badge.setFixedSize(36, 21)
                 badge.setAlignment(C.Qt.AlignCenter)
@@ -431,7 +439,8 @@ class Window(W.QWidget if W else object):
             make(layout)
             if client.WINDOWS and name in WINDOWS_LATER:
                 self.missing[name] = self.gate(page, WINDOWS_LATER[name])
-            elif name in ("Agent commands", "Remote desktop", "Remote terminal", "Port tunnels"):
+            elif name in SERVICES and name != "Folders":
+                # Folders of the server and of this PC need no registration.
                 self.gates[name] = self.gate(page)
             scroll = W.QScrollArea()
             scroll.setWidgetResizable(True)
@@ -1328,6 +1337,9 @@ class Window(W.QWidget if W else object):
         self.open_site(True)
 
     def folders_page(self, p):
+        self.folders_btn = checkbox("Connect and share folders", self.cfg.get("folders", True))
+        self.folders_btn.clicked.connect(self.toggle_folders)
+        p.addLayout(row(self.folders_btn, None))
         p.addWidget(
             text(
                 "Connect a folder from another machine or add one from this PC. Edits save directly where the files live.",
@@ -1819,7 +1831,7 @@ class Window(W.QWidget if W else object):
 
     def start_publication(self, item):
         root = item["root"]
-        if root in self.publishers or not self.publication_matches(item):
+        if root in self.publishers or not self.folders_on() or not self.publication_matches(item):
             return
         publisher = client.FolderPublisher(dict(item), dict(self.machine))
         portal, profile, route = self.portal, self.profile, self.cfg["route"]
@@ -1852,7 +1864,7 @@ class Window(W.QWidget if W else object):
         self.publish_btn.setVisible(local)
         self.publish_btn.setText("Stop sharing" if opt else "Share folder")
         self.publish_btn.setEnabled(
-            bool(opt or (self.can_publish() and not self.setting_up))
+            bool(opt or (self.can_publish() and self.folders_on() and not self.setting_up))
         )
         self.publish_note.setVisible(local)
         if local:
@@ -1863,7 +1875,10 @@ class Window(W.QWidget if W else object):
             )
             if opt:
                 message = self.publish_status.get(
-                    item["root"], "Paused · Sign in with the sharing account."
+                    item["root"],
+                    "Paused · Sign in with the sharing account."
+                    if self.folders_on()
+                    else "Paused · Folders are off.",
                 )
                 if opt["desktop"]:
                     match = next(
@@ -1920,6 +1935,7 @@ class Window(W.QWidget if W else object):
                 and item.get("available")
                 and item["name"] not in self.tunnels
                 and not self.setting_up
+                and self.folders_on()
             )
         )
         self.remove.setEnabled(
@@ -1942,6 +1958,8 @@ class Window(W.QWidget if W else object):
                 msg = "Storage is offline. Check the folder in dashboard settings."
             elif not approved:
                 msg = "Folder access is unavailable. Check Settings → General on the server."
+            elif not self.folders_on():
+                msg = "Folders are off. Turn on Connect and share folders to connect this one."
             elif item["name"] in self.tunnels:
                 msg = "Connecting through Allmachine…"
             else:
@@ -2032,6 +2050,9 @@ class Window(W.QWidget if W else object):
 
     def close_shares(self):
         self.pause_ports()
+        self.disconnect_folders()
+
+    def disconnect_folders(self):
         self.folder_generation += 1
         self.apply_folders({}, {}, {})
         for item in self.cfg["places"]:
@@ -2073,8 +2094,43 @@ class Window(W.QWidget if W else object):
         self.save()
         self.refresh_places()
 
+    def folders_on(self):
+        """Whether folders may be connected and shared here. Local ones open anyway."""
+        return self.cfg.get("mode") != "browser" and self.cfg.get("folders", True)
+
+    def toggle_folders(self, enabled):
+        # Shown as changed only once it is: disconnecting asks first.
+        self.folders_btn.setChecked(not enabled)
+
+        def change(resume):
+            try:
+                self.cfg["folders"] = enabled
+                self.folders_btn.setChecked(enabled)
+                self.save()
+                if enabled:
+                    self.auto_mount()
+                    self.resume_publications()
+                    self.last_sync = 0  # Those set in the dashboard come with it.
+                    self.report("Folders are on. Connected and shared folders come back.")
+                else:
+                    self.disconnect_folders()
+                    self.report("Folders are off. What was connected and shared is remembered.")
+                self.refresh_places()
+            finally:
+                resume()
+                self.refresh_controls()
+
+        prompt = None
+        if not enabled and (self.tunnels or self.publishers):
+            self.restore()
+            prompt = (
+                "Turn off folders?",
+                "Close open files first. This disconnects shared folders and stops sharing folders of this PC, until you turn it on again. No files are deleted.",
+            )
+        self.pause_for(change, worker=not enabled, prompt=prompt)
+
     def auto_mount(self):
-        if not self.portal or self.cfg["mode"] == "browser" or self.setting_up:
+        if not self.portal or not self.folders_on() or self.setting_up:
             return
         for item in self.profile.get("locations", []):
             if (
@@ -2132,6 +2188,7 @@ class Window(W.QWidget if W else object):
         if (
             not approval
             or self.setting_up
+            or not self.folders_on()
             or item["name"] in self.tunnels
             or self.own_share(item)
         ):
@@ -2366,6 +2423,8 @@ class Window(W.QWidget if W else object):
             else:
                 C.QTimer.singleShot(200, self, lambda: ready(None))
             return
+        if op in ("mount", "publish") and not self.folders_on():
+            raise ValueError("Folders are off in this client. Turn them on under Folders or in the tray menu.")
         if op in ("mount", "unmount"):
             location = next(
                 (
@@ -2550,7 +2609,7 @@ class Window(W.QWidget if W else object):
             self.auto_mount()
             if generation == self.folder_generation and machine.get(
                 "token"
-            ) == self.machine.get("token"):
+            ) == self.machine.get("token") and self.folders_on():
                 self.apply_folders(*plan)
 
         def failed(exc):
@@ -3637,6 +3696,9 @@ class Window(W.QWidget if W else object):
         self.import_btn.setEnabled(
             not active and not registered and not self.registering
         )
+        self.indicate("Folders", bool(self.portal) and self.folders_on())
+        self.folders_btn.setEnabled(self.cfg.get("mode") != "browser" and not self.setting_up and not self.installing)
+        self.ports_btn.setEnabled(valid and registered)
         self.indicate("Agent commands", active and self.agent_work.isChecked())
         self.indicate("Remote desktop", self.sharing())
         available = not self.setting_up and not self.installing
@@ -3864,6 +3926,8 @@ class Window(W.QWidget if W else object):
             self.start_worker()
 
     def work_shares(self):
+        if not self.folders_on():
+            return []
         return [
             item["share"]
             for item in self.profile.get("locations", [])
@@ -4321,12 +4385,16 @@ class Window(W.QWidget if W else object):
         self.tray_desktops = self.menu.addMenu("Cloud desktops")
         self.fill_desktops(self.tray_desktops)
         self.menu.addSeparator()
-        self.tray_commands = self.menu.addAction("Allow agent commands")
+        self.tray_folders = self.menu.addAction("Enable folders")
+        self.tray_folders.triggered.connect(self.folders_btn.click)
+        self.tray_commands = self.menu.addAction("Enable agent commands")
+        self.tray_commands.triggered.connect(self.agent_work.click)
         self.tray_terminal = self.menu.addAction("Enable remote terminal")
         self.tray_terminal.triggered.connect(self.terminal_btn.click)
         self.tray_screen = self.menu.addAction("Enable remote desktop")
-        self.tray_commands.triggered.connect(self.agent_work.click)
         self.tray_screen.triggered.connect(self.screen_btn.click)
+        self.tray_ports = self.menu.addAction("Enable port tunnels")
+        self.tray_ports.triggered.connect(self.ports_btn.click)
         self.menu.addSeparator()
         self.menu.addAction("Quit").triggered.connect(self.quit)
         self.menu.aboutToShow.connect(self.refresh_tray)
@@ -4356,6 +4424,8 @@ class Window(W.QWidget if W else object):
 
     def refresh_tray(self):
         for action, toggle, on, off in [
+            (self.tray_folders, self.folders_btn, "Enable folders", "Disable folders"),
+            (self.tray_ports, self.ports_btn, "Enable port tunnels", "Disable port tunnels"),
             (
                 self.tray_terminal,
                 self.terminal_btn,
@@ -4365,7 +4435,7 @@ class Window(W.QWidget if W else object):
             (
                 self.tray_commands,
                 self.agent_work,
-                "Allow agent commands",
+                "Enable agent commands",
                 "Disable agent commands",
             ),
             (

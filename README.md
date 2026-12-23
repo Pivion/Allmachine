@@ -71,7 +71,7 @@ With no settings at all, the dashboard is at <http://127.0.0.1:8790> on the host
 1. **Create the administrator** with the setup token.
 2. **Add storage** under **Settings → Storage**. Projects can live in the data folder, in any folder you mapped under `/storage/`, or on an NFS share you attach from there.
 3. **Open the cloud desktop.** A clean Ubuntu desktop is ready; choose its apps under **Edit** or **Recreate** on its card.
-4. **Add your computers.** From the HTTPS dashboard (the LAN address or `PUBLIC_URL`), open **Integrations**, copy the install command and run it on each Linux machine as the user who will work there.
+4. **Add your computers.** From the HTTPS dashboard (the LAN address or `PUBLIC_URL`), open **Clients**, copy the install command and run it on each Linux machine as the user who will work there.
 5. **Go public if you want.** Set `PUBLIC_URL` to your HTTPS hostname and point a reverse proxy with WebSockets at the dashboard.
 
 Until release images are published, build the image yourself in a checkout of this repository: `docker build -t ghcr.io/pivion/allmachine:latest .`
@@ -140,7 +140,7 @@ The Linux client runs on each computer you add, with a window on desktops and a 
 
 Everything a machine offers is a separate switch on that machine, and everything is off until you turn it on: agent commands, the browser terminal, screen sharing, shared folders, remote configuration and remote updates. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
 
-To use a computer once without installing anything on it, **Integrations → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
+To use a computer once without installing anything on it, **Clients → Linux → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
 
 ### Staying up to date
 

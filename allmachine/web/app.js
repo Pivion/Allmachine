@@ -347,8 +347,8 @@ function draw() {
     return card;
   });
 
-  $("#cloudAppsSection").hidden=!managing?.apps;
-  if(managing?.apps)drawCloudApps(current.apps||[],managing.apps,managing.desktops?.items||[]);
+  $("#cloudAppsSection").hidden=!managing?.apps?.enabled;
+  if(managing?.apps?.enabled)drawCloudApps(current.apps||[],managing.apps,managing.desktops?.items||[]);
 
   // Machines
   function machineStatus(m){

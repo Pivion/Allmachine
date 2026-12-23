@@ -1147,12 +1147,133 @@ class ServiceControlsTest(unittest.TestCase):
         w.manage_save.click()
         self.assertFalse(w.machine["managed"]["grants"]["remote_config"])
 
+    def test_every_service_has_a_page_a_marker_and_a_tray_switch(self):
+        w = self.win
+        w.refresh_controls()
+        w.refresh_tray()
+        self.assertEqual(set(w.indicators), set(linux.SERVICES))
+        order = [name for name in w.pages if name in linux.SERVICES]
+        self.assertEqual(tuple(order), linux.SERVICES)
+        # One group: nothing else stands between them.
+        at = [list(w.pages).index(name) for name in order]
+        self.assertEqual(at, list(range(at[0], at[0] + len(at))))
+        shown = [action.text() for action in w.menu.actions() if action.text() and action.isVisible()]
+        self.assertEqual(
+            shown[-6:-1],
+            ["Disable folders", "Enable agent commands", "Enable remote terminal", "Enable remote desktop", "Enable port tunnels"],
+        )
+
+    def folders(self):
+        """Two folders of this account and one this PC shares, as they are once connected."""
+        w = self.win
+        w.profile.update(can_publish=True, locations=[
+            dict(name=name, kind="local", share=name, available=True) for name in ("Projects", "Music")
+        ])
+        shared = dict(name="Mine", kind="local", root=str(self.root / "mine"), publication=dict(
+            id="1", directory="", machine="pc", server=self.url, user="alice", desktop=False))
+        w.cfg.update(places=[shared], shares=[dict(server=self.url, user="alice", share="Projects")])
+        started, stopped = [], []
+
+        class Share:
+            origin = self.url
+
+            def __init__(self, url, share, user, title=""):
+                self.share = share
+
+            def start(self, *args):
+                started.append(self.share)
+                return dict(kind="nas", root="/x/" + self.share, mount="/x/" + self.share)
+
+            def stop(self):
+                stopped.append(self.share)
+
+        class Publisher:
+            def __init__(self, item, machine):
+                self.end, self.name = threading.Event(), item["name"]
+
+            def serve(self, *args):
+                started.append(self.name)
+                self.end.wait(10)
+
+            def stop(self):
+                stopped.append(self.name)
+                self.end.set()
+
+        for name, stand_in in (("Share", Share), ("FolderPublisher", Publisher)):
+            self.enterContext(patch.object(client, name, stand_in))
+        self.enterContext(patch.object(client, "requirements", return_value=[]))
+        self.enterContext(patch.object(linux, "projects", return_value={}))
+        self.enterContext(patch.object(w.mount_links, "add", return_value="/x"))
+        self.enterContext(patch.object(w.mount_links, "remove"))
+        self.addCleanup(w.close_shares)
+        return started, stopped
+
+    def test_folders_are_a_service_that_remembers_what_it_connected(self):
+        w = self.win
+        started, stopped = self.folders()
+        w.auto_mount()
+        w.resume_publications()
+        self.wait(lambda: "Projects" in w.connections and "Mine" in started)
+        w.refresh_controls()
+        self.assertEqual(w.indicators["Folders"].text(), "On")
+        # No: everything stays as it is, and so does the switch.
+        self.accept = False
+        w.tray_folders.trigger()
+        self.wait(lambda: not w.pausing and self.questions)
+        self.assertEqual((w.folders_btn.isChecked(), stopped), (True, []))
+        self.accept = True
+        w.tray_folders.trigger()
+        self.wait(lambda: not w.cfg.get("folders", True) and not w.pausing)
+        self.assertEqual((set(stopped), w.connections, w.tunnels, w.publishers), ({"Projects", "Mine"}, {}, {}, {}))
+        w.refresh_tray()
+        self.assertEqual((w.indicators["Folders"].text(), w.tray_folders.text()), ("Off", "Enable folders"))
+        self.assertFalse(json.loads(w.path.read_text())["folders"])
+        # Nothing brings a folder back while it is off: a new sign-in, a job, a command, the dashboard.
+        started.clear()
+        w.auto_mount()
+        w.resume_publications()
+        w.connect_share(dict(w.profile["locations"][1], remote=True))
+        w.start_publication(w.cfg["places"][0])
+        self.assertEqual((w.work_shares(), w.tunnels, w.publishers), ([], {}, {}))
+        with self.assertRaisesRegex(ValueError, "Folders are off"):
+            w.local_command(dict(op="mount", name="Projects"))
+        self.assertFalse(w.connect_button.isEnabled())
+        # What was connected and shared comes back, without a question.
+        asked = len(self.questions)
+        w.folders_btn.click()
+        self.wait(lambda: "Projects" in w.connections and "Mine" in started)
+        self.assertEqual((sorted(started), len(self.questions)), (["Mine", "Projects"], asked))
+        self.assertTrue(w.folders_btn.isChecked())
+        w.refresh_controls()
+        self.assertEqual(w.indicators["Folders"].text(), "On")
+
+    def test_port_tunnels_are_switched_from_the_tray(self):
+        w = self.win
+        with patch.object(client.TunnelShare, "serve", autospec=True, side_effect=lambda share, *a: share.stop_event.wait(5) if hasattr(share, "stop_event") else None):
+            w.refresh_controls()
+            w.refresh_tray()
+            self.assertTrue(w.tray_ports.isEnabled())
+            w.tray_ports.trigger()
+            w.refresh_tray()
+            self.assertEqual(w.tray_ports.text(), "Disable port tunnels")
+            self.assertTrue(client.tunnel_settings(w.path.parent)["enabled"])
+            w.tray_ports.trigger()
+            w.refresh_tray()
+            self.assertEqual(w.tray_ports.text(), "Enable port tunnels")
+            self.assertFalse(client.tunnel_settings(w.path.parent)["enabled"])
+        w.machine = {}
+        w.refresh_controls()
+        w.refresh_tray()
+        self.assertFalse(w.tray_ports.isEnabled())
+        # Folders of the server need no registration.
+        self.assertTrue(w.tray_folders.isEnabled())
+
     def test_tray_toggle_actions_share_consent_and_status(self):
         w = self.win
         w.hide()
         w.refresh_tray()
         self.assertEqual(w.tray_screen.text(), "Enable remote desktop")
-        self.assertEqual(w.tray_commands.text(), "Allow agent commands")
+        self.assertEqual(w.tray_commands.text(), "Enable agent commands")
         self.assertTrue(w.tray_commands.isVisible())
         self.accept = False
         w.tray_screen.trigger()

@@ -130,8 +130,9 @@ def ask(body):
     if reply.get("status") == 503:
         raise SystemExit(
             "This desktop may not publish apps, and no app offers functions to it. An "
-            "administrator allows both in the dashboard: Home, Cloud apps. Right after "
-            "that, try again in a few seconds."
+            "administrator allows publishing in the dashboard under Settings, Experimental "
+            "features, and functions on the app's card. Right after that, try again in a "
+            "few seconds."
         )
     return result(reply)
 

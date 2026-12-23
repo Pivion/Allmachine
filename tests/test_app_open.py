@@ -206,6 +206,26 @@ class Opening(test_apps.Dashboard):
         given = seen.headers.get_list("set-cookie")
         self.assertEqual(given, ["own=1; Path=/"])
 
+    def test_the_visitor_is_named_only_where_a_person_allowed_it(self):
+        self.enter()
+        fake = {**HERE, "x-allmachine-viewer": "boss", "x-allmachine-viewer-role": "admin"}
+
+        def seen():
+            headers = self.page.get("/", headers=fake).json()["headers"]
+            return {k.lower(): v for k, v in headers.items() if "viewer" in k.lower()}
+
+        self.assertEqual(seen(), {})
+        self.publish(
+            manifest=dict(test_apps.MANIFEST, permissions=[dict(use="viewer.read", reason="Greet")])
+        )
+        self.assertEqual(seen(), {})
+        body = dict(op="approve", id=self.key, version=2, allowed=['["viewer.read"]'])
+        self.post("apps", body)
+        self.settle()
+        self.assertEqual(
+            seen(), {"x-allmachine-viewer": "owner", "x-allmachine-viewer-role": "admin"}
+        )
+
     def test_a_page_of_an_app_reaches_only_the_app(self):
         self.enter()
         headers = self.page.get("/", headers=HERE).headers

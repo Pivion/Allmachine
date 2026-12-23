@@ -35,6 +35,7 @@ from .accounts import (
     digest,
     transaction,
 )
+from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
 from .chat import IMAGE, Chat
@@ -545,6 +546,7 @@ rm -f "$f"
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
+        apps.calls = Calls(queue, chat, managed)
 
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
@@ -1505,8 +1507,17 @@ rm -f "$f"
                 # Letting code run that nobody reviewed is a person's to decide,
                 # whatever control level the desktop that asks was given.
                 raise HTTPException(403, "A person has to do this on the dashboard.")
+            confirmed = "authorize" in body
+            if confirmed:
+                await run_in_threadpool(accounts.confirm, user, body["authorize"], source)
+                # The password goes no further than the check.
+                body = {k: v for k, v in body.items() if k != "authorize"}
             try:
-                return JSONResponse(await run_in_threadpool(apps.person, body, user["name"]))
+                return JSONResponse(
+                    await run_in_threadpool(apps.person, body, user["name"], confirmed)
+                )
+            except PermissionError as exc:
+                raise HTTPException(428, str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
         if action == "graphics" and graphics:

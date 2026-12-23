@@ -438,7 +438,8 @@ test("the Hermes responder preset keeps the command and hides app notes", () => 
 
 const APP = {id: "a1", name: "<b>Board</b>", description: "<img src=x>", desktop: "Dev", publisher: "main", version: 2,
   status: "healthy", step: "", error: "", outdated: false, icon: "", url: "/api/app-open?id=a1",
-  apis: [{name: "check"}], callers: [], card: null, said: null, actions: [], settings: []};
+  apis: [{name: "check"}], callers: [], card: null, said: null, actions: [], settings: [],
+  permissions: [], wants: false, waiting: null, trusted: false};
 const DESKTOPS = [{id: "main", name: "Dev"}, {id: "d1", name: "Other"}];
 const appPage = () => page("app.js", "admin.js", "desktops.js", "apps.js");
 const button = (node, label) => node.querySelectorAll("button").find(item => item.textContent === label);
@@ -541,4 +542,65 @@ test("an app is opened at its address, or the card says what is missing", () => 
   const without = button(web.run("cloudAppCard")({...APP, url: ""}, DESKTOPS), "Open");
   assert.equal(without.disabled, true);
   assert.match(without.title, /APP_URL/);
+});
+
+const ASKED = [
+  {key: "k1", use: "machines.read", means: "See all machines.", reason: "<b>trust me</b>", high: false, allowed: true, new: false, optional: false, problem: ""},
+  {key: "k2", use: "files.write", means: "Change files.", reason: "Needed", high: true, allowed: false, new: true, optional: true, problem: "There is no project x."},
+];
+const submit = async web => {
+  web.$("#cloudAppForm").onsubmit({preventDefault() {}});
+  await new Promise(resolve => setImmediate(resolve));
+};
+
+test("a permission shows Allmachine's meaning, the app's reason as text, and is never ticked by itself", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")({...APP, permissions: ASKED, wants: true}, DESKTOPS);
+  assert.match(card.textContent, /Wants permission/);
+  await button(card, "Permissions").onclick();
+  const list = web.$("#cloudAppFields");
+  assert.match(list.textContent, /See all machines\..*The app says: “<b>trust me<\/b>”/);
+  assert.match(list.textContent, /High risk.*New.*It can do without.*There is no project x/);
+  assert.equal(list.querySelectorAll("b").length, 0);
+  const boxes = list.querySelectorAll("input");
+  assert.deepEqual(boxes.map(box => !!box.checked), [true, false]);
+  // Its functions pass on what is allowed, so those who can call them are named.
+  assert.match(web.$("#cloudAppNote").textContent, /Agents in Dev can call its functions/);
+  boxes[1].checked = true;
+  web.reply(200, {id: "a1"});
+  await submit(web);
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "permissions", id: "a1", version: 2, allowed: ["k1", "k2"]}));
+});
+
+test("a new app that asks for something is started with what was ticked for that version", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")({...APP, status: "new", version: 1, permissions: ASKED.map(item => ({...item, allowed: false}))}, DESKTOPS);
+  await button(card, "Look at it and start").onclick();
+  assert.match(web.$("#cloudAppNote").textContent, /nobody has checked its code/);
+  assert.equal(web.sent.length, 0);
+  web.reply(200, {id: "a1"});
+  await submit(web);
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "approve", id: "a1", version: 1, allowed: []}));
+});
+
+test("a version that waits is looked at by its number, or discarded", async () => {
+  const web = appPage();
+  const card = web.run("cloudAppCard")({...APP, permissions: ASKED, waiting: {version: 5, permissions: ASKED}}, DESKTOPS);
+  assert.match(card.textContent, /Version 5 waits/);
+  await button(card, "Look at version 5").onclick();
+  web.reply(200, {id: "a1"});
+  await submit(web);
+  assert.equal(JSON.stringify(web.sent[0].body), JSON.stringify({op: "approve", id: "a1", version: 5, allowed: ["k1"]}));
+  assert.ok(button(card, "Discard version 5"));
+});
+
+test("letting versions install themselves is offered only with a high-risk permission, and asked about", async () => {
+  const web = appPage();
+  const label = "Let new versions install themselves";
+  assert.equal(button(web.run("cloudAppCard")({...APP, permissions: ASKED}, DESKTOPS), label), undefined);
+  const card = web.run("cloudAppCard")({...APP, permissions: ASKED.map(item => ({...item, allowed: true}))}, DESKTOPS);
+  web.run("ask=async message=>{globalThis.asked=message;return false;}");
+  await button(card, label).onclick();
+  assert.match(web.run("asked"), /without anyone looking at it first/);
+  assert.equal(web.sent.length, 0);
 });

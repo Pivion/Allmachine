@@ -216,7 +216,12 @@ async def converse(path, handle):
                 except Exception as exc:
                     print("Control request failed", type(exc).__name__, flush=True)
                     reply = dict(status=500, data=dict(error="Request failed."))
-                writer.write(json.dumps(reply).encode() + b"\n")
+                line = json.dumps(reply).encode() + b"\n"
+                if len(line) > LIMIT:
+                    # The relay reads no further and would drop the connection.
+                    error = dict(error="The answer is too long. Ask for less at once.")
+                    line = json.dumps(dict(status=413, data=error)).encode() + b"\n"
+                writer.write(line)
                 await writer.drain()
         except (OSError, ValueError, asyncio.IncompleteReadError):
             pass

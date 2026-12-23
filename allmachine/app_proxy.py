@@ -10,7 +10,7 @@ app through that browser.
 import asyncio
 import posixpath
 from contextlib import suppress
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp
 from starlette.concurrency import run_in_threadpool
@@ -57,7 +57,7 @@ def own_cookie(name):
     return name.strip().lower().removeprefix("__host-").startswith("allmachine")
 
 
-def onward(conn, site):
+def onward(conn, site, viewer=None):
     """The headers of a browser as the app gets them."""
     result = []
     for name, value in conn.headers.items():
@@ -76,6 +76,10 @@ def onward(conn, site):
         result.append(("cookie", "; ".join(cookies)))
     result.append(("host", site.origin.split("://")[1]))
     result.append(("x-forwarded-proto", "https"))
+    if viewer:
+        # What a browser sent under these names was left out above.
+        result.append(("x-allmachine-viewer", quote(viewer["name"])))
+        result.append(("x-allmachine-viewer-role", viewer["role"]))
     return result
 
 
@@ -120,6 +124,12 @@ class AppProxy(Handover):
     def allowed(self, conn, site):
         user = self.holder(conn.cookies.get(site.cookie, ""), site.app)
         return self.apps.opens(site.app, user)
+
+    def viewer(self, conn, site):
+        """Who has the app open, where a person let it know."""
+        if self.apps.holds(site.app, "viewer.read"):
+            return self.holder(conn.cookies.get(site.cookie, ""), site.app)
+        return None
 
     async def __call__(self, scope, receive, send, site):
         if scope["type"] == "websocket":
@@ -208,7 +218,7 @@ class AppProxy(Handover):
             answer = await client.request(
                 request.method,
                 self.address(request),
-                headers=onward(request, site),
+                headers=onward(request, site, await run_in_threadpool(self.viewer, request, site)),
                 data=request.stream() if has_body else None,
                 allow_redirects=False,
             )
@@ -260,7 +270,7 @@ class AppProxy(Handover):
         try:
             async with self.client(site) as client, client.ws_connect(
                 self.address(ws),
-                headers=onward(ws, site),
+                headers=onward(ws, site, await run_in_threadpool(self.viewer, ws, site)),
                 protocols=ws.scope["subprotocols"],
                 max_msg_size=32 * 1024 * 1024,
             ) as upstream:

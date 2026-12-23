@@ -256,7 +256,7 @@ class AgentJobs:
             project_folders={k: item["project"] for k, item in catalog.items()},
         )
 
-    def request(self, queue, body):
+    def request(self, queue, body, who="Agent"):
         desktop = body.get("desktop_id", "main") if isinstance(body, dict) else "main"
         if isinstance(body, dict) and body.get("action") == "context":
             return self.context(queue, desktop)
@@ -349,7 +349,7 @@ class AgentJobs:
             ).fetchone():
                 raise HTTPException(409, "This machine or project already has a job.")
             binary = Path(argv[0]).name
-            title = "Agent · " + (binary[:80] if binary.isprintable() else "Command")
+            title = who + " · " + (binary[:80] if binary.isprintable() else "Command")
             job = db.execute(
                 "INSERT INTO jobs(machine,project,task,status,created,updated) VALUES (?,?,?,'queued',?,?)",
                 (machine, project, title, now, now),

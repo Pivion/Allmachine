@@ -6,6 +6,10 @@ is what proves which desktop it is. The folder is checked and written anew
 in a container of its own. A new app does not run until a person has started
 it once. Nothing a desktop sends, through its channel or a web session, can do
 that for the person.
+
+What an app may use of Allmachine works the same way. Its manifest asks, a
+person allows, and every call is checked here against what is allowed at that
+moment. app_calls.py then does what was asked.
 """
 
 import asyncio
@@ -19,14 +23,30 @@ import secrets
 import socket
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 
-from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from .accounts import transaction
-from .app_spec import LIMIT, PACKED, arguments, fits, repack, slug, text, valid_app
+from .accounts import CONFIRM, transaction
+from .app_calls import CHAT_OFF, Refused
+from .app_spec import (
+    LIMIT,
+    MEANS,
+    PACKED,
+    PERMISSIONS,
+    arguments,
+    describe_permission,
+    fits,
+    high_risk,
+    permission_key,
+    repack,
+    slug,
+    text,
+    valid_app,
+)
 from .chat import image_type
 from .control import converse
 from .desktop_spec import BUS
@@ -36,6 +56,10 @@ UPLOAD = 600  # seconds an upload that does not go on is kept
 VERSIONS = 3
 ANSWER = 1024 * 1024  # bytes of what a function of an app answers
 PATIENCE = 30  # seconds
+CALLS = 600  # calls of one app in a minute
+STARTS = 20  # commands and desktop changes of one app in a minute
+# Not called by themselves: one is told with a visit, the other with a post.
+TOLD = ("viewer.read", "chat.mention")
 
 
 class Line(http.client.HTTPConnection):
@@ -120,6 +144,18 @@ def checked_card(body):
     return dict(info=info, status=status, progress=progress)
 
 
+def facts(manifest):
+    """What is kept of a version's manifest."""
+    return {
+        key: manifest[key]
+        for key in ("description", "apis", "actions", "settings", "permissions")
+    }
+
+
+def refusal(use, detail):
+    return Refused(403, error="permission_needed", use=use, detail=detail)
+
+
 class Apps:
     def __init__(self, path, desktops, supported):
         self.path = path
@@ -136,6 +172,11 @@ class Apps:
         self.cards = {}  # app: what it shows, and since when
         self.said = {}  # app: its answer to the last button
         self.tasks = {}  # app: the connection to its channel
+        self.asked = set()  # (app, permission): tried without being allowed
+        self.recent = {}  # (app, what): when it was done in the last minute
+        self.calls = None  # app_calls.Calls, set by the server
+        # Of their own, so that apps waiting for something keep nobody else waiting.
+        self.pool = ThreadPoolExecutor(8, "app-call")
         with transaction(path) as db:
             row = db.execute("SELECT value FROM preferences WHERE name='apps'").fetchone()
         saved = json.loads(row[0]) if row else {}
@@ -169,6 +210,14 @@ class Apps:
             item = self.desktops.items.get(desktop)
             if item and not item.get("deleted"):
                 return
+            for key, app in self.items.items():
+                grants = app.get("grants", {})
+                kept = {
+                    k: v for k, v in grants.items()
+                    if (json.loads(k)[0], v["to"]) != ("desktops.control", desktop)
+                }  # fmt: skip
+                if kept != grants:
+                    self.update(key, grants=kept)
             held = [k for k, v in self.items.items() if desktop in v.get("callers", [])]
             if desktop in self.publishers or held:
                 self.publishers = [key for key in self.publishers if key != desktop]
@@ -238,7 +287,9 @@ class Apps:
         async def handle(request):
             # An app that asks without pause does not get to keep the dashboard busy.
             await asyncio.sleep(0.02)
-            return await run_in_threadpool(self.from_app, key, request)
+            return await asyncio.get_running_loop().run_in_executor(
+                self.pool, self.from_app, key, request
+            )
 
         await converse(BUS / key / "api.sock", handle)
 
@@ -247,19 +298,131 @@ class Apps:
     def from_app(self, key, request):
         """One call of an app over its own channel, which says which app it is."""
         function = request.get("function") if isinstance(request, dict) else None
-        if function not in ("card", "settings") or not self.exists(key):
-            return dict(
-                status=403,
-                data=dict(error="permission_needed", detail="This app may not use that."),
-            )
-        if function == "settings":
-            return dict(status=200, data=self.settings_of(key))
         try:
-            card = checked_card(request.get("body"))
+            if not isinstance(function, str) or not self.exists(key):
+                raise refusal("", "This app may not use that.")
+            self.pace(key, "calls", CALLS)
+            data = self.answer(key, function, request.get("body"))
+            return dict(status=200, data=data)
+        except Refused as exc:
+            return dict(status=exc.status, data=exc.data)
+        except HTTPException as exc:
+            return dict(status=exc.status_code, data=dict(error=exc.detail))
         except ValueError as exc:
             return dict(status=400, data=dict(error=str(exc)))
-        self.cards[key] = dict(card, since=time.monotonic())
-        return dict(status=200, data={})
+
+    def pace(self, key, what, limit):
+        with self.lock:
+            now, done = time.monotonic(), self.recent.setdefault((key, what), deque())
+            while done and now - done[0] > 60:
+                done.popleft()
+            if len(done) >= limit:
+                raise Refused(429, error="Too many calls in a minute. Wait a little.")
+            done.append(now)
+
+    def answer(self, key, function, body):
+        if function == "settings":
+            return self.settings_of(key)
+        if function == "card":
+            self.cards[key] = dict(checked_card(body), since=time.monotonic())
+            return {}
+        if function == "permissions":
+            with self.lock:
+                item = self.items[key]
+                return dict(
+                    permissions=[
+                        dict(asked, allowed=permission_key(asked) in item.get("grants", {}))
+                        for asked in item.get("permissions", [])
+                    ]
+                )
+        if not isinstance(body, dict):
+            raise ValueError("Send a JSON object.")
+        if function not in PERMISSIONS or function in TOLD:
+            raise refusal(function[:40], "There is nothing of that name to call.")
+        if function.startswith("chat.") and not self.calls.chat.enabled():
+            raise Refused(403, error="chat_off", detail=CHAT_OFF)
+        item = self.held(key, function, body)
+        if function == "chat.post" and re.search(r"@[\w.-]", str(body.get("text"))):
+            # Stricter than what a responder takes for a mention, so that it
+            # also holds for older ones that looked less closely.
+            self.held(key, "chat.mention", dict(group=item["group"]))
+        if function in ("commands.run", "desktops.control") and body.get("op") != "status":
+            self.pace(key, "starts", STARTS)
+        return self.calls.perform(key, self.items[key]["name"], item, body)
+
+    def held(self, key, use, body):
+        """The permission a call falls under, or the refusal an app can act on."""
+        limits = PERMISSIONS[use][0]
+        with self.lock:
+            app = self.items[key]
+            meant = [
+                item
+                for item in app.get("permissions", [])
+                if item["use"] == use
+                and all(body.get(name) is None or body[name] == item[name] for name in limits)
+            ]
+            grants = app.get("grants", {})
+            allowed = [item for item in meant if permission_key(item) in grants]
+            if not allowed:
+                self.asked.update((key, permission_key(item)) for item in meant)
+                raise refusal(
+                    use,
+                    "A person has not allowed this. It can be allowed on the app's card in the dashboard."
+                    if meant
+                    else "The app's manifest does not ask for this.",
+                )
+        if len(allowed) > 1:
+            raise ValueError("Say which one is meant: " + " and ".join(limits) + ".")
+        item = allowed[0]
+        try:
+            now = self.calls.bind(item)
+        except ValueError as exc:
+            raise Refused(409, error=str(exc)) from None
+        if now != grants[permission_key(item)]["to"]:
+            self.withdraw(key, permission_key(item))
+            raise refusal(use, "Its target was replaced by another of the same name. A person has to allow it again.")
+        return item
+
+    def withdraw(self, key, permission):
+        with self.lock:
+            grants = dict(self.items[key].get("grants", {}))
+            if grants.pop(permission, None):
+                self.update(key, grants=grants)
+
+    def holds(self, key, use):
+        """Whether an app has a permission that has no target."""
+        with self.lock:
+            return self.exists(key) and permission_key(dict(use=use)) in self.items[key].get("grants", {})
+
+    def risky(self, item):
+        """Whether an app was allowed something of high risk."""
+        return any(PERMISSIONS[json.loads(k)[0]][1] for k in item.get("grants", {}))
+
+    def shown_permissions(self, key, asked, known=None):
+        """What a version asks for, beside what Allmachine says it means."""
+        item = self.items[key]
+        return [
+            dict(
+                one,
+                key=permission_key(one),
+                means=describe_permission(one),
+                high=high_risk(one),
+                allowed=permission_key(one) in item.get("grants", {}),
+                new=known is not None and permission_key(one) not in known,
+                problem=self.calls.problem(one),
+            )
+            for one in asked
+        ]
+
+    def wants(self, key):
+        """Whether something waits for a person: asked for, and neither allowed nor refused."""
+        item = self.items[key]
+        return any(
+            permission_key(one) not in item.get("grants", {})
+            and permission_key(one) not in item.get("refused", [])
+            and (not one["optional"] or (key, permission_key(one)) in self.asked)
+            for one in item.get("permissions", [])
+        )
 
     def settings_of(self, key):
         """The values of an app's settings, secrets included. For the app only."""
@@ -326,7 +489,22 @@ class Apps:
             settings=self.shown_settings(key),
             apis=item.get("apis", []),
             callers=item.get("callers", []),
+            permissions=self.shown_permissions(key, item.get("permissions", [])),
+            wants=self.wants(key),
+            waiting=self.shown_waiting(key),
+            trusted=item.get("trusted", False),
             publisher=item["desktop"],
+        )
+
+    def shown_waiting(self, key):
+        item = self.items[key]
+        waiting = item.get("waiting")
+        if not waiting:
+            return None
+        known = {permission_key(one) for one in item.get("permissions", [])}
+        return dict(
+            version=waiting["version"],
+            permissions=self.shown_permissions(key, waiting["permissions"], known),
         )
 
     def visible(self, user):
@@ -450,12 +628,111 @@ class Apps:
         self.said[key] = dict(label=button["label"], text=said)
         return dict(said=said)
 
+    # What a person allows
+
+    def choice(self, key, asked, allowed, name):
+        """The permissions a person ticked, each tied to what it means today."""
+        offered = {permission_key(one): one for one in asked}
+        if (
+            not isinstance(allowed, list)
+            or not all(isinstance(one, str) and one in offered for one in allowed)
+            or len(set(allowed)) != len(allowed)
+        ):
+            raise ValueError("The app asks for something else now. Look at it again.")
+        held, now = self.items[key].get("grants", {}), int(time.time())
+        return {
+            one: held.get(one) or dict(to=self.calls.bind(offered[one]), time=now, by=name)
+            for one in allowed
+        }
+
+    def permit(self, key, body, name, confirmed):
+        """Set what the version that runs may use. Taking back works at any time."""
+        item = self.items[key]
+        if body.get("version") != item["version"]:
+            raise ValueError("There is another version of this app now. Look at it again.")
+        grants = self.choice(key, item.get("permissions", []), body.get("allowed"), name)
+        added = set(grants) - set(item.get("grants", {}))
+        if added and key in self.jobs:
+            raise ValueError("This app is being changed. Try again shortly.")
+        if not confirmed and any(PERMISSIONS[json.loads(one)[0]][1] for one in added):
+            raise PermissionError(CONFIRM)
+        self.settle_choice(key, grants, item.get("permissions", []))
+
+    def settle_choice(self, key, grants, asked, **more):
+        refused = [permission_key(one) for one in asked if permission_key(one) not in grants]
+        before = self.items[key].get("grants", {})
+        self.update(key, grants=grants, refused=refused, **more)
+        if any(json.loads(one)[0] == "commands.run" for one in set(before) - set(grants)):
+            self.calls.stop_commands(key)
+
+    def approve(self, key, body, name, confirmed):
+        """Let a version run that waited for a person, with what they ticked for it."""
+        item = self.items[key]
+        waiting = item.get("waiting")
+        seen = waiting or item
+        if (item["approved"] and not waiting) or body.get("version") != seen["version"]:
+            raise ValueError("There is another version of this app now. Look at it again.")
+        if key in self.jobs:
+            raise ValueError("This app is being changed. Try again shortly.")
+        if not self.enabled:
+            raise ValueError("Cloud apps are switched off.")
+        asked = seen.get("permissions", [])
+        grants = self.choice(key, asked, body.get("allowed"), name)
+        if not confirmed and self.risky(dict(grants=grants)):
+            # Also for one it had before: this is new code that gets it.
+            raise PermissionError(CONFIRM)
+        if not waiting:
+            self.settle_choice(key, grants, asked, approved=True)
+            return self.run(key)
+        # What was left out ends now. What is added begins with the new version.
+        kept = {k: v for k, v in item.get("grants", {}).items() if k in grants}
+        self.settle_choice(key, kept, item.get("permissions", []))
+        version = waiting["version"]
+
+        def action():
+            try:
+                if not self.items[key]["stopped"]:
+                    self.clear(key)
+                    self.desktops.call(dict(op="app-start", id=key, version=version))
+            except HTTPException:
+                self.drop_waiting(key)
+                raise
+            with self.lock:
+                self.adopt(key, waiting)
+                self.settle_choice(key, grants, asked)
+
+        self.background(key, f"Changing to version {version}", action)
+
+    def drop_waiting(self, key):
+        with self.lock:
+            self.update(key, waiting=None)
+            versions = self.items[key]["versions"]
+        self.desktops.call(dict(op="app-prune", id=key, keep=versions))
+
+    def discard_version(self, key, body):
+        waiting = self.items[key].get("waiting")
+        if not waiting or waiting["version"] != body.get("version"):
+            raise ValueError("That version does not wait any more.")
+        self.background(key, "Discarding a version", lambda: self.drop_waiting(key))
+
+    def trust(self, key, body, confirmed):
+        trusted = body.get("trusted")
+        if type(trusted) is not bool:
+            raise ValueError("Choose whether new versions install themselves.")
+        if trusted and not confirmed:
+            raise PermissionError(CONFIRM)
+        self.update(key, trusted=trusted)
+
     def running(self, key):
         with self.lock:
             return self.describe_app(key)["status"] in ("healthy", "starting", "updating")
 
-    def person(self, body, name=""):
-        """A change by an administrator who is signed in, never by a desktop."""
+    def person(self, body, name="", confirmed=False):
+        """A change by an administrator who is signed in, never by a desktop.
+
+        confirmed says that they gave their password with it. Without, a step
+        that needs it is refused here, on the state it would be applied to.
+        """
         op = body.get("op")
         if op in ("action", "settings"):
             key = body.get("id")
@@ -480,8 +757,10 @@ class Apps:
                     self.desktops.call(dict(op="app-remove", id=key))
                     with self.lock:
                         del self.items[key]
-                        (self.folder / (key + ".icon")).unlink(missing_ok=True)
+                        for end in (".icon", ".icon-next"):
+                            (self.folder / (key + end)).unlink(missing_ok=True)
                         self.save()
+                        self.calls.forget(key)
 
                 self.background(key, "Deleting", action)
             elif op == "start":
@@ -493,6 +772,16 @@ class Apps:
                 self.halt(key)
             elif op == "callers":
                 self.update(key, callers=self.chosen(body.get("desktops")))
+            elif op == "permissions":
+                self.permit(key, body, name, confirmed)
+            elif op == "approve":
+                self.approve(key, body, name, confirmed)
+            elif op == "discard":
+                self.discard_version(key, body)
+            elif op == "trust":
+                self.trust(key, body, confirmed)
+            elif op == "history":
+                return dict(history=self.calls.history(key))
             elif op != "logs":
                 raise ValueError("Invalid app action.")
         return self.logs(key) if op == "logs" else dict(id=key)
@@ -546,6 +835,13 @@ class Apps:
             return self.receive(desktop, body)
         if op == "publish":
             return self.publish(desktop, body.get("upload"))
+        if op == "catalog":
+            return dict(
+                permissions=[
+                    dict(use=use, limits=PERMISSIONS[use][0], high=PERMISSIONS[use][1], means=means)
+                    for use, means in MEANS.items()
+                ]
+            )
         with self.lock:
             own = {k: v for k, v in self.items.items() if v["desktop"] == desktop}
             if op == "status":
@@ -686,31 +982,55 @@ class Apps:
         # A number is used once, also when that version never ran.
         version = self.items[key]["last"] + 1
         self.update(key, last=version)
+        item = self.items[key]
+        known = {permission_key(one) for one in item.get("permissions", [])}
+        more = any(permission_key(one) not in known for one in manifest["permissions"])
+        waits = item["approved"] and (more or self.risky(item) and not item.get("trusted"))
+        made = dict(
+            facts(manifest), version=version, name=name,
+            icon=hashlib.sha256(icon).hexdigest()[:12] if icon else "",
+        )  # fmt: skip
 
         def action():
             try:
-                self.install(key, version, archive)
+                self.install(key, version, archive, start=not waits)
             finally:
                 archive.unlink(missing_ok=True)
             if icon:
-                (self.folder / (key + ".icon")).write_bytes(icon)
-            versions = [*self.items[key]["versions"], version][-VERSIONS:]
-            self.update(
-                key, name=name, description=manifest["description"], version=version,
-                versions=versions, updated=int(time.time()), apis=manifest["apis"],
-                actions=manifest["actions"], settings=manifest["settings"],
-                icon=hashlib.sha256(icon).hexdigest()[:12] if icon else "",
-            )  # fmt: skip
-            self.desktops.call(dict(op="app-prune", id=key, keep=versions))
+                (self.folder / (key + ".icon-next")).write_bytes(icon)
+            with self.lock:
+                if waits:
+                    self.update(key, waiting=made)
+                    keep = [*self.items[key]["versions"], version]
+                else:
+                    self.adopt(key, made)
+                    keep = self.items[key]["versions"]
+            self.desktops.call(dict(op="app-prune", id=key, keep=keep))
 
         self.background(key, "Installing version " + str(version), action)
         return dict(id=key, version=version)
 
-    def install(self, key, version, archive):
+    def adopt(self, key, made):
+        """Make a version that is in place the current one. Call with the lock."""
+        if made["icon"]:
+            with suppress(FileNotFoundError):
+                (self.folder / (key + ".icon-next")).replace(self.folder / (key + ".icon"))
+        item = self.items[key]
+        # Something it no longer asks for is not kept for a later version.
+        asked = {permission_key(one) for one in made["permissions"]}
+        self.asked = {pair for pair in self.asked if pair[0] != key}
+        self.update(
+            key, **made, updated=int(time.time()), waiting=None,
+            versions=[*item["versions"], made["version"]][-VERSIONS:],
+            grants={k: v for k, v in item.get("grants", {}).items() if k in asked},
+            refused=[k for k in item.get("refused", []) if k in asked],
+        )  # fmt: skip
+
+    def install(self, key, version, archive, start=True):
         """Hand a version to the manager and, where the app runs, change over to it."""
         self.desktops.call(
             dict(op="app-install", id=key, version=version, size=archive.stat().st_size), archive
         )
         item = self.items[key]
-        if item["approved"] and not item["stopped"]:
+        if start and item["approved"] and not item["stopped"]:
             self.desktops.call(dict(op="app-start", id=key, version=version))

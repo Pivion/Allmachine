@@ -349,6 +349,17 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #cloudAppDesktops{display:grid;gap:8px}
 #cloudAppFields{display:grid;gap:14px}
 #cloudAppFields>div{display:grid;gap:6px}
+.app-permission{padding:10px 12px;border:1px solid var(--line);border-radius:9px}
+.app-permission small{margin-left:26px}
+.app-permission .app-error{color:#a3372c}
+[data-theme=dark] .app-permission .app-error{color:#ffb4a8}
+.app-risk,.app-new{display:inline-block;padding:1px 7px;border-radius:6px;font-size:11px;font-weight:650;white-space:nowrap}
+.app-risk{background:#f9e3df;color:#8f2c22}
+.app-new{background:#dfeee7;color:#1f5f49}
+[data-theme=dark] .app-risk{background:#5a2a24;color:#ffd0c8}
+[data-theme=dark] .app-new{background:#21483a;color:#c4ecd9}
+.card .app-wants{color:#8a5a00;font-weight:600}
+[data-theme=dark] .card .app-wants{color:#f1c56b}
 .app-own{display:grid;gap:7px;margin-top:4px;padding:10px 12px;border-radius:9px;background:#f2f6f4;font-size:13px}
 [data-theme=dark] .app-own{background:var(--field)}
 .app-own dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;margin:0}

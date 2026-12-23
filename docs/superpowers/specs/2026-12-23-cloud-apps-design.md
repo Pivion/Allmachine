@@ -72,7 +72,7 @@ The app runs on the same image as the desktop, so Python packages put into the f
 ## What the person sees
 
 - **Home → Cloud apps**: a card per app with its icon and state, what the app shows there, its action buttons, Open, Start or Stop, and "Wants permission" when something is waiting.
-- **The app's page**: each permission with the app's reason and Allow or Refuse, what it has done with them, its output, its versions, who may open it, its limits, and Delete.
+- **The card's menu** instead of a page of its own: Permissions with the app's reasons, what it has done with them, its output, its settings, who may use its functions, and Delete. Who may open an app stays with administrators in this version.
 - A new app does not run until a person has looked at it once and pressed Start.
 
 ## The app's card
@@ -132,6 +132,8 @@ allmachine apis build-board last_build branch=main    # call one
 - Allowing a high-risk item asks for the administrator's password, as control levels do today.
 - **Only a person allows.** Requests from a cloud desktop's service account are refused here at every control level, Development included. (A desktop at Development can deploy a new dashboard, so for that level this is a guard against accidents, not a wall.)
 - Existing switches still win: with agent commands off, `commands.run` does nothing.
+- A permission belongs to its target and not to the target's name. What a person allows is tied to that machine's key, that desktop's ID or that storage folder. Something else that gets the name later does not get the permission, and a new key for a machine means allowing it again.
+- A permission is allowed for the version a person looked at. If another one arrived meanwhile, the page says so and nothing changes.
 - Never available to an app: settings, accounts, control levels, permissions, publishing, registering machines.
 
 **An app acts as itself, not as its visitor.** Whoever may open an app can use what the app was allowed, through whatever buttons it offers. So a new app is open to administrators only, and widening that shows this sentence together with the high-risk items it holds.
@@ -178,8 +180,11 @@ Each app needs **its own origin**. On the desktop address, an app's page could a
 - Inside the container, `ALLMACHINE_API=http://127.0.0.1:8099`: `POST /v1/machines.read` and so on, with JSON. No key to leak: only the app is in there.
 - The supervisor passes calls to a socket in the app's own private folder, as a desktop's relay does, and decides nothing. The dashboard knows the app by its socket and checks every call against what is allowed at that moment, so taking a permission back works at once.
 - `files.*` opens files in the dashboard one name at a time without following links, the way `share_fs.py` does. Project folders are never mounted into an app.
-- `internet` is a proxy in the dashboard for the named hosts. It refuses private, local and link-local addresses, checked on the address it really connects to.
-- Calls that change something are logged with app, function and target, never with contents. Each app has a rate limit.
+- `internet` is a call that has the dashboard make one HTTPS request to the named host. It refuses private, local and link-local addresses, also when only one of several answers is one, and connects to the very address it checked. Redirects are handed to the app and not followed. 1 MB and 25 seconds at most.
+- A project for `commands.run` is where the program starts, not a limit: it can reach whatever the account of that machine's client can. The page says so.
+- Taking `commands.run` back also ends what the app still has running.
+- `files.*` covers projects on the server's storage, not folders that a computer publishes.
+- Calls that change something are logged with app, function and target, never with contents, and shown under "What it has done". Each app can make 600 calls a minute, and start 20 commands or desktop changes.
 
 ### Where the code goes
 
@@ -225,4 +230,6 @@ Each step can be tried on its own. Nothing is deployed to the live server before
 - Docker's local volumes have no size limit, so an app can fill the disk with its data. The page shows how much it uses.
 - A new version that turns out broken has already run with the app's data before the old one returns. What it changed there stays changed.
 - Apps share the parent domain with whatever else is on it. A script can still set a cookie for the whole domain and send the visitor to another page there. A domain used for nothing else, as `APP_URL`, closes that.
+- An agent that may call an app's functions can have it use its permissions. The desktop that published it always may. The page names those desktops where a person decides.
+- A desktop at the Development level has a web session of an administrator and can open an app with it. It cannot allow anything.
 - The container is the boundary, as it is for desktops: a kernel flaw would cross it.

@@ -70,13 +70,14 @@ class Manifest(unittest.TestCase):
         room = dict(type="choice", options=["hall", "attic"], required=True, description="Where")
         full = dict(MANIFEST, icon="art/icon.png", apis=[api(room=room)], actions=[
             dict(id="go", label="Go", confirm="Really?")], settings=[
-            dict(key="unit", label="Unit", type="choice", options=["C", "F"], default="C", description="")])
+            dict(key="unit", label="Unit", type="choice", options=["C", "F"], default="C", description="")], permissions=[
+            dict(use="files.read", project="photos", reason="Why", optional=False)])
         self.assertEqual(app_spec.manifest(json.dumps(full)), full)
 
     def test_what_can_be_left_out_gets_a_value(self):
         short = dict(name="A", run=["./app"], port=8000)
         self.assertEqual(
-            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="", apis=[], actions=[], settings=[])
+            app_spec.manifest(json.dumps(short)), dict(short, description="", icon="", apis=[], actions=[], settings=[], permissions=[])
         )
 
     def test_a_manifest_says_what_is_wrong(self):

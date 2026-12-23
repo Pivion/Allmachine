@@ -20,9 +20,9 @@ from pathlib import Path
 
 from allmachine import app_spec
 
-from .control_relay import Relay
+from .control_relay import LIMIT, Relay
 
-BODY = 65536
+BODY = 3 * 1024 * 1024
 
 
 class Channel(Relay):
@@ -38,6 +38,8 @@ class Channel(Relay):
 
     def ask(self, function, body):
         line = json.dumps(dict(function=function, body=body)).encode() + b"\n"
+        if len(line) > LIMIT:
+            return 413, dict(error="Send less at once.")
         reply = self.forward(line)
         if reply is None:
             return 503, dict(error="Allmachine is not connected. Try again in a few seconds.")
@@ -66,7 +68,7 @@ class Channel(Relay):
                     return self.answer(404, dict(error="Call /v1/ and the name of a function."))
                 if not size.isdigit() or int(size) > BODY:
                     self.close_connection = True
-                    return self.answer(413, dict(error="Send at most 64 KB."))
+                    return self.answer(413, dict(error="Send at most 3 MB."))
                 try:
                     body = json.loads(self.rfile.read(int(size)) or b"{}")
                 except (ValueError, RecursionError):

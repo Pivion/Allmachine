@@ -66,6 +66,41 @@ ALLMACHINE_API: GET /v1/settings returns the values, and POST /v1/card shows
 {"info": [{"label": "Hall", "value": "21.5 C"}], "status": "Two sensors",
 "progress": 40} on the card. All three are optional, all is plain text.
 
+An app starts with access to nothing else. What it wants to use is asked for in
+the manifest, each with a reason, and a person allows or refuses it:
+
+  "permissions": [
+    {"use": "machines.read", "reason": "Show which machines are online"},
+    {"use": "files.read", "project": "photos", "reason": "List the pictures"},
+    {"use": "commands.run", "machine": "pop-os-ws", "project": "photos",
+     "reason": "Start the nightly build", "optional": true}
+  ]
+
+allmachine app permissions lists all. Each is called by its name with a JSON
+object: POST /v1/machines.read, and so on. Without permission the answer is 403
+with "error": "permission_needed"; go on without it. GET /v1/permissions says
+what is allowed now, which can change at any time.
+
+  files.read       {"op": "list", "path": "sub"}  {"op": "read", "path": "a.txt"}
+  files.write      {"op": "write", "path": "a.txt", "text": "..."}, also mkdir,
+                   remove, and rename with "to"
+  commands.run     {"argv": ["make", "all"]} gives an id, then
+                   {"op": "status", "id": 7} and {"op": "stop", "id": 7}
+  desktops.control {"op": "start"}, also stop, restart and status
+  internet         {"url": "https://api.example.com/x", "method": "GET",
+                   "headers": {}, "text": "..."} for a request to that host
+  chat.read        {"last": 20} or {"after": 123}
+  chat.post        {"text": "..."}; @name needs chat.mention as well
+
+Bytes come as "text" where they are text and as "data" in base64 otherwise, and
+can be sent either way. A long file comes in pieces: ask again with "offset" set
+to "next" until that is null. With several projects or groups, name the one
+meant, as in "project": "photos". With viewer.read, requests of a browser carry
+X-Allmachine-Viewer, the name in percent-encoding, and X-Allmachine-Viewer-Role.
+
+A version that asks for more, or of an app that was allowed something of high
+risk, waits until a person has looked at it. The old one runs until then.
+
 Requests from Allmachine carry the header X-Allmachine-Caller, which a browser
 cannot send. In the browser the app has an address of its own and is served
 from the root of it. Its pages can load and call only that address, so bundle
@@ -157,7 +192,12 @@ def publish(folder, ask, pause):
     if app["error"]:
         raise SystemExit(f"Version {made['version']} of {app['name']} was not installed. {app['error']}")
     print(f"Version {made['version']} of {app['name']} is installed.")
-    if app["status"] == "new":
+    if (app.get("waiting") or {}).get("version") == made["version"]:
+        print(
+            "It waits for a person, because it asks for more or the app may do something of high "
+            "risk. They look at it in the dashboard: Home, Cloud apps. Until then the old version runs."
+        )
+    elif app["status"] == "new":
         print("A person has to look at it and start it once, in the dashboard: Home, Cloud apps.")
     else:
         print("It is " + STATES.get(app["status"], app["status"]) + ".")
@@ -222,7 +262,8 @@ def main(argv=None, ask=ask, pause=1):
     )
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("publish", help="Install a folder as an app, or as its new version").add_argument("folder")
-    sub.add_parser("status", help="The apps this desktop published")
+    sub.add_parser("status", help="The apps this desktop published, and what they may use")
+    sub.add_parser("permissions", help="What an app can ask to use")
     for name, text in (
         ("logs", "What an app printed"),
         ("stop", "Stop an app"),
@@ -232,6 +273,11 @@ def main(argv=None, ask=ask, pause=1):
     args = parser.parse_args(argv)
     if args.action == "publish":
         return publish(args.folder, ask, pause)
+    if args.action == "permissions":
+        for one in ask(dict(op="catalog"))["permissions"]:
+            limits = "".join(f" · {name}" for name in one["limits"])
+            print(f"{one['use']}{limits}{' · high risk' if one['high'] else ''}\n  {one['means']}")
+        return 0
     if args.action == "status":
         apps = ask(dict(op="status"))["apps"]
         for app in apps:
@@ -239,6 +285,10 @@ def main(argv=None, ask=ask, pause=1):
             print(f"{app['name']} · version {app['version']} · {state}")
             if app["error"]:
                 print("  " + app["error"])
+            for one in app.get("permissions", []):
+                print(f"  {'allowed' if one['allowed'] else 'not allowed'}: {one['means']}")
+            if app.get("waiting"):
+                print(f"  Version {app['waiting']['version']} waits for a person in the dashboard.")
         if not apps:
             print("This desktop has published no apps.")
         return 0

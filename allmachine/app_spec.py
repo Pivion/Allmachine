@@ -165,6 +165,103 @@ def preferences(value):
     return result
 
 
+# What an app can ask for: what it is limited to, and whether it is high risk,
+# which takes the administrator's password and holds back new versions.
+PERMISSIONS = {
+    "viewer.read": ((), False),
+    "machines.read": ((), False),
+    "files.read": (("project",), False),
+    "files.write": (("project",), True),
+    "commands.run": (("machine", "project"), True),
+    "desktops.control": (("desktop",), True),
+    "internet": (("host",), True),
+    "chat.read": (("group",), False),
+    "chat.post": (("group",), False),
+    "chat.mention": (("group",), True),
+}
+# What each one really allows, in Allmachine's words and not the app's.
+MEANS = {
+    "viewer.read": "See the name and role of whoever has the app open.",
+    "machines.read": "See the names of all machines, whether they are online and how busy they are.",
+    "files.read": "Read every file in the project {project}.",
+    "files.write": "Create, change and delete files in the project {project}.",
+    "commands.run": "Run any program on the machine {machine}, with everything the account of its Allmachine client can reach.",
+    "desktops.control": "Start, stop and restart the cloud desktop {desktop}.",
+    "internet": "Exchange data with https://{host}. Whatever the app can read, it can send there.",
+    "chat.read": "Read all messages and images in the chat group {group}.",
+    "chat.post": "Write in the chat group {group}, under the app's name.",
+    "chat.mention": "Address others with @name in the chat group {group}, which can start an agent.",
+}
+
+
+def high_risk(item):
+    return PERMISSIONS[item["use"]][1]
+
+
+def permission_key(item):
+    """One permission with its limits, as it is stored and named in requests."""
+    return json.dumps([item["use"], *[item[name] for name in PERMISSIONS[item["use"]][0]]])
+
+
+def describe_permission(item):
+    said = MEANS[item["use"]].format(**{k: v for k, v in item.items() if k != "use"})
+    if item["use"] == "commands.run" and item["project"]:
+        said += f" It starts in the project {item['project']}, which does not hold it there."
+    return said
+
+
+def host_name(value):
+    """A full name on the internet: no address, no pattern, no port."""
+    part = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    return len(value) <= 253 and bool(re.fullmatch(rf"(?:{part}\.)+[a-z][a-z0-9-]{{0,61}}[a-z0-9]", value))
+
+
+def permissions(value):
+    """The checked list of what an app asks for."""
+    if not isinstance(value, list) or len(value) > 30:
+        wrong("permissions is a list of up to 30 items.")
+    result, seen = [], set()
+    for item in value:
+        use = item.get("use") if isinstance(item, dict) else None
+        if not isinstance(use, str) or use not in PERMISSIONS:
+            wrong(f"there is no permission {str(use)[:40]!r}. See allmachine app permissions.")
+        limits = PERMISSIONS[use][0]
+        what = f"the permission {use}"
+        fields(item, ("use", "reason", "optional", *limits), what)
+        if not text(item.get("reason"), 200) or not item["reason"].strip():
+            wrong(f"{what} needs a reason of one line.")
+        if type(item.get("optional", False)) is not bool:
+            wrong(f"{what}: optional is true or false.")
+        item = {"optional": False, **item}
+        for name in limits:
+            if name == "project" and use == "commands.run":
+                item.setdefault(name, "")
+                if item[name] == "":
+                    continue
+            found = item.get(name)
+            if (
+                not text(found, 253 if name == "host" else 128)
+                or not found.strip()
+                or found != found.strip()
+                or "/" in found
+                or name == "host" and not host_name(found)
+            ):
+                wrong(
+                    f"{what} needs a host such as api.example.com."
+                    if name == "host"
+                    else f"{what} needs the name of a {name}."
+                )
+        key = permission_key(item)
+        if key in seen:
+            wrong(f"{what} is there twice.")
+        seen.add(key)
+        result.append(item)
+    for item in result:
+        if item["use"] == "chat.mention" and permission_key(dict(item, use="chat.post")) not in seen:
+            wrong("chat.mention needs chat.post for the same group.")
+    return result
+
+
 def functions(value):
     """The checked functions an app offers to agents."""
 
@@ -237,10 +334,11 @@ def manifest(source):
         raise ValueError(f"{MANIFEST} is not valid JSON.") from None
     if not isinstance(data, dict):
         raise ValueError(f"{MANIFEST} has to hold an object.")
-    data = {"description": "", "icon": "", "apis": [], "actions": [], "settings": [], **data}
+    data = {"description": "", "icon": "", "apis": [], "actions": [], "settings": [], "permissions": [], **data}
     for key in data:
         if key not in (
-            "name", "description", "icon", "run", "port", "apis", "actions", "settings"
+            "name", "description", "icon", "run", "port", "apis", "actions", "settings",
+            "permissions",
         ):
             raise ValueError(f"{MANIFEST}: {key[:40]!r} is not known here.")
     if not text(data.get("name"), 48) or not slug(data["name"]):
@@ -262,6 +360,7 @@ def manifest(source):
     data["apis"] = functions(data["apis"])
     data["actions"] = buttons(data["actions"])
     data["settings"] = preferences(data["settings"])
+    data["permissions"] = permissions(data["permissions"])
     if data["icon"] != "":
         try:
             inside(data["icon"])

@@ -178,7 +178,8 @@ cat > "$HOME/.local/share/applications/allmachine.desktop" <<EOF
 Type=Application
 Name=Allmachine
 Exec="$py" "$d/run.py"
-Icon=folder-remote
+Icon=$d/allmachine.svg
+StartupWMClass=Allmachine
 Categories=Development;
 Terminal=false
 EOF

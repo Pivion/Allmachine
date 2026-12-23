@@ -39,8 +39,9 @@ def clean(value, limit, what, lines=False):
 
 
 class Notes:
-    def __init__(self, path, projects, now=time.time):
+    def __init__(self, path, projects, enabled=lambda: True, now=time.time):
         self.path = path
+        self.enabled = enabled  # callable: an experimental feature with a switch
         self.projects = projects  # callable: project ID to its folder's name
         self.now = now
         self.recent = {}
@@ -55,6 +56,15 @@ class Notes:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS note_status(name TEXT, kind TEXT, origin TEXT, project TEXT, "
                 "text TEXT, since INTEGER, until INTEGER, PRIMARY KEY(name, kind, origin, project))"
+            )
+
+    def check(self):
+        """Nobody gets in, agents and administrators, while it is switched off."""
+        if not self.enabled():
+            raise HTTPException(
+                403,
+                "Notes are an experimental feature and are switched off. An administrator can "
+                "switch them on under Settings → Experimental features.",
             )
 
     # What a request names
@@ -163,6 +173,7 @@ class Notes:
         return body["id"]
 
     def remove(self, body):
+        self.check()
         with transaction(self.path) as db:
             if not db.execute("DELETE FROM notes WHERE id=?", (self.number(body),)).rowcount:
                 raise HTTPException(404, "There is no note of that number.")
@@ -194,6 +205,7 @@ class Notes:
 
     def handle(self, body, kind, origin):
         """One request of an agent, whose origin the caller established."""
+        self.check()
         op = body.get("op", "read")
         if op == "projects":
             return dict(projects=self.projects())
@@ -221,5 +233,6 @@ class Notes:
 
     def overview(self, words=""):
         """Everything for the dashboard's page, newest first."""
+        self.check()
         notes, more = self.find(None, words if isinstance(words, str) else "", limit=300)
         return dict(working=self.working(), notes=notes, more=more)

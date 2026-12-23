@@ -278,26 +278,42 @@ test("a machine's Configure dialog holds its port tunnels beside the other servi
   };
   web.run("adminData={}");
   Object.assign(web.run("adminData"), {tunnels, configuration: {general: {tunnel_access: "admin"}}});
-  web.run("integrationEditor")({id: "beta", name: "Beta"}, {kind: "client", desired});
-  const box = web.$("#deviceTunnels");
-  assert.equal(box.hidden, false);
-  assert.equal(box.children[0].textContent, "Port tunnels");
-  const block = box.children[1];
-  const toggle = block.children[0];
-  assert.match(toggle.textContent, /^Port tunnels$/);
-  // Nothing about tunnels is sent while they were not touched.
-  toggle.children[0].checked = true;
-  toggle.children[0].onchange();
+  const field = name => web.$("#integrationForm").elements.namedItem(name);
+  for (const [name, type] of [["commands", "checkbox"], ["folders", "checkbox"], ["tunnels", "checkbox"]]) Object.assign(field(name), {name, type});
+  web.run("integrationEditor")({id: "beta", name: "Beta"}, {kind: "client", desired, folder_service: false});
+  // Folders and port tunnels are switches like the others.
+  assert.deepEqual([field("folders").checked, field("folders").disabled, field("tunnels").checked, field("tunnels").disabled], [false, false, false, false]);
+  assert.equal(web.$("#servicesNote").hidden, true);
+  const ports = web.$("#deviceTunnels").children[0], block = ports.children[1];
+  // Its ports are shown once it is on, and nothing about tunnels is sent before.
+  assert.equal(ports.hidden, true);
+  assert.equal(block.dataset.dirty, undefined);
+  field("tunnels").checked = true;
+  field("tunnels").onchange();
+  assert.equal(ports.hidden, false);
   const takes = block.children.filter(node => node.className === "tunnel-rows")[1];
   takes.children[0].children[0].children[0].checked = true;
   assert.equal(JSON.stringify(block.collect()), JSON.stringify({enabled: true, publish: [], use: [{machine: "alpha", public: 18080, proto: "tcp", local: 18080}]}));
   assert.equal(block.dataset.dirty, "1");
+  // What is sent: folders beside the list an older client is strict about, and the tunnels.
+  field("folders").checked = true;
+  await web.$("#integrationForm").onsubmit({preventDefault() {}});
+  const [config, tunnel] = web.sent.filter(item => item.body).map(item => item.body);
+  assert.equal(config.folders, true);
+  assert.deepEqual([config.settings.folders, config.settings.tunnels, config.settings.commands], [undefined, undefined, true]);
+  assert.equal(tunnel.settings.enabled, true);
   // A computer that is away, or with an older client, cannot be asked.
+  web.sent.length = 0;
+  web.run("adminData").tunnels = tunnels;
   web.run("integrationEditor")({id: "gone", name: "Gone"}, {kind: "client", desired});
-  assert.match(web.$("#deviceTunnels").children[1].textContent, /has to be online with client 0\.16\.0 or newer/);
-  // A new installation has no tunnels to set.
+  assert.deepEqual([field("folders").disabled, field("tunnels").disabled], [true, true]);
+  assert.match(web.$("#servicesNote").textContent, /Folders: update this client.*Port tunnels: the computer has to be online with client 0\.16\.0 or newer/);
+  await web.$("#integrationForm").onsubmit({preventDefault() {}});
+  assert.equal("folders" in web.sent.find(item => item.body).body, false);
+  // A new installation has no ports to set, and both switches.
   web.run("integrationEditor")();
   assert.equal(web.$("#deviceTunnels").hidden, true);
+  assert.deepEqual([field("folders").disabled, field("tunnels").disabled], [false, false]);
 });
 
 test("Clients has a tab for each platform and comes back to the Linux type that was chosen", () => {
@@ -325,6 +341,42 @@ test("Clients has a tab for each platform and comes back to the Linux type that 
   assert.equal(web.$("#integrationsTitle").textContent, "Configure PC");
 });
 
+test("a page that missed a file waits for the server and loads again, but not in circles", async () => {
+  const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const web = page();
+  const heard = {}, kept = new Map();
+  let reloads = 0;
+  web.run("(listen,store,reload)=>{addEventListener=listen;sessionStorage=store;location.reload=reload;}")(
+    (kind, handler, capture) => { if (kind === "error") Object.assign(heard, {handler, capture}); },
+    {getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value)}, () => { reloads++; });
+  web.load("theme.js");
+  // Only a listener that captures hears of a script or a stylesheet.
+  assert.equal(heard.capture, true);
+  heard.handler({target: {tagName: "IMG", src: "/x.png"}});
+  heard.handler({target: undefined});
+  web.wait(1);
+  assert.equal(web.sent.length, 0);
+  web.reply(503);
+  web.reply(200);
+  heard.handler({target: {tagName: "LINK", rel: "stylesheet", href: "/style.css"}});
+  heard.handler({target: {tagName: "SCRIPT", src: "/desktops.js"}});
+  web.wait(1);
+  await settle();
+  assert.equal(reloads, 0);
+  web.wait(1);
+  await settle();
+  assert.deepEqual(web.sent.map(item => item.url), ["/style.css", "/style.css"]);
+  assert.equal(reloads, 1);
+  // Four times in two minutes, then it stays as it is.
+  kept.set("allmachine-loaded-again", JSON.stringify([1, 2, 3, 4].map(() => Date.now())));
+  web.sent.length = 0;
+  web.load("theme.js");
+  heard.handler({target: {tagName: "SCRIPT", src: "/desktops.js"}});
+  web.wait(5);
+  await settle();
+  assert.equal(web.sent.length, 0);
+});
+
 test("a settings form is sent by a button outside it too", async () => {
   const web = page("app.js", "admin.js", "desktops.js", "apps.js", "integrations.js", "settings.js");
   const form = web.$("#generalForm"), save = web.run("el")("button", "Save");
@@ -337,6 +389,13 @@ test("a settings form is sent by a button outside it too", async () => {
   const body = web.sent.find(item => item.body).body;
   assert.equal(body.section, "general");
   assert.equal(body.values.server_name, "Mine");
+  // Each page sends the settings as a whole, with its own part changed.
+  web.run('adminData={configuration:{general:{server_name:"Mine",notes_enabled:false}}}');
+  const notes = web.$("#notesForm");
+  Object.assign(notes.elements.namedItem("notes_enabled"), {name: "notes_enabled", type: "checkbox", checked: true});
+  web.sent.length = 0;
+  await notes.onsubmit({preventDefault() {}, currentTarget: notes, submitter: save});
+  assert.equal(JSON.stringify(web.sent.find(item => item.body).body.values), JSON.stringify({server_name: "Mine", notes_enabled: true}));
 });
 
 test("cloud apps are switched on in Settings, with the desktops that may publish", async () => {

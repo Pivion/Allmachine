@@ -122,6 +122,21 @@ DEVICE_SWITCHES = ("worker", "metrics", "commands", "terminal", "desktop", "auto
 DEVICE_GRANTS = ("remote_config", "remote_updates")
 
 
+# Services that came later. An older client or server refuses a list of settings
+# with one it does not know, so these travel beside the list and not in it.
+LATER_SERVICES = ("folders", "tunnels")
+
+
+def later_services(values, kind):
+    """The later services chosen for a new client. A headless one has no switch for folders."""
+    known = LATER_SERVICES if kind == "client" else ("tunnels",)
+    if not isinstance(values, dict) or not set(values) <= set(known) or any(
+        type(value) is not bool for value in values.values()
+    ):
+        raise ValueError("Check the client's services.")
+    return dict(values)
+
+
 def device_settings(values, kind, *, install=False, grants=None):
     if kind not in ("client", "cli", "temporary") or not isinstance(values, dict):
         raise ValueError("Choose a Linux client.")

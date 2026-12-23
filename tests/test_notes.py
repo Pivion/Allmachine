@@ -15,8 +15,9 @@ from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 
 from allmachine import client, notes, worker
-from allmachine.accounts import Accounts
+from allmachine.accounts import Accounts, transaction
 from allmachine.server import create_app
+from allmachine.sites import DEFAULTS, Sites
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("notes_tool", ROOT / "deploy/container/notes.py")
@@ -36,7 +37,7 @@ class Kept(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path, self.time = Path(tmp.name) / "db.sqlite", 1_800_000_000
         Accounts(self.path, setup_token="example-token")
-        self.notes = notes.Notes(self.path, lambda: PROJECTS, lambda: self.time)
+        self.notes = notes.Notes(self.path, lambda: PROJECTS, now=lambda: self.time)
 
     def ask(self, op, kind="desktop", origin="main", **body):
         return self.notes.handle(dict(body, op=op), kind, origin)
@@ -178,7 +179,7 @@ class WaysIn(unittest.TestCase):
         self.c = self.enterContext(TestClient(self.app, base_url=URL))
         self.post("setup", dict(name="owner", password="test-only-password", token="bootstrap"))
         self.post("storage", dict(op="add", storage=dict(name="Projects", kind="local")))
-        self.said = []
+        self.queue.sites.general["notes_enabled"] = True
 
     def post(self, action, body, status=200, headers=ORIGIN):
         answer = self.c.post("/api/" + action, headers=headers, json=body)
@@ -315,6 +316,60 @@ class WaysIn(unittest.TestCase):
         self.assertIn("cloud desktop main", "\n".join(said))
         with self.assertRaisesRegex(ConnectionError, "separate home"):
             tool.main([], path + "x", said.append, self.project)
+
+    def test_notes_are_off_until_somebody_switches_them_on(self):
+        self.assertIs(DEFAULTS["notes_enabled"], False)
+        self.cli("add", "kept meanwhile")
+        general = dict(self.queue.sites.general)
+        save = lambda on: self.post("configure", dict(section="general", values=dict(general, notes_enabled=on)))  # noqa: E731
+        save(False)
+        for ask in (self.desktop, lambda body: self.machine(body, 403)):
+            for body in (dict(op="read"), dict(op="projects"), dict(op="add", text="x"), dict(op="status", text="x")):
+                try:
+                    said = ask(body)
+                except HTTPException as exc:
+                    said = exc.detail
+                self.assertIn("switched off", said)
+        self.assertEqual(self.c.get("/api/notes").status_code, 403)
+        self.post("notes", dict(op="remove", id=1), 403)
+        self.assertEqual(self.c.get("/notes.html", follow_redirects=False).headers["location"], "/")
+        self.assertIs(self.c.get("/api/state").json()["can_notes"], False)
+        context = self.queue.agents.request(self.queue, dict(action="context"))
+        self.assertIs(context["server"]["notes"], False)
+        save(True)
+        self.assertIn("kept meanwhile", self.cli("search", "meanwhile"))
+        self.assertIs(self.c.get("/api/state").json()["can_notes"], True)
+        self.post("configure", dict(section="general", values=dict(general, notes_enabled="yes")), 400)
+
+    def test_notes_stay_on_where_there_are_some(self):
+        def after(general):
+            with transaction(self.root / "db.sqlite") as db:
+                db.execute("INSERT OR REPLACE INTO preferences VALUES('general',?)", (json.dumps(general),))
+            return Sites(URL, None, self.root / "db.sqlite").general
+
+        self.assertIs(after(dict(server_name="Mine"))["notes_enabled"], False)
+        self.cli("add", "from before the switch")
+        self.assertEqual({k: after(dict(server_name="Mine"))[k] for k in ("notes_enabled", "server_name")}, dict(notes_enabled=True, server_name="Mine"))
+        # Decided once: deleting the last note does not switch it off, and off stays off.
+        self.cli("remove", "1")
+        self.assertIs(Sites(URL, None, self.root / "db.sqlite").general["notes_enabled"], True)
+        self.cli("add", "again")
+        self.assertIs(after(dict(notes_enabled=False))["notes_enabled"], False)
+
+    def test_the_guide_leaves_notes_out_while_they_are_off(self):
+        spec = importlib.util.spec_from_file_location("agent_tool", ROOT / "deploy/container/agent.py")
+        agent = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agent)
+        text = (ROOT / "deploy/container/allmachine/SKILL.md").read_text()
+        with patch.object(agent, "GUIDE", ROOT / "deploy/container/allmachine/SKILL.md"):
+            # Where nobody can tell, or the server is older, the guide is whole.
+            for context in (None, dict(server={}), dict(server=dict(notes=True))):
+                self.assertEqual(agent.guide(context), text)
+            short = agent.guide(dict(server=dict(notes=False)))
+        self.assertNotIn("allmachine notes", short)
+        self.assertEqual(text.count("\n## ") - 1, short.count("\n## "))
+        for part in ("\n## Run something on another machine\n", "\n## Other tools\n", "`allmachine tunnel`"):
+            self.assertIn(part, short)
 
     def test_a_refusal_reaches_a_computer_with_its_reason(self):
         import http.server

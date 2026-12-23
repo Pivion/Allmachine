@@ -1147,6 +1147,33 @@ class ServiceControlsTest(unittest.TestCase):
         w.prefs_save.click()
         self.assertFalse(w.machine["managed"]["grants"]["remote_config"])
 
+    def test_the_logo_is_the_dashboards_and_replaces_the_folder(self):
+        web = Path(linux.__file__).with_name("web")
+        self.assertEqual(linux.LOGO.strip(), (web / "icon.svg").read_text().strip())
+        # The window's own drawing has the colours of the logo where the logo has them.
+        image = linux.app_icon().pixmap(128, 128).toImage()
+        for (x, y), color in (((64, 44), "#f3fff9"), ((64, 100), "#134d44"), ((36, 58), "#90e5c1"), ((36, 82), "#90e5c1")):
+            self.assertEqual(image.pixelColor(x, y).name(), color, (x, y))
+        self.assertEqual(image.pixelColor(1, 1).alpha(), 0)
+        base = self.root / ".local/share/allmachine"
+        entries = [self.root / ".local/share/applications/allmachine.desktop", self.root / ".config/autostart/allmachine.desktop"]
+        for path in (base, *(entry.parent for entry in entries)):
+            path.mkdir(parents=True, exist_ok=True)
+        before = "[Desktop Entry]\nType=Application\nName=Allmachine\nExec=x\nIcon=folder-remote\nTerminal=false\n"
+        entries[0].write_text(before)
+        linux.install_icon(base)
+        self.assertFalse(entries[1].exists())
+        self.assertEqual((base / "allmachine.svg").read_text(), linux.LOGO)
+        after = before.replace("Icon=folder-remote", f"Icon={base}/allmachine.svg\nStartupWMClass=Allmachine")
+        self.assertEqual(entries[0].read_text(), after)
+        # One that somebody gave an icon of their own keeps it.
+        entries[1].write_text(before.replace("folder-remote", "mine"))
+        linux.install_icon(base)
+        self.assertEqual((entries[0].read_text(), "Icon=mine" in entries[1].read_text()), (after, True))
+        script = (web.parent / "download.py").read_text()
+        self.assertNotIn("folder-remote", script)
+        self.assertIn("Icon=$d/allmachine.svg", script)
+
     def test_one_button_saves_all_preferences(self):
         w = self.win
         w.refresh_controls()
@@ -1281,6 +1308,48 @@ class ServiceControlsTest(unittest.TestCase):
         self.assertTrue(w.folders_btn.isChecked())
         w.refresh_controls()
         self.assertEqual(w.indicators["Folders"].text(), "On")
+
+    def test_the_dashboard_and_the_command_switch_folders_and_tunnels(self):
+        w = self.win
+        started, stopped = self.folders()
+        w.auto_mount()
+        w.resume_publications()
+        self.wait(lambda: "Projects" in w.connections and "Mine" in started)
+        self.accept = True
+        w.management.setChecked(True)
+        w.prefs_save.click()
+        told = []
+
+        def poll(answer):
+            def reply(machine, feedback=None, folders=None):
+                told.append(folders)
+                return dict(json.loads(json.dumps(machine["managed"])), **answer)
+
+            with patch.object(client, "device_poll", side_effect=reply):
+                w.next_device_poll = 0
+                w.sync_device()
+                self.wait(lambda: not w.device_polling and not w.pausing)
+
+        asked = len(self.questions)
+        poll(dict(applied=1, folders=False))
+        self.assertEqual((w.folders_btn.isChecked(), w.cfg["folders"], w.tunnels, w.publishers), (False, False, {}, {}))
+        self.assertEqual(set(stopped), {"Projects", "Mine"})
+        self.assertNotIn("folders", w.machine["managed"])
+        started.clear()
+        poll(dict(applied=2, folders=True))
+        self.wait(lambda: "Projects" in w.connections and "Mine" in started)
+        # What it is now is what the dashboard is told, and nobody at this PC was asked.
+        poll({})
+        self.assertEqual((told, len(self.questions)), ([True, False, True], asked))
+        # From a terminal: both services, alone and together with the other settings.
+        with patch.object(client.TunnelShare, "serve", autospec=True, return_value=None):
+            w.local_command(dict(op="services", folders=False, tunnels=True))
+            self.wait(lambda: not w.pausing and w.port_settings["enabled"])
+            self.assertEqual((w.folders_btn.isChecked(), w.ports_btn.isChecked()), (False, True))
+            before = client.desktop_options(w.machine)
+            w.local_command(dict(op="configure", machine="pc", before=before, values=dict(before, timeout=60), services=dict(folders=True, tunnels=False)))
+            self.wait(lambda: not w.pausing and w.cfg["folders"])
+            self.assertEqual((w.timeout.value(), w.port_settings["enabled"]), (60, False))
 
     def test_port_tunnels_are_switched_from_the_tray(self):
         w = self.win

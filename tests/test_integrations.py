@@ -16,8 +16,9 @@ from zipfile import ZipFile
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from allmachine import client, headless, updates
+from allmachine import client, console_menu, headless, updates
 from allmachine.common import DEVICE_SWITCHES
+from allmachine.devices import Devices
 from allmachine.server import create_app
 
 URL = "https://test.example.org"
@@ -65,9 +66,9 @@ class IntegrationTests(unittest.TestCase):
             id="new-machine", name="Build PC", settings=dict(headless.DEFAULTS, **flags)
         )
 
-    def enroll(self, **flags):
+    def enroll(self, kind="cli", **flags):
         setup = self.profile(**flags)
-        headers = self.download(dict(kind="cli", setup=setup))
+        headers = self.download(dict(kind=kind, setup=setup))
         raw = self.browser.get("/api/install", headers=headers)
         self.assertEqual(raw.status_code, 200)
         blob = raw.text.split("<<'ALLMACHINE_PROFILE'\n")[1].splitlines()[0]
@@ -317,6 +318,81 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(
                 self.browser.get("/api/install", headers=headers).status_code, 403
             )
+
+    def test_the_folders_switch_travels_beside_the_settings(self):
+        info = self.enroll(kind="client", remote_config=True)
+        settings = {k: headless.DEFAULTS[k] for k in (*DEVICE_SWITCHES, "timeout")}
+        machine = dict(
+            server=URL, machine=info["id"], token=info["key"],
+            managed=dict(kind="client", settings=settings, applied=0, checked=0,
+                         grants=dict(remote_config=True, remote_updates=False)),
+        )  # fmt: skip
+        seen = []
+
+        def call(portal, action, body):
+            seen.append(body)
+            return self.post(action, body, who=self.browser)
+
+        def known():
+            return self.admin.get("/api/settings").json()["installations"][info["id"]].get("folder_service")
+
+        configure = dict(machine=info["id"], op="configure", settings=settings)
+        with patch.object(client.Portal, "call", call):
+            # An older client says nothing, and cannot be asked. Nor is the strict list any longer.
+            client.device_poll(machine)
+            self.assertIsNone(known())
+            self.assertEqual(set(seen[-1]["settings"]), {*DEVICE_SWITCHES, "timeout"})
+            self.post("device-config", dict(configure, folders=False), 409)
+            # One that has the switch reports it, whatever was asked for before.
+            for on in (True, False, True):
+                self.assertNotIn("folders", client.device_poll(machine, folders=on))
+                self.assertIs(known(), on)
+            self.post("device-config", dict(configure, folders=False))
+            new = client.device_poll(machine, folders=True)
+            self.assertEqual((new["folders"], new["applied"]), (False, 1))
+            # Until it was applied, what the client says does not undo it.
+            self.assertIs(known(), False)
+            machine["managed"]["applied"] = 1
+            client.device_poll(machine, folders=False)
+            self.assertIs(known(), False)
+            # Other settings leave it alone.
+            self.post("device-config", dict(configure, settings=dict(settings, commands=True)))
+            self.assertIs(client.device_poll(machine, folders=False)["folders"], False)
+        # A server that does not know it yet answers without it.
+        reply = dict(revision=2, update=0, desired=settings)
+        with patch.object(client.Portal, "call", return_value=reply):
+            self.assertNotIn("folders", client.device_poll(machine, folders=True))
+
+    def test_a_new_client_can_be_registered_with_every_service(self):
+        for wrong in (dict(folders=1), dict(other=True), []):
+            self.post("install-link", dict(kind="client", setup=dict(self.profile(), services=wrong)), 400)
+        self.post("install-link", dict(kind="cli", setup=dict(self.profile(), services=dict(folders=True))), 400)
+        setup = dict(self.profile(), services=dict(folders=False, tunnels=True))
+        self.post("install-link", dict(kind="client", setup=setup))
+        chosen = Devices(self.app.state.queue, None).options("client", setup)
+        self.assertEqual(chosen["services"], dict(folders=False, tunnels=True))
+        path, target = self.root / "setup.json", self.root / "config/machine.json"
+        path.write_text(json.dumps(dict(chosen, server=URL, code="x")))
+        sent = []
+
+        def call(portal, action, body):
+            sent.append(body)
+            return dict(id=chosen["id"], url=URL, key=KEY)
+
+        with patch.object(client.Portal, "call", call), patch.object(client, "terminal_requirements", return_value=[]), patch("builtins.print") as said:
+            client.provision(path, "client", target, approved=True)
+        self.assertEqual(sent[0]["setup"], chosen)
+        self.assertIn("port tunnels", str(said.call_args_list))
+        self.assertTrue(client.tunnel_settings(target.parent)["enabled"])
+        self.assertIs(json.loads((target.parent / "preferences.json").read_text())["folders"], False)
+        self.assertEqual(json.loads(target.read_text())["managed"]["settings"]["worker"], True)
+
+    def test_the_terminal_menu_lists_the_services_a_client_has(self):
+        services = ["folders", "commands", "terminal", "desktop", "tunnels"]
+        order = [key for key, *_ in console_menu.OPTIONS]
+        self.assertEqual([key for key in order if key in services], services)
+        for key in ("metrics", "autostart", "remote_config"):
+            self.assertGreater(order.index(key), order.index("tunnels"))
 
     def test_dashboard_control_requires_separate_grants(self):
         info = self.enroll(remote_config=True)

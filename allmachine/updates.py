@@ -15,9 +15,16 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.25.1"
+VERSION = "0.26.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.0",
+        (
+            "Folders and port tunnels can be switched with the other services from the dashboard, in allmachine config-menu and with allmachine set.",
+            "The window, tray, taskbar and application menu show the same logo as the dashboard. The taskbar had a folder.",
+        ),
+    ),
     (
         "0.25.1",
         (

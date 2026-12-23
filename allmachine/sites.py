@@ -99,6 +99,8 @@ DEFAULTS = dict(
     tunnel_access="admin",
     agent_commands=True,
     agent_context=True,
+    # Experimental, so somebody has to switch it on.
+    notes_enabled=False,
     client_address="current",
     history_limit=25,
     offline_seconds=20,
@@ -139,6 +141,8 @@ def validate_general(data):
         raise HTTPException(400, "Choose whether to enable agent commands.")
     if type(data["renew_launchers"]) is not bool:
         raise HTTPException(400, "Choose whether to renew Linux client sessions.")
+    if type(data["notes_enabled"]) is not bool:
+        raise HTTPException(400, "Choose whether to switch on notes.")
     if type(data["updates"]) is not bool:
         raise HTTPException(400, "Choose whether to offer client updates.")
     if data["client_address"] not in ("current", "primary"):
@@ -207,6 +211,8 @@ class Sites:
         # Preserve any existing restrictions on agent commands during upgrade.
         if "task_access" in saved:
             saved.setdefault("command_access", saved.pop("task_access"))
+        if "notes_enabled" not in saved:
+            self._keep_notes(saved)
         self.general = {**DEFAULTS, **saved}
         network = stored.get("network", {})
         # A change in the deployment URL is an explicit host-side recovery path.
@@ -215,6 +221,15 @@ class Sites:
                 primary=public_url, aliases=[], lan_enabled=True, lan_http=True
             )
         self.network = network
+
+    def _keep_notes(self, saved):
+        """Notes were on before they became an experimental feature. They stay on
+        where there are some, and that is kept, whatever is deleted later."""
+        with transaction(self.path) as db:
+            there = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").fetchone()
+            if there and db.execute("SELECT 1 FROM notes LIMIT 1").fetchone():
+                saved["notes_enabled"] = True
+                db.execute("INSERT OR REPLACE INTO preferences VALUES ('general',?)", (json.dumps(saved),))
 
     def permits(self, key, user):
         role = self.general[key]

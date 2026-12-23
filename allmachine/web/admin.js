@@ -83,12 +83,13 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!data.proxmox||!config:id==="experimentalPane"?!data.apps||!data.desktops||!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!data.proxmox||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
+  $("#cloudAppsForm").hidden=!data.apps||!data.desktops;
   if(data.apps&&data.desktops)renderCloudAppsSettings(data.apps,data.desktops.items);
   renderTunnels(data.tunnels);
   const network=config.network;
@@ -103,6 +104,7 @@ function renderAdmin(data){
     return link;
   }));
   loadValues("#generalForm",config.general);
+  loadValues("#notesForm",config.general);
   loadValues("#hostForm",data.container);
   if(data.desktops)renderDesktops(data.desktops);
   if(data.graphics)renderGraphics(data.graphics);
@@ -132,7 +134,8 @@ handleForm("#networkForm",values=>{
   values.aliases=values.aliases.split("\n").map(v=>v.trim()).filter(Boolean);
   return configure("network",values);
 });
-handleForm("#generalForm",values=>configure("general",values));
+// The server takes these settings as a whole; the pages show parts of them.
+for(const form of ["#generalForm","#notesForm"])handleForm(form,values=>configure("general",{...adminData?.configuration.general,...values}));
 function editLocation(location){
   editingLocation=location?.name||null;
   $("#locationTitle").textContent=location?"Edit location":"Add location";
@@ -437,8 +440,11 @@ function tunnelMachine(machine,catalog,embedded){
   }
   const dirty=()=>{box.dataset.dirty="1";};
   const enabled=el("input");enabled.type="checkbox";enabled.checked=machine.enabled;enabled.onchange=dirty;
-  const toggle=el("label",undefined,"check");toggle.append(enabled,embedded?"Port tunnels":"Allow port tunnels on this computer");
-  box.append(toggle,el("small","Published ports: a port of this computer, and the public port others see it under."));
+  const toggle=el("label",undefined,"check");toggle.append(enabled,"Allow port tunnels on this computer");
+  // In a client's configuration the switch stands with its other services.
+  box.enabled=enabled;
+  if(!embedded)box.append(toggle);
+  box.append(el("small","Published ports: a port of this computer, and the public port others see it under."));
   const rows=el("div",undefined,"tunnel-rows");
   // The fields are kept here, so saving reads them without searching the page.
   let published=[];

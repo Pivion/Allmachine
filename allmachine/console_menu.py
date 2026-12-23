@@ -2,11 +2,13 @@
 
 import curses
 
+# The services first, in the order of the graphical client's sidebar. A client
+# is shown those it has.
 OPTIONS = (
     (
-        "metrics",
-        "Report resource usage",
-        "Include CPU, memory, disk and operating system details. The machine shows as online either way.",
+        "folders",
+        "Folders",
+        "Connect shared folders and share folders of this PC. What was connected is remembered.",
     ),
     (
         "commands",
@@ -23,6 +25,21 @@ OPTIONS = (
         "terminal_sudo",
         "Allow sudo in terminal",
         "Use this account's Linux privilege policy in the terminal. Agent commands stay restricted. Local setting only.",
+    ),
+    (
+        "desktop",
+        "Remote desktop",
+        "Share this Linux desktop with authorized dashboard users.",
+    ),
+    (
+        "tunnels",
+        "Port tunnels",
+        "Let other computers reach the ports you publish here. Choose them with allmachine tunnels or in the client.",
+    ),
+    (
+        "metrics",
+        "Report resource usage",
+        "Include CPU, memory, disk and operating system details. The machine shows as online either way.",
     ),
     (
         "autostart",
@@ -45,16 +62,7 @@ OPTIONS = (
 
 
 def menu(screen, machine, values):
-    options = tuple(
-        (
-            "desktop",
-            "Remote desktop",
-            "Share this Linux desktop with authorized dashboard users.",
-        )
-        if key == "terminal_sudo" and "terminal_sudo" not in values
-        else (key, name, tip)
-        for key, name, tip in OPTIONS
-    )
+    options = tuple(item for item in OPTIONS if item[0] in values or item[0] in ("save", "cancel"))
     curses.curs_set(0)
     screen.keypad(True)
     pos = 0

@@ -286,16 +286,21 @@ def read_status():
 
 
 def configure(machine, status, changes=None):
+    saved = json.loads(PREFS.read_text()) if PREFS.exists() else {}
+    services = dict(folders=saved.get("folders", True), tunnels=client.tunnel_settings(CONFIG)["enabled"])
     before = client.desktop_options(machine)
+    shown = dict(before, **services)
     if changes is None:
         from .console_menu import edit
 
-        values = edit(machine, before)
+        values = edit(machine, shown)
     else:
-        values = dict(before, **changes)
-    if values is None or values == before:
+        values = dict(shown, **changes)
+    if values is None or values == shown:
         print("No changes.")
         return
+    wanted = {key: values.pop(key) for key in services}
+    switched = {key: on for key, on in wanted.items() if on != services[key]}
     values = device_settings(values, "client", install=True)
     enabled = [
         k
@@ -329,7 +334,11 @@ def configure(machine, status, changes=None):
     if values["desktop"] and not before["desktop"] and client.screen_requirements():
         client.setup_screen(machine["server"])
     if status["running"]:
-        request("configure", machine=machine["machine"], before=before, values=values)
+        if values != before:
+            # Both at once: the client is busy for a while with the first of two.
+            request("configure", machine=machine["machine"], before=before, values=values, services=switched)
+        else:
+            request("services", **switched)
     else:
         if read_status()["running"] or headless.key() != machine:
             raise ValueError("Settings changed. Reopen the menu.")
@@ -341,8 +350,11 @@ def configure(machine, status, changes=None):
             agent_work=values["commands"],
             timeout=values["timeout"],
             worker_metrics=values["metrics"],
+            folders=wanted["folders"],
         )
         client.private_json(PREFS, prefs)
+        if "tunnels" in switched:
+            client.save_tunnel_settings(CONFIG, dict(client.tunnel_settings(CONFIG), enabled=wanted["tunnels"]))
     print("Saved for the graphical client.")
 
 

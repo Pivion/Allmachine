@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.39.3"
+SERVER_VERSION = "0.40.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.40.0",
+        (
+            "Configure on a machine's card, and Clients when it registers a new one, show all services: folders, agent commands, remote terminal, remote desktop and port tunnels. Folders need client 0.26.0.",
+            "Fixed: a dashboard page that loaded while the server restarted could stay without its styles and lists. It loads again by itself now.",
+            "The same logo on every page and on the Allmachine shortcut of cloud desktops, which needs an image update.",
+            "Notes are an experimental feature, switched on under Settings → Experimental features. They stay on where there are notes already.",
+        ),
+    ),
     (
         "0.39.3",
         (

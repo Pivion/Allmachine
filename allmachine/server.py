@@ -384,7 +384,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
     tunnels = Tunnels(sites, queue)
     notes = queue.notes = Notes(
-        db_path, lambda: {key: item["project"] for key, item in queue.project_catalog().items()}
+        db_path,
+        lambda: {key: item["project"] for key, item in queue.project_catalog().items()},
+        lambda: sites.general["notes_enabled"],
     )
     installers = {}
     devices = Devices(queue, accounts)
@@ -978,7 +980,7 @@ rm -f "$f"
                         else [],
                         apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
-                        can_notes=bool(admin and not demo),
+                        can_notes=bool(admin and not demo and notes.enabled()),
                         client_version=VERSION,
                         server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),
@@ -1526,6 +1528,8 @@ rm -f "$f"
             "icon.svg",
         ):
             raise HTTPException(404)
+        if name == "notes.html" and not notes.enabled():
+            return RedirectResponse("/", 303)
         return FileResponse(ASSETS / name)
 
     routes = [Route("/api/{action}", api, methods=["GET", "POST"])]

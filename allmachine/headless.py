@@ -364,7 +364,12 @@ def setting_change(name, text):
 
 
 def configure(machine, changes=None):
-    before = dict(options(machine), terminal_sudo=machine.get("terminal_sudo") is True)
+    before = dict(
+        options(machine),
+        terminal_sudo=machine.get("terminal_sudo") is True,
+        tunnels=client.tunnel_settings(CONFIG)["enabled"],
+    )
+    before.pop("desktop", None)
     if changes is None:
         from .console_menu import edit
 
@@ -374,8 +379,8 @@ def configure(machine, changes=None):
     if values is None or values == before:
         print("No changes.")
         return
-    terminal_sudo = values.pop("terminal_sudo", False)
-    values = device_settings(values, "cli", install=True)
+    terminal_sudo, tunnels = values.pop("terminal_sudo", False), values.pop("tunnels")
+    values = device_settings(dict(values, desktop=False), "cli", install=True)
     requests = [
         k
         for k in (
@@ -420,6 +425,8 @@ def configure(machine, changes=None):
         set_terminal_sudo(machine, terminal_sudo)
     else:
         client.private_json(KEY, machine)
+    if tunnels != before["tunnels"]:
+        client.save_tunnel_settings(CONFIG, dict(client.tunnel_settings(CONFIG), enabled=tunnels))
     print("Saved. A running client will pick up the changes.")
 
 
@@ -1372,11 +1379,13 @@ def parser(*, graphical=False):
     p.add_argument(
         "setting",
         choices=[
+            *(["folders"] if graphical else []),
             "commands",
-            "metrics",
             "timeout",
             "terminal",
             "desktop" if graphical else "terminal_sudo",
+            "tunnels",
+            "metrics",
             "autostart",
             "remote_config",
             "remote_updates",

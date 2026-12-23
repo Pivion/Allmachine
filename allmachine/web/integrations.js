@@ -59,6 +59,10 @@ function integrationControls(){
     "Single use · Valid for 10 minutes while signed in. Run as the intended Linux user. Keep this command private.";
   if(cli)installField("desktop").checked=false;
   $("#guiOnly").hidden=cli;
+  // A headless client has no switch for folders, and a temporary one neither has nor
+  // may have the later services.
+  $("#foldersRow").hidden=cli||temporary;
+  $("#tunnelsRow").hidden=temporary;
   $("#startupLabel").textContent=cli?"Start with systemd user services":windows?"Start when signing in to Windows":"Start at desktop login";
   $("#machineSettings").hidden=editing||!admin;
   $("#copyInstall").hidden=!secure;
@@ -80,17 +84,35 @@ function integrationEditor(machine,device){
   // Port tunnels sit with the machine's other services. They are the
   // computer's own settings, changed by asking it while it is connected.
   deviceTunnels=null;
-  const tunnelBox=$("#deviceTunnels");
+  const tunnelBox=$("#deviceTunnels"),missing=[];
   tunnelBox.hidden=!device;
+  const folders=installField("folders"),tunnels=installField("tunnels");
+  folders.disabled=tunnels.disabled=false;
+  tunnels.onchange=null;
   if(device){
+    // An older client does not say whether its folders are on.
+    folders.disabled=typeof device.folder_service!=="boolean";
+    folders.checked=device.folder_service!==false;
+    if(folders.disabled&&device.kind!=="cli")missing.push("Folders: update this client to switch them from here.");
     const known=adminData.tunnels?.machines.find(item=>item.name===machine.id);
     if(known?.known&&known.remote){
       deviceTunnels=tunnelMachine(known,adminData.tunnels.catalog||[],true);
-      tunnelBox.replaceChildren(el("h3","Port tunnels"),deviceTunnels);
+      // Its switch stands with the other services, its ports below.
+      tunnels.checked=deviceTunnels.enabled.checked;
+      const ports=el("div");
+      ports.append(el("h3","Tunnel ports"),deviceTunnels);
+      tunnels.onchange=()=>{deviceTunnels.enabled.checked=tunnels.checked;deviceTunnels.dataset.dirty="1";ports.hidden=!tunnels.checked;};
+      ports.hidden=!tunnels.checked;
+      tunnelBox.replaceChildren(ports);
     }else{
-      tunnelBox.replaceChildren(el("h3","Port tunnels"),el("small",!adminData.configuration.general.tunnel_access||adminData.configuration.general.tunnel_access==="off"?"Port tunnels are switched off for this server under Settings → General.":"Not available right now: the computer has to be online with client 0.16.0 or newer."));
+      tunnels.disabled=true;
+      tunnels.checked=!!known?.enabled;
+      tunnelBox.hidden=true;
+      missing.push("Port tunnels: "+(!adminData.configuration.general.tunnel_access||adminData.configuration.general.tunnel_access==="off"?"switched off for this server under Settings → General.":"the computer has to be online with client 0.16.0 or newer."));
     }
   }
+  $("#servicesNote").textContent=missing.join(" ");
+  $("#servicesNote").hidden=!missing.length;
   integrationControls();
   integrationDialog.showModal();
 }
@@ -109,13 +131,13 @@ integrationForm.oninput=clearInstaller;
 integrationForm.onsubmit=async event=>{
   event.preventDefault();
   const serial=++installSerial;
-  const {id,name,hours,remote_config,remote_updates,...services}=formValues(integrationForm);
+  const {id,name,hours,remote_config,remote_updates,folders,tunnels,...services}=formValues(integrationForm);
   const note=$("#integrationNotice");
   note.hidden=true;
   $("#copyInstall").disabled=true;
   try{
     if(editingDevice){
-      await request("device-config",{machine:editingDevice.id,op:"configure",settings:services});
+      await request("device-config",{machine:editingDevice.id,op:"configure",settings:services,...(installField("folders").disabled?{}:{folders})});
       if(deviceTunnels?.dataset.dirty)adminData.tunnels=await request("tunnel-config",{machine:editingDevice.id,settings:deviceTunnels.collect()});
       integrationDialog.close();
       await settings("Saved. Waiting for the client to apply changes.");
@@ -123,7 +145,7 @@ integrationForm.onsubmit=async event=>{
     }
     const {metrics,commands,terminal,desktop,timeout}=services;
     const setup=installKind==="temporary"?{name,hours:Number(hours),settings:{metrics,commands,terminal,desktop,timeout}}:
-      $("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates}}:undefined;
+      $("#configureInstall").checked?{id,name,settings:{...services,remote_config,remote_updates},services:installKind==="cli"?{tunnels}:{folders,tunnels}}:undefined;
     const link=await request("install-link",{kind:installKind,setup});
     if(serial!==installSerial||!integrationDialog.open)return;
     const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";

@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException
 
 from . import registry
 from .accounts import digest, transaction
-from .common import DEVICE_SWITCHES, device_settings, label
+from .common import DEVICE_SWITCHES, device_settings, label, later_services
 
 # A temporary machine registers for at most this long.
 TEMPORARY_HOURS = 168
@@ -79,7 +79,7 @@ class Devices:
     def options(self, kind, data):
         if kind == "temporary":
             return self.temporary(data)
-        if not isinstance(data, dict) or set(data) != {"id", "name", "settings"}:
+        if not isinstance(data, dict) or set(data) - {"services"} != {"id", "name", "settings"}:
             raise HTTPException(400, "Check the installation settings.")
         key = data["id"]
         if (
@@ -97,9 +97,11 @@ class Devices:
             )
         try:
             values = device_settings(data["settings"], kind, install=True)
+            later = later_services(data.get("services", {}), kind)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return dict(id=key, name=data["name"], kind=kind, settings=values)
+        chosen = dict(id=key, name=data["name"], kind=kind, settings=values)
+        return dict(chosen, services=later) if later else chosen
 
     def issue(self, setup, origin, session):
         now = time.monotonic()
@@ -380,6 +382,10 @@ class Devices:
                     info["update"] = info["checked"]
                 if info["revision"] == info["applied"]:
                     info["desired"] = settings
+                    # Whether folders are on there. An older client does not say.
+                    info.pop("folder_service", None)
+                    if type(body.get("folders")) is bool:
+                        info["folder_service"] = body["folders"]
                 pending = info["update"] > info["checked"]
                 if not pending:
                     info.pop("update_status", None)
@@ -393,6 +399,7 @@ class Devices:
                 self.save(db, key, info)
                 return dict(
                     desired=info["desired"],
+                    folders=info.get("folder_service"),
                     revision=info["revision"],
                     update=info["update"] if self.queue.sites.general["updates"] else 0,
                     restart_folders=info.get("restart_folders", False),
@@ -417,6 +424,10 @@ class Devices:
                     )
                 except ValueError as exc:
                     raise HTTPException(400, str(exc)) from exc
+                if type(body.get("folders")) is bool:
+                    if "folder_service" not in info:
+                        raise HTTPException(409, "Update this client to switch its folders from here.")
+                    info["folder_service"] = body["folders"]
                 info["revision"] += 1
             else:
                 raise HTTPException(400, "Unknown client operation.")

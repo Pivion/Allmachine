@@ -170,23 +170,60 @@ def choose(title, question):
     )
 
 
+# The logo of the dashboard (web/icon.svg), for the application menu and the taskbar.
+LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>
+"""
+
+
 def app_icon():
-    pix = G.QPixmap(64, 64)
-    pix.fill(C.Qt.transparent)
-    painter = G.QPainter(pix)
-    painter.setRenderHint(G.QPainter.Antialiasing)
-    painter.setPen(C.Qt.NoPen)
-    painter.setBrush(G.QColor("#155d4d"))
-    painter.drawRoundedRect(1, 1, 62, 62, 16, 16)
-    painter.setPen(
-        G.QPen(G.QColor("#9ae7c7"), 5, C.Qt.SolidLine, C.Qt.RoundCap, C.Qt.RoundJoin)
-    )
-    for y in (22, 34, 46):
-        painter.drawPolyline(
-            G.QPolygon([C.QPoint(13, y), C.QPoint(32, y - 10), C.QPoint(51, y)])
-        )
-    painter.end()
-    return G.QIcon(pix)
+    """The same logo for the window and the tray, drawn without Qt's SVG module."""
+
+    def line(*points):
+        return G.QPolygonF([C.QPointF(x, y) for x, y in points])
+
+    icon = G.QIcon()
+    for size in (16, 22, 24, 32, 48, 64, 128, 256):
+        pix = G.QPixmap(size, size)
+        pix.fill(C.Qt.transparent)
+        painter = G.QPainter(pix)
+        painter.setRenderHint(G.QPainter.Antialiasing)
+        painter.scale(size / 32, size / 32)
+        painter.setPen(C.Qt.NoPen)
+        painter.setBrush(G.QColor("#134d44"))
+        painter.drawRoundedRect(C.QRectF(0, 0, 32, 32), 9, 9)
+        painter.setBrush(C.Qt.NoBrush)
+        painter.setPen(G.QPen(G.QColor("#90e5c1"), 2.6, C.Qt.SolidLine, C.Qt.FlatCap, C.Qt.MiterJoin))
+        for y in (17, 23):
+            painter.drawPolyline(line((6, y), (16, y - 6), (26, y)))
+        # The top lies over the first line.
+        painter.setPen(C.Qt.NoPen)
+        painter.setBrush(G.QColor("#f3fff9"))
+        painter.drawPolygon(line((6, 11), (16, 5), (26, 11), (16, 17)))
+        painter.end()
+        icon.addPixmap(pix)
+    return icon
+
+
+def install_icon(base):
+    """Put the logo beside the client and have the menu entry use it.
+
+    The taskbar takes the icon from that entry. Those written before had a folder.
+    """
+    path = base / "allmachine.svg"
+    if not path.is_file() or path.read_text() != LOGO:
+        path.write_text(LOGO)
+    home = Path.home()
+    for entry in (
+        home / ".local/share/applications/allmachine.desktop",
+        home / ".config/autostart/allmachine.desktop",
+    ):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        lines = entry.read_text().splitlines()
+        if "Icon=folder-remote" in lines:
+            at = lines.index("Icon=folder-remote")
+            lines[at : at + 1] = [f"Icon={path}", "StartupWMClass=Allmachine"]
+            entry.write_text("\n".join(lines) + "\n")
 
 
 def install_command():
@@ -194,6 +231,10 @@ def install_command():
     import tempfile
 
     base = Path(__file__).resolve().parents[1]
+    try:
+        install_icon(base)
+    except (OSError, ValueError):
+        pass  # The command matters more than a picture.
     command = base / "allmachine-cli.pyz"
     archive = globals().get("COMMAND_ARCHIVE")
     if not archive:
@@ -391,7 +432,9 @@ class Window(W.QWidget if W else object):
         nav = W.QVBoxLayout(sidebar)
         nav.setContentsMargins(16, 24, 16, 18)
         nav.setSpacing(4)
-        nav.addWidget(text(" Allmachine", "brand"))
+        logo = W.QLabel()
+        logo.setPixmap(app_icon().pixmap(30, 30))
+        nav.addLayout(row(logo, (text("Allmachine", "brand"), 1)))
         self.route_label = text("  Disconnected", "subtle")
         nav.addWidget(self.route_label)
         nav.addSpacing(16)
@@ -2098,24 +2141,38 @@ class Window(W.QWidget if W else object):
         """Whether folders may be connected and shared here. Local ones open anyway."""
         return self.cfg.get("mode") != "browser" and self.cfg.get("folders", True)
 
+    def switch_services(self, wanted):
+        """Folders and port tunnels as asked for; what is not named stays."""
+        folders, tunnels = wanted.get("folders"), wanted.get("tunnels")
+        if type(tunnels) is bool and tunnels != self.port_settings["enabled"]:
+            self.use_ports(dict(self.port_settings, enabled=tunnels))
+        if type(folders) is bool and folders != self.cfg.get("folders", True):
+            self.switch_folders(folders)
+
+    def switch_folders(self, enabled):
+        self.cfg["folders"] = enabled
+        self.folders_btn.setChecked(enabled)
+        self.save()
+        if enabled:
+            self.auto_mount()
+            self.resume_publications()
+            self.last_sync = 0  # Those set in the dashboard come with it.
+        else:
+            self.disconnect_folders()
+        self.refresh_places()
+
     def toggle_folders(self, enabled):
         # Shown as changed only once it is: disconnecting asks first.
         self.folders_btn.setChecked(not enabled)
 
         def change(resume):
             try:
-                self.cfg["folders"] = enabled
-                self.folders_btn.setChecked(enabled)
-                self.save()
-                if enabled:
-                    self.auto_mount()
-                    self.resume_publications()
-                    self.last_sync = 0  # Those set in the dashboard come with it.
-                    self.report("Folders are on. Connected and shared folders come back.")
-                else:
-                    self.disconnect_folders()
-                    self.report("Folders are off. What was connected and shared is remembered.")
-                self.refresh_places()
+                self.switch_folders(enabled)
+                self.report(
+                    "Folders are on. Connected and shared folders come back."
+                    if enabled
+                    else "Folders are off. What was connected and shared is remembered."
+                )
             finally:
                 resume()
                 self.refresh_controls()
@@ -2352,19 +2409,33 @@ class Window(W.QWidget if W else object):
                 self.save_worker_choices()
                 self.load_management()
                 self.next_device_poll = 0
+                self.switch_services(request.get("services", {}))
                 self.refresh_controls()
                 self.start_services()
                 self.report("Settings applied from the local CLI.")
 
             self.pause_for(
                 apply,
-                worker=any(
+                worker=request.get("services", {}).get("folders") is False
+                or any(
                     values[k] != previous[k]
                     for k in ("worker", "commands", "timeout", "metrics")
                 ),
                 desktop=values["desktop"] != previous["desktop"],
                 terminal=values["terminal"] != previous["terminal"],
             )
+            return
+        if op == "services":
+            # From allmachine config-menu or set, which asked already.
+            def change(resume):
+                try:
+                    self.switch_services(request)
+                    self.report("Services changed from the local CLI.")
+                finally:
+                    resume()
+                    self.refresh_controls()
+
+            self.pause_for(change, worker=request.get("folders") is False)
             return
         if op == "login":
             if (
@@ -2996,11 +3067,16 @@ class Window(W.QWidget if W else object):
 
     def save_ports(self, *_):
         try:
-            saved = client.save_tunnel_settings(self.path.parent, self.read_ports())
+            wanted = self.read_ports()
+            self.use_ports(wanted)
         except (ValueError, OSError) as exc:
             self.ports_btn.setChecked(self.port_settings["enabled"])
             self.failed(exc)
             return
+        self.report("Port tunnels saved.")
+
+    def use_ports(self, wanted):
+        saved = client.save_tunnel_settings(self.path.parent, wanted)
         self.port_settings = saved
         self.fill_ports()
         if self.port_share:
@@ -3008,7 +3084,6 @@ class Window(W.QWidget if W else object):
         self.resume_ports()
         if not self.ports_wanted():
             self.pause_ports()
-        self.report("Port tunnels saved.")
         self.refresh_controls()
 
     def ports_wanted(self):
@@ -3210,7 +3285,9 @@ class Window(W.QWidget if W else object):
         snapshot = json.loads(json.dumps(self.machine))
 
         def check():
-            new = client.device_poll(snapshot, feedback=self.update_feedback)
+            new = client.device_poll(
+                snapshot, feedback=self.update_feedback, folders=self.cfg.get("folders", True)
+            )
             if new["applied"] != state["applied"] and grants["remote_config"]:
                 desired = new["settings"]
                 if desired["terminal"] and not state["settings"]["terminal"]:
@@ -3255,6 +3332,9 @@ class Window(W.QWidget if W else object):
                 return
             new, update = result
             new.pop("report_once", None)
+            folders = new.pop("folders", None)
+            if folders == self.cfg.get("folders", True):
+                folders = None
             restart_folders = new.pop("restart_folders", False)
             if update:
                 reason = None
@@ -3305,6 +3385,8 @@ class Window(W.QWidget if W else object):
                 self.cfg["agent_work"] = values["commands"]
                 self.save_worker_choices()
                 self.load_management()
+                if folders is not None:
+                    self.switch_folders(folders)
                 self.refresh_controls()
                 if update:
                     request_id = new["checked"]
@@ -3325,6 +3407,7 @@ class Window(W.QWidget if W else object):
             self.pause_for(
                 apply,
                 worker=bool(update)
+                or folders is False
                 or any(
                     values[k] != previous[k]
                     for k in ("worker", "commands", "metrics", "timeout")

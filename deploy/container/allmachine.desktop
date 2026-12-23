@@ -2,6 +2,6 @@
 Type=Application
 Name=Allmachine
 Exec=/usr/local/bin/allmachine-launcher
-Icon=applications-development
+Icon=/usr/share/pixmaps/allmachine.png
 Terminal=false
 Categories=Development;

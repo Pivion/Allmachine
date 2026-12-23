@@ -1854,7 +1854,7 @@ def provision(path, kind, target, prepare=None, approved=False):
     approved means whoever started this already agreed on the command line,
     as when a server registers a virtual machine it has just created.
     """
-    from .common import device_settings
+    from .common import device_settings, later_services
 
     if not WINDOWS and os.geteuid() == 0:
         raise ValueError("Install and run Allmachine as an unprivileged user.")
@@ -1868,6 +1868,7 @@ def provision(path, kind, target, prepare=None, approved=False):
     if data["kind"] != kind or not label(data["id"]) or not label(data["name"]):
         raise ValueError("Invalid machine profile.")
     use = device_settings(data["settings"], kind, install=True)
+    later = later_services(data.get("services", {}), kind)
     enabled = [
         name
         for name in (
@@ -1882,6 +1883,7 @@ def provision(path, kind, target, prepare=None, approved=False):
         )
         if use[name]
     ]
+    enabled += [name for name, on in (("folders", later.get("folders")), ("port tunnels", later.get("tunnels"))) if on]
     print(f"Register {data['name']} ({data['id']}) with {server}", flush=True)
     print("Enabled: " + (", ".join(enabled) or "registration only"), flush=True)
     print(
@@ -1908,7 +1910,7 @@ def provision(path, kind, target, prepare=None, approved=False):
         )
     if approved:
         print("Approved on the command line.", flush=True)
-    elif any(
+    elif later.get("tunnels") or any(
         use[k]
         for k in (
             "terminal",
@@ -1956,10 +1958,22 @@ def provision(path, kind, target, prepare=None, approved=False):
         managed=dict(kind=kind, grants=use, settings=active, applied=0, checked=0),
     )
     private_json(target, machine)
+    if later.get("tunnels"):
+        # On, with nothing published yet: which ports is decided afterwards.
+        save_tunnel_settings(target.parent, dict(tunnel_settings(target.parent), enabled=True))
+    if "folders" in later:
+        preferences = target.parent / "preferences.json"
+        saved = json.loads(preferences.read_text()) if preferences.is_file() else {}
+        private_json(preferences, dict(saved, folders=later["folders"]))
     return machine
 
 
-def device_poll(machine, *, feedback=None):
+def device_poll(machine, *, feedback=None, folders=None):
+    """Report this client's settings and fetch what the dashboard asks for.
+
+    folders says whether folders are on, where the client has that switch. The
+    answer has folders only where the dashboard changed the settings.
+    """
     from .common import device_settings
 
     state = machine["managed"]
@@ -1974,6 +1988,7 @@ def device_poll(machine, *, feedback=None):
             checked=state["checked"],
             kind=state["kind"],
             settings=state["settings"],
+            folders=folders,
             remote_config=bool(grants["remote_config"]),
             remote_updates=bool(grants["remote_updates"]),
             update_request=feedback[0] if feedback else None,
@@ -1984,6 +1999,8 @@ def device_poll(machine, *, feedback=None):
     if grants["remote_config"] and reply["revision"] > state["applied"]:
         settings = device_settings(reply["desired"], state["kind"], grants=grants)
         new.update(settings=settings, applied=reply["revision"])
+        if type(folders) is bool and type(reply.get("folders")) is bool:
+            new["folders"] = reply["folders"]
     if grants["remote_updates"] and reply["update"] > state["checked"]:
         new["checked"] = reply["update"]
         if reply.get("restart_folders") is True:

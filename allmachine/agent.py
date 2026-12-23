@@ -230,6 +230,7 @@ class AgentJobs:
                 command_access=settings["command_access"],
                 shares=settings["share_access"],
                 updates=settings["updates"],
+                notes=settings["notes_enabled"],
             ),
             storage=[
                 dict(

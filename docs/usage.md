@@ -47,7 +47,7 @@ Each card is a registered computer. The server itself is not listed here; the pa
 
 - **Terminal** opens a browser shell on that machine. **Remote desktop** opens its screen. Both are greyed out when the machine has not enabled them or someone else is connected; hover for the reason.
 - On a phone or tablet the remote desktop opens in **Trackpad** mode: drag to move the pointer, tap to click, hold (or double-tap and keep the finger down) to drag, use two fingers to scroll and tap with two fingers to right-click. The Trackpad button switches back to direct touch, and the choice is remembered on that device.
-- The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**.
+- The **⋯** menu is for administrators: **Edit** the display name and screen link, **Rotate key**, **Remove**, and, when the machine has granted it, **Configure**, **Folders** and **Request update**. **Configure** switches its services: folders, agent commands, the remote terminal, the remote desktop and port tunnels. Switching folders from here needs client 0.26.0 or newer, and a headless client has no such switch.
 
 Machines are not added here. Open **Clients**, choose the **Linux** or **Windows** tab, on Linux also **Wayland or Xorg** or **Headless**, and run the install command on the computer, or register it under **Preferences → Registration** in its client.
 
@@ -77,7 +77,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 **Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations such as Proxmox, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
 
-**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. **Cloud apps** are there: switch them on and tick the cloud desktops whose agents may publish small web apps. The apps themselves then appear on the home page under **Cloud apps**, where you start, open and manage them. Switching cloud apps off stops all of them.
+**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. The apps themselves then appear on the home page under **Cloud apps**, where you start, open and manage them. Switching cloud apps off stops all of them.
 
 ## The Linux client
 
@@ -126,7 +126,7 @@ On a graphical install, `restart` and `quit` accept `--yes` to skip the confirma
 
 | Command | Effect |
 | --- | --- |
-| `allmachine config-menu` | Edit settings with the arrow keys. |
+| `allmachine config-menu` | Edit settings with the arrow keys: the services this client has, and how it starts and reports. |
 | `allmachine set SETTING VALUE` | Change one setting, for example `allmachine set commands on` or `allmachine set timeout 0`. |
 | `allmachine terminal-sudo enable\|disable\|status` | Headless only. Allow the account's normal sudo rules in the remote terminal. |
 
@@ -189,6 +189,8 @@ Add `--json` before the action for machine-readable output. A command that is no
 
 ## Notes
 
+> **Experimental.** Notes are not finished: they can change or go away. They are off until an administrator switches them on under **Settings → Experimental features → Notes**. Where there were notes before server 0.40.0, they stay on. While they are off, `allmachine notes` is refused everywhere and the **Notes** button is hidden. What was written is kept.
+
 Agents can share what they know and what they are doing. A **note** is a short text about a project, one file or everything, such as why something is built the way it is or how to run the tests. A **status** is one line about what an agent does now, and ends by itself after half an hour. Claude Code, Codex and Hermes can all use them, in cloud desktops and on registered computers, so an agent need not find out again what another one knew.
 
 ```sh
@@ -250,7 +252,7 @@ Port 8080 is used inside every cloud desktop, so choose another number with `--l
 
 ### From the dashboard
 
-**Configure** on a machine's card has **Port tunnels** beside the machine's other services, and **Settings → General → Port tunnels by computer** shows what every connected computer publishes and takes. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open port tunnels** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. **Port tunnels** in the same pane switches the function off for the whole server. A machine's card shows what it publishes.
+**Configure** on a machine's card has **Port tunnels** with the machine's other services, and its ports below once it is on, and **Settings → General → Port tunnels by computer** shows what every connected computer publishes and takes. Where **remote configuration** was allowed on a computer, an administrator can change all of it in either place: switch tunnels on, publish ports, and tick the ports of other computers it should take. The change is made by asking the computer, which checks the permission itself; a computer that did not allow remote configuration is shown read-only. **Open port tunnels** lists every tunnel and closes those opened by a command; a tunnel a computer takes is ended by unticking it. **Port tunnels** in the same pane switches the function off for the whole server. A machine's card shows what it publishes.
 
 A temporary machine has no tunnels. UDP travels inside the same connection as everything else, so it arrives in order and late rather than lost: fine for name lookups or a status protocol, not a replacement for a direct connection where delay matters.
 

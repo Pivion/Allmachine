@@ -57,6 +57,7 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
     install -m755 container/tunnel.py /usr/local/bin/allmachine-tunnel && \
     install -m755 container/notes.py /usr/local/bin/allmachine-notes && \
     install -m755 container/app.py /usr/local/bin/allmachine-app && \
+    install -Dm644 container/allmachine.png /usr/share/pixmaps/allmachine.png && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
     install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

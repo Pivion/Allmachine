@@ -466,6 +466,12 @@ async function refresh(){
     const data=await request("state");
     if(!data) return;
     if(banners["#error"]?.text===RETRYING) showError("");
+    // theme.js looks after the other files of the page, and here it is missing itself.
+    if(!window.loadAgain&&!sessionStorage.getItem("allmachine-no-theme")&&(await fetch("/theme.js",{cache:"no-store"})).ok){
+      sessionStorage.setItem("allmachine-no-theme","1");
+      location.reload();
+      return;
+    }
     current=data;
     const desired=new URLSearchParams(location.search).get("desktop");
     if(desired){

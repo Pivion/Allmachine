@@ -45,7 +45,7 @@
 <main id="preferences" hidden>
   <div class="settingHead">
     <h1>Settings</h1>
-    <button id="back">Back to projects</button>
+    <button id="back">Back to the dashboard</button>
   </div>
   <nav id="sections" aria-label="Settings sections">
     <button data-panel="webPane">Web access</button>
@@ -250,6 +250,12 @@
   <section class="pane" id="experimentalPane" hidden>
     <h2>Experimental features</h2>
     <p>Not finished yet, and off unless you switch them on. They can change or go away.</p>
+    <form id="notesForm" class="group fields">
+      <h3 class="wide">Notes</h3>
+      <label class="wide check"><input name="notes_enabled" type="checkbox">Switch on notes</label>
+      <small class="wide">Agents in cloud desktops and on registered computers share what they know about a project, and what they are doing now, with <code>allmachine notes</code>. You read and delete them under Notes at the top. While this is off, nobody can read or write them. Existing notes are kept.</small>
+      <button class="primary">Save notes</button>
+    </form>
     <form id="cloudAppsForm" class="group fields">
       <h3 class="wide">Cloud apps</h3>
       <label class="wide check"><input name="enabled" type="checkbox">Switch on cloud apps</label>
@@ -423,16 +429,22 @@
         </select></label>
       </div>
       <h3>Services</h3>
-      <div class="install-grid">
+      <div class="install-grid" id="serviceSwitches">
         <input name="worker" type="checkbox" checked hidden>
-        <label class="check"><input name="metrics" type="checkbox" checked>Report resource usage</label>
-        <label class="check"><input name="commands" type="checkbox">Allow agent commands</label>
+        <label class="check" id="foldersRow"><input name="folders" type="checkbox" checked>Folders</label>
+        <label class="check"><input name="commands" type="checkbox">Agent commands</label>
         <label class="check" id="terminalRow"><input name="terminal" type="checkbox">Remote terminal</label>
         <label class="check" id="guiOnly"><input name="desktop" type="checkbox">Remote desktop</label>
-        <label class="check" id="startupRow"><input name="autostart" type="checkbox"><span id="startupLabel">Start at login</span></label>
+        <label class="check" id="tunnelsRow"><input name="tunnels" type="checkbox">Port tunnels</label>
       </div>
+      <small id="servicesNote" hidden></small>
       <label class="limit-line">Command time limit<input name="timeout" value="1800" type="number" min="0" max="86400" required><small>seconds · 0 = no limit</small></label>
       <div id="deviceTunnels" hidden></div>
+      <h3>Client</h3>
+      <div class="install-grid">
+        <label class="check"><input name="metrics" type="checkbox" checked>Report resource usage</label>
+        <label class="check" id="startupRow"><input name="autostart" type="checkbox"><span id="startupLabel">Start at login</span></label>
+      </div>
       <div id="permissionsInstall">
         <h3>Dashboard permissions</h3>
         <div class="install-grid">

@@ -458,7 +458,8 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .tunnel-machine h4{margin:0}
 .tunnel-rows{display:grid;gap:6px}
 .tunnel-rows .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.tunnel-machine button{justify-self:start}
+.tunnel-machine button,#deviceTunnels button{justify-self:start}
+#deviceTunnels select{width:auto}
 /* A link beside buttons: the shared rule for buttons and links gives it their look and size. */
 header a.button{display:inline-block}
 .notes-page{max-width:860px;margin:28px auto;padding:0 4%}

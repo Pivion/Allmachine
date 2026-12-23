@@ -15,7 +15,7 @@ async function cloudAppRequest(body,message){
   return reply;
 }
 // One dialog for three things: the switch, a choice of desktops and deletion.
-function cloudAppAsk({title,note,confirm,enabled,desktops,chosen,name,save}){
+function cloudAppAsk({title,note,confirm,enabled,desktops,label,chosen,name,save}){
   $("#cloudAppTitle").textContent=title;
   $("#cloudAppNote").textContent=note;
   $("#cloudAppConfirm").textContent=confirm;
@@ -33,6 +33,8 @@ function cloudAppAsk({title,note,confirm,enabled,desktops,chosen,name,save}){
     label.append(box,desktop.name);
     return {box,label};
   });
+  $("#cloudAppDesktopsLabel").hidden=!boxes.length;
+  $("#cloudAppDesktopsLabel").textContent=label||"";
   $("#cloudAppDesktops").replaceChildren(...boxes.map(item=>item.label));
   cloudAppSave=()=>save({enabled:$("#cloudAppEnabled").checked,desktops:boxes.filter(item=>item.box.checked).map(item=>item.box.value),name:$("#cloudAppName").value});
   cloudAppDialog.showModal();
@@ -48,7 +50,7 @@ $("#cloudAppForm").onsubmit=async event=>{
 $("#cloudAppsSetup").onclick=()=>cloudAppAsk({
   title:"Cloud apps",
   note:"Agents in the desktops you tick can publish small web apps with allmachine app. Each app runs in a container of its own, without network access and without your files. A new app does not run until you start it here. Switching this off stops all of them.",
-  confirm:"Save",enabled:adminData.apps.enabled,desktops:adminData.desktops.items,chosen:adminData.apps.publishers,
+  confirm:"Save",label:"Desktops that may publish",enabled:adminData.apps.enabled,desktops:adminData.desktops.items,chosen:adminData.apps.publishers,
   save:({enabled,desktops})=>cloudAppRequest({op:"configure",enabled,publishers:desktops},"Cloud apps saved.")
 });
 function cloudAppCard(app,desktops){
@@ -65,7 +67,7 @@ function cloudAppCard(app,desktops){
   if(app.apis.length)menu.push(act("Who may use its functions",()=>cloudAppAsk({
     title:"Functions of "+app.name,
     note:"Agents in the desktops you tick can call: "+app.apis.map(item=>item.name).join(", ")+". Whatever this app was allowed to do, they can then have it do. The desktop that published it always can.",
-    confirm:"Save",desktops:desktops.filter(desktop=>desktop.id!==app.publisher),chosen:app.callers,
+    confirm:"Save",label:"Desktops that may call them",desktops:desktops.filter(desktop=>desktop.id!==app.publisher),chosen:app.callers,
     save:({desktops})=>cloudAppRequest({op:"callers",id:app.id,desktops})
   })));
   menu.push(act("Delete",()=>cloudAppAsk({

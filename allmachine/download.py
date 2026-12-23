@@ -587,7 +587,7 @@ function Start-TemporaryMachine {{
         $url = '{runtime["url"]}'
         if (-not $url) {{ return $null }}
         try {{
-            Write-Host 'Fetching what this session needs into its own folder. About 50 MB.'
+            Write-Host 'Fetching what this session needs into its own folder. About 60 MB.'
             $zip = Join-Path $work 'runtime.zip'
             Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
             if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne '{runtime["sha256"]}') {{ throw 'This is not the published file.' }}

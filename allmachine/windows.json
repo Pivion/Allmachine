@@ -1,4 +1,10 @@
 {
-  "runtime": null,
-  "setup": null
+  "runtime": {
+    "url": "https://github.com/Pivion/Allmachine/releases/download/windows-runtime-1/allmachine-windows-runtime-1.zip",
+    "sha256": "7899067d7a6c9fa72adad733d8fbe5526e523b6a0beda1d1c1889f23747ec886"
+  },
+  "setup": {
+    "url": "https://github.com/Pivion/Allmachine/releases/download/windows-runtime-1/allmachine-windows-setup-1.exe",
+    "sha256": "b47720641f02ccdbd6cacf8b2f4cc415193ad2b586d8e5d6c4b51c3171134801"
+  }
 }

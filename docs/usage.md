@@ -67,7 +67,7 @@ Whoever runs that line in a terminal on the computer, on Windows in a PowerShell
 
 - **Nothing is installed.** The client runs from a temporary folder that is removed at the end. No program, service, key or setting is left in the home folder, and it does not start again by itself.
 - **No way into Allmachine.** The computer gets a machine key, not an account: it cannot open the dashboard, cloud desktops, projects or other machines. It shares and mounts no folders.
-- **On Windows it needs nothing.** It fetches about 50 MB into its temporary folder, or uses Python 3.11 or newer if the computer has it and the download fails. Programs that were started through it end with it.
+- **On Windows it needs nothing.** It fetches about 60 MB into its temporary folder, or uses Python 3.11 or newer if the computer has it and the download fails. Programs that were started through it end with it.
 - **On Linux it needs Python 3.11 or newer.** The remote terminal also needs Python's `venv` and `pip`, to fetch its two packages into the temporary folder. Remote desktop needs a TigerVNC screen server: one already on the computer, or the one that can be fetched for Ubuntu and Pop!_OS on Wayland and for COSMIC. A service that cannot be had this way is left out and the terminal says so; the rest still runs.
 - **Send the command privately.** Until it is used, anyone who runs it registers their computer under that name. It gives the server's operators the Linux account it is run as, for as long as it lasts.
 

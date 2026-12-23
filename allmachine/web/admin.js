@@ -166,7 +166,7 @@ $("#applyStorage").onclick=async()=>{
   }catch(e){failure(e);}finally{button.disabled=false;}
 };
 // Machines are added from Clients or their client. The dashboard only
-// edits the name and screen link of one that is already registered.
+// edits the name, description and screen link of one that is already registered.
 function editWorker(machine){
   $("#workerForm").reset();
   $("#machineEditor").hidden=!machine;

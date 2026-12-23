@@ -85,6 +85,18 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             self.request(action="context")
 
+    def test_agents_read_what_a_machine_is_for(self):
+        from allmachine import registry
+
+        self.offer("a" * 34)
+        self.assertEqual(self.request(action="list")["machines"][0]["description"], "")
+        registry.manage(self.q, dict(op="update", id="client", name="Client", description="Has the graphics card."))
+        self.assertEqual(self.request(action="list")["machines"][0]["description"], "Has the graphics card.")
+        # Also of one that is offline or takes no work: it may be worth asking for.
+        self.offer()
+        seen = {m["id"]: m for m in self.request(action="context")["machines"]}
+        self.assertEqual((seen["client"]["work"], seen["client"]["description"]), (False, "Has the graphics card."))
+
     def test_session_and_approval(self):
         self.offer("a" * 34)
         given = self.request(**self.body)

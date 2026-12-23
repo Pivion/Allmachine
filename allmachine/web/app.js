@@ -372,6 +372,7 @@ function draw() {
     const card=cardShell("monitor",m.name,[reachable?"Online":"Offline",reachable?"success":""],"machine:"+m.id,menu);
     if(!reachable)card.classList.add("offline");
     card.classList.add("machine");
+    if(m.description)card.append(line(m.description.replace(/\n/g," "),"about"));
     card.append(line(machineStatus(m)));
     if(m.expires)card.append(line("","ends"));
     const connected=Object.keys(m.projects).length,later=(m.on_demand||[]).length,shared=sharing(m).length;

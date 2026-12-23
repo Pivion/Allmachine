@@ -726,3 +726,15 @@ test("appearance tracks the chosen mode independently of the system colour schem
   web.run('window.storage({key: "allmachine-theme", newValue: "dark"})');
   check("dark", "dark");
 });
+
+test("a machine's description is on its card as text, in full in the tooltip", () => {
+  const web = page(...SCRIPTS);
+  const machine = {id: "pc", name: "PC", online: true, mounted: true, work: true, projects: {}, on_demand: [], metrics: {}, system: {}, description: "Has <b>the</b> card.\nNot at night."};
+  web.run("current=" + JSON.stringify({me: {role: "operator"}, machines: [machine, {...machine, id: "two", name: "Two", description: ""}], jobs: [], desktops: [], project_sources: {}}));
+  web.run("draw()");
+  const [described, plain] = web.$("#machines").children;
+  const about = described.querySelector(".about");
+  assert.equal(about.textContent, "Has <b>the</b> card. Not at night.");
+  assert.equal(about.title, about.textContent);
+  assert.equal(plain.querySelector(".about"), null);
+});

@@ -647,6 +647,8 @@
       <form id="workerForm" class="fields">
         <label>Machine ID<input name="id" required maxlength="48" placeholder="desktop" readonly></label>
         <label>Display name<input name="name" required maxlength="128" placeholder="Main desktop"></label>
+        <label class="wide">Description for agents (optional)<textarea name="description" rows="3" maxlength="500" placeholder="Gaming PC with a strong graphics card. Good for rendering and for trying games. Not in the evening, somebody plays on it then."></textarea></label>
+        <small class="wide">What this computer is, what to use it for and when not. Agents see it when they choose a machine. Leave out passwords.</small>
         <label class="wide">Remote screen URL (optional)<input name="screen" placeholder="https://desktop.example.com"></label>
         <button class="primary" id="saveWorker">Save machine</button><button type="button" id="cancelWorker">Cancel</button>
       </form>

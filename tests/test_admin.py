@@ -405,6 +405,39 @@ class AdminTest(unittest.TestCase):
         self.post("machine", dict(op="delete", id="tower"))
         self.assertEqual(tick(new), 401)
 
+    def test_a_machine_is_described_by_administrators_only(self):
+        def shown(client=None):
+            state = (client or self.c).get("/api/state").json()
+            return next(m for m in state["machines"] if m["id"] == "tower")["description"]
+
+        text = "Gaming PC.\nNot in the evening."
+        self.post("machine", dict(op="create", name="Tower", id="tower"))
+        self.assertEqual(shown(), "")
+        self.post("machine", dict(op="update", name="Tower", id="tower", description="  Gaming PC. \r\n Not in the evening.\n"))
+        self.assertEqual(shown(), text)
+        # A tool that knows nothing of it, and a new key, leave it as it is.
+        self.post("machine", dict(op="update", name="Big tower", id="tower"))
+        self.post("machine", dict(op="rotate", id="tower"))
+        self.assertEqual(shown(), text)
+        self.app = self.open()
+        self.c = self.client(URL)
+        self.post("login", ADMIN)
+        self.assertEqual(shown(), text)
+        self.post("machine", dict(op="update", name="Tower", id="tower", description="x" * 500))
+        for bad in ("x" * 501, "bell \x07", "turned \u202e round", 7, None):
+            self.post("machine", dict(op="update", name="Tower", id="tower", description=bad), 400)
+        self.assertEqual(shown(), "x" * 500)
+        # A viewer sees that the machine is there, and not what it is for.
+        viewer = dict(name="watcher", password="only for watching here")
+        self.post("manage", dict(viewer, op="create", role="viewer"))
+        watcher = self.client(URL)
+        self.assertEqual(watcher.post("/api/login", json=viewer, headers={"origin": URL}).status_code, 200)
+        self.assertEqual(shown(watcher), "")
+        told = watcher.post("/api/machine", json=dict(op="update", name="Tower", id="tower", description="mine"), headers={"origin": URL})
+        self.assertEqual(told.status_code, 403)
+        self.post("machine", dict(op="update", name="Tower", id="tower", description=""))
+        self.assertEqual(shown(), "")
+
 
 class LauncherTest(unittest.TestCase):
     def test_certificate_persists(self):

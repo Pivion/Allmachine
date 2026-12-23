@@ -294,6 +294,7 @@ class AgentJobs:
                 key: dict(
                     id=key,
                     name=queue.machines[key]["name"],
+                    description=queue.machines[key].get("description", ""),
                     projects=sorted(folders) if mounted else [],
                     on_demand=sorted(self.available(queue, key)),
                     usage=queue.metrics.get(key, {}),

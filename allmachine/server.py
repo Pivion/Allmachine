@@ -163,6 +163,7 @@ class Queue:
                         if self.storage.roots and key == "vm"
                         else info["name"],
                         screen=info.get("screen"),
+                        description=info.get("description", ""),
                         # Set for a temporary machine: when it ends by itself.
                         expires=info.get("expires"),
                         online=now - seen < self.sites.general["offline_seconds"],
@@ -948,6 +949,7 @@ rm -f "$f"
                     for m in state["machines"]:
                         m.update(
                             screen=None,
+                            description="",
                             metrics={},
                             projects={k: [] for k in m["projects"]},
                         )

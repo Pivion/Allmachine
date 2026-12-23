@@ -36,7 +36,10 @@ def load_registry(db, machines):
     if "expires" not in [row["name"] for row in db.execute("PRAGMA table_info(workers)")]:
         # Set only for a temporary machine: when its registration ends.
         db.execute("ALTER TABLE workers ADD COLUMN expires INTEGER")
-    for row in db.execute("SELECT id,name,screen,key_hash,expires FROM workers"):
+    if "description" not in [row["name"] for row in db.execute("PRAGMA table_info(workers)")]:
+        # What an administrator tells agents about the machine.
+        db.execute("ALTER TABLE workers ADD COLUMN description TEXT")
+    for row in db.execute("SELECT id,name,screen,key_hash,expires,description FROM workers"):
         machine = row["id"]
         if row["name"] is None:
             machines.pop(machine, None)
@@ -46,6 +49,8 @@ def load_registry(db, machines):
             )
             if row["expires"]:
                 machines[machine]["expires"] = row["expires"]
+            if row["description"]:
+                machines[machine]["description"] = row["description"]
 
 
 def forget(queue, machine):
@@ -113,6 +118,21 @@ def end(queue, machine, key):
     return dict(ended=True)
 
 
+DESCRIPTION = 500  # characters: agents read it with every list of machines
+
+
+def described(text):
+    """A description as it is kept: a few lines of plain text."""
+    if not isinstance(text, str):
+        raise HTTPException(400, "Write the description as text.")
+    lines = [line.strip() for line in text.replace("\r\n", "\n").strip().split("\n")]
+    if len(text.strip()) > DESCRIPTION or not all(
+        character.isprintable() for line in lines for character in line
+    ):
+        raise HTTPException(400, f"Keep the description to {DESCRIPTION} characters of plain text.")
+    return "\n".join(lines)
+
+
 def manage(queue, body, *, launcher_session=None, expires=None):
     """Create, change or remove a machine registration.
 
@@ -178,6 +198,10 @@ def manage(queue, body, *, launcher_session=None, expires=None):
                 )
             else:
                 name, screen = item["name"], item.get("screen")
+            description = item.get("description", "")
+            if op in ("create", "update") and "description" in body:
+                # One who does not send it, such as an older tool, leaves it as it is.
+                description = described(body["description"])
             if op in ("create", "rotate"):
                 key = secrets.token_urlsafe(36)
                 digest = key_hash(key)
@@ -186,12 +210,14 @@ def manage(queue, body, *, launcher_session=None, expires=None):
                 digest = item.get("key_hash") or key_hash(item["token"])
             ends = expires if op == "create" else item.get("expires")
             db.execute(
-                "INSERT OR REPLACE INTO workers(id,name,screen,key_hash,expires) VALUES (?,?,?,?,?)",
-                (machine, name, screen, digest, ends),
+                "INSERT OR REPLACE INTO workers(id,name,screen,key_hash,expires,description) VALUES (?,?,?,?,?,?)",
+                (machine, name, screen, digest, ends, description or None),
             )
             queue.machines[machine] = dict(name=name, screen=screen, key_hash=digest)
             if ends:
                 queue.machines[machine]["expires"] = ends
+            if description:
+                queue.machines[machine]["description"] = description
         if op != "update":
             db.execute("DELETE FROM device_profiles WHERE machine=?", (machine,))
             db.execute("DELETE FROM launcher_logins WHERE machine=?", (machine,))

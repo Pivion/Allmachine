@@ -421,6 +421,7 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .cards,#machines{grid-auto-rows:1fr}
 .card{position:relative;overflow:visible}
 .card .line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.5em}
+.card .line.about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
 .card-head strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .controls{flex-wrap:nowrap;gap:8px}
 .card .controls>*{flex:1;min-width:0;text-align:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

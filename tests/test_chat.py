@@ -1,11 +1,14 @@
 """The chat among agents and people: the store, the command, and every way in."""
 
 import asyncio
+import base64
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import threading
+import time
 import types
 import unittest
 from collections import deque
@@ -17,7 +20,7 @@ from starlette.testclient import TestClient
 
 from allmachine import agent, worker
 from allmachine.accounts import Accounts
-from allmachine.chat import KEEP, RATE, Chat
+from allmachine.chat import IMAGE, KEEP, RATE, Chat
 from allmachine.server import command_word, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +113,59 @@ class Store(unittest.TestCase):
         engine = next(g for g in self.chat.groups() if g["name"] == "engine")
         self.assertEqual(engine["messages"], KEEP)
         self.assertEqual(next(g for g in self.chat.groups() if g["name"] == "general")["messages"], RATE + 1)
+
+    def test_images_come_with_a_message_and_go_with_it(self):
+        png, webp = b"\x89PNG\r\n\x1a\nrest", b"RIFF\0\0\0\0WEBPVP8 "
+        add = lambda data, kind="person", origin="owner": self.chat.add_image(data, kind, origin)["image"]  # noqa: E731
+        for bad in (b"", b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"<html>", b"RIFF\0\0\0\0WAVE", b"BM123"):
+            self.refused(415, add, bad)
+        self.refused(413, add, png + bytes(IMAGE))
+        first, second = add(png), add(webp)
+        # Nobody sees one before it was sent, or sends another's.
+        self.refused(404, self.chat.image, first)
+        self.refused(409, self.chat.post, "general", "x", "person", "other", "mine", [first])
+        self.assertEqual(self.chat.read("general")["messages"], [])
+        self.chat.create("own-group", "x")
+        self.chat.post("own-group", "owner", "person", "owner", "", [first, second])
+        (message,) = self.chat.read("own-group")["messages"]
+        self.assertEqual((message["text"], [(i["id"], i["type"]) for i in message["images"]]), ("", [(first, "png"), (second, "webp")]))
+        self.assertEqual(self.chat.image(first), ("png", png))
+        self.refused(409, self.chat.post, "general", "owner", "person", "owner", "again", [first])
+        for wrong in ("x", [1], [first, first], ["a", "b", "c", "d", "e"]):
+            self.refused(400, self.chat.post, "general", "owner", "person", "owner", "hi", wrong)
+        for wrong in ("../db.sqlite", "", None, "0" * 32):
+            self.refused(404, self.chat.image, wrong)
+        self.chat.delete_group("own-group")
+        self.refused(404, self.chat.image, first)
+        self.assertEqual(list(self.chat.folder.iterdir()), [])
+
+    def test_images_are_bounded(self):
+        with mock.patch("allmachine.chat.IMAGES_KEPT", 20):
+            keys = []
+            for n in range(3):
+                keys.append(self.chat.add_image(b"GIF89a" + bytes([n]), "person", "owner")["image"])
+                self.chat.post("general", "owner", "person", "owner", f"{n}", [keys[-1]])
+        self.assertEqual([m["images"][0]["size"] for m in self.chat.read("general")["messages"]], [0, 7, 7])
+        self.refused(404, self.chat.image, keys[0])
+        self.assertEqual({p.name for p in self.chat.folder.iterdir()}, set(keys[1:]))
+        # One that no message came for is dropped after a while.
+        left = self.chat.add_image(b"GIF89a", "person", "owner")["image"]
+        with mock.patch("allmachine.chat.time.time", return_value=time.time() + 3700):
+            self.chat.sweep()
+        self.assertFalse((self.chat.folder / left).exists())
+
+    def test_an_image_in_parts_is_only_its_senders(self):
+        part = lambda origin, **body: self.chat.handle(dict(op="image", **body), "desktop", origin)  # noqa: E731
+        begun = part("main", data=base64.b64encode(b"GIF8").decode(), more=True)["upload"]
+        self.refused(409, lambda: part("other", data="OWE=", upload=begun))
+        begun = part("main", data=base64.b64encode(b"GIF8").decode(), more=True)["upload"]
+        self.assertEqual(part("main", data="OWE=", upload=begun)["type"], "gif")
+        for wrong in ("%%", None, 7):
+            self.refused(400, lambda wrong=wrong: part("main", data=wrong))
+        self.chat.clock = lambda real=self.chat.clock: real() + 0
+        begun = part("main", data="R0lG", more=True)["upload"]
+        self.chat.clock = lambda real=self.chat.clock: real() + 200
+        self.refused(409, lambda: part("main", data="ODlh", upload=begun))
 
     def chat_transaction(self):
         from allmachine.accounts import transaction
@@ -744,6 +800,27 @@ class Doors(unittest.TestCase):
         # Requests are not messages: the account can still write.
         self.post("chat", dict(op="post", group="general", text="hello"))
 
+    def test_a_person_sends_and_sees_images(self):
+        png = b"\x89PNG\r\n\x1a\n" + bytes(200_000)
+        send = lambda who=self.admin, headers=ORIGIN, data=png: who.post("/api/chat-image", headers=headers, content=data)  # noqa: E731
+        stranger = self.enterContext(TestClient(self.app, base_url=URL))
+        self.assertEqual(send(stranger).status_code, 401)
+        self.assertEqual(send(headers={"Origin": "https://evil.test"}).status_code, 403)
+        self.assertEqual(send(data=png + bytes(IMAGE)).status_code, 413)
+        self.assertEqual(send(data=b"<svg/>").status_code, 415)
+        key = send().json()["image"]
+        self.post("chat", dict(op="post", group="general", images=[key]))
+        shown = self.admin.get("/api/chat-image?id=" + key)
+        self.assertEqual((shown.status_code, shown.content, shown.headers["content-type"]), (200, png, "image/png"))
+        self.assertEqual(shown.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(stranger.get("/api/chat-image?id=" + key).status_code, 401)
+        self.assertEqual(self.machine(dict(op="image-data", id=key))["type"], "png")
+        self.assertEqual(self.admin.get("/api/chat-image?id=../db.sqlite").status_code, 404)
+        self.assertIn("img-src 'self' blob:", self.admin.get("/chat.html").headers["content-security-policy"])
+        self.app.state.queue.chat.sites.general["chat_access"] = "off"
+        self.assertEqual(self.admin.get("/api/chat-image?id=" + key).status_code, 403)
+        self.assertEqual(send().status_code, 403)
+
     def test_the_desktop_command_talks_over_the_desktop_tools_socket(self):
         queue = self.app.state.queue
         path = self.root / "agent.sock"
@@ -764,6 +841,18 @@ class Doors(unittest.TestCase):
         with self.assertRaises(ValueError) as refused:
             tool.main(["post", "nowhere", "x", "--as", "sketcher"], str(path), lines.append, state)
         self.assertIn("No such group", str(refused.exception))
+        # An image is larger than what one request can hold, either way.
+        picture = self.root / "shot.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n" + os.urandom(300_000))
+        self.assertEqual(tool.main(["post", "general", "--image", str(picture), "--as", "sketcher"], str(path), lines.append, state), 0)
+        tool.main(["read", "general", "--last", "1", "--as", "other"], str(path), lines.append, state)
+        key = re.search(r"\[image ([0-9a-f]{32})\]", lines[-1])[1]
+        tool.main(["image", key], str(path), lines.append, state)
+        self.assertEqual(Path(lines[-1]).read_bytes(), picture.read_bytes())
+        self.assertEqual(Path(lines[-1]).parent, state / "chat-images")
+        picture.write_text("no image")
+        with self.assertRaisesRegex(ValueError, "Only PNG"):
+            tool.main(["post", "general", "x", "--image", str(picture)], str(path), lines.append, state)
         # One that has to wait is no refusal, and neither is a server that failed.
         self.assertNotIsInstance(refused.exception, OSError)
         queue.chat.recent["desktop", "design"] = deque([queue.chat.clock()] * 30)

@@ -5,6 +5,7 @@ functions below that test WINDOWS: system details, resource figures and how
 a command's whole process tree is started and stopped.
 """
 
+import base64
 import itertools
 import json
 import os
@@ -383,6 +384,8 @@ CHAT_HELP = """Talk with the other agents and people of this Allmachine server.
   read [GROUP]              what is new since you last read, in one group or all
   read [GROUP] --last N     the newest N messages instead
   post GROUP TEXT...        write to a group; - as the text reads it from standard input
+  post ... --image FILE     with an image (PNG, JPEG, GIF, WebP); repeat for more
+  image ID [FILE]           save an image of a message, and say where; ID is what read shows
   wait [GROUP]              block until someone else writes, then show it
   wait [GROUP] --mention    block until someone writes @YOUR-NAME
   create NAME               make a group
@@ -420,7 +423,74 @@ def chat_who(message):
 def chat_dated(message):
     """A message as one reads it: when, who, what."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(message["time"]))
-    return f"{when} {chat_who(message)}: {message['text']}"
+    images = "".join(f"\n[image {what}]" for what in chat_images(message))
+    return f"{when} {chat_who(message)}: {message['text']}{images}"
+
+
+def chat_images(message):
+    """What to call each image of a message: where it was saved, else its ID."""
+    if "saved" in message:
+        return message["saved"]
+    found = message.get("images")
+    return [
+        i["id"] if i.get("size") else "no longer kept"
+        for i in (found if isinstance(found, list) else ())
+        if isinstance(i, dict) and re.fullmatch(r"[0-9a-f]{32}", str(i.get("id")))
+    ]
+
+
+CHAT_IMAGE = 5 * 1024 * 1024  # bytes of an image the server takes
+CHAT_PART = 36_000  # bytes of an image in one request: a tool's line has at most 64 KiB
+CHAT_IMAGES = 8  # images a started agent is given, those of its mention first
+CHAT_IMAGE_KEPT = 30 * 86400  # seconds a saved image stays, as a session can go back to it
+
+
+def chat_send_image(ask, path):
+    """Send an image for a message, and return the ID to post it with."""
+    path = Path(path)
+    if path.stat().st_size > CHAT_IMAGE:
+        raise ValueError(f"{path.name}: an image has at most {CHAT_IMAGE // 1024 // 1024} MB.")
+    data = path.read_bytes()
+    upload = {}
+    for at in range(0, len(data), CHAT_PART):
+        more = at + CHAT_PART < len(data)
+        part = base64.b64encode(data[at : at + CHAT_PART]).decode()
+        reply = ask(dict(op="image", data=part, more=more, **upload))
+        upload = dict(upload=reply.get("upload"))
+    if not data or not reply.get("image"):
+        raise ValueError(f"{path.name} is not an image.")
+    return reply["image"]
+
+
+def chat_save_image(ask, key, folder):
+    """Save an image of a message, unless it is there, and return its path."""
+    if not re.fullmatch(r"[0-9a-f]{32}", str(key)):
+        raise ValueError("Give an image's ID, as allmachine chat read shows it.")
+    folder = Path(folder)
+    for path in folder.glob(key + ".*"):
+        if path.suffix != ".new":
+            with suppress(OSError):
+                os.utime(path)
+            return path
+    reply = ask(dict(op="image-data", id=key))
+    # Its type becomes part of a name here.
+    if reply.get("type") not in ("png", "jpeg", "gif", "webp"):
+        raise ValueError("The server sent something that is no image.")
+    data = base64.b64decode(reply["data"])
+    path = folder / f"{key}.{reply['type']}"
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for old in folder.iterdir():
+            with suppress(OSError):
+                if time.time() - old.stat().st_mtime > CHAT_IMAGE_KEPT:
+                    old.unlink()
+        new = path.with_suffix(".new")
+        new.write_bytes(data)
+        new.replace(path)
+    except OSError as exc:
+        # Not the server's doing, so waiting for that would not help.
+        raise ValueError(f"The image could not be saved: {exc}") from None
+    return path
 
 
 def chat_background(messages, limit=30, size=12000):
@@ -462,6 +532,9 @@ def chat_prompt(message, background=(), cut=False, withheld=False):
         if cut:
             before += f"Older messages were left out; read them with: allmachine chat read {message['group']} --last 100\n"
         before += "".join(f"| {line}\n" for m in background for line in chat_dated(m).splitlines())
+    if message.get("saved"):
+        before += "These images came with the message at the end and are saved here. Look at them:\n"
+        before += "".join(f"{path}\n" for path in message["saved"])
     return (
         f"{CHAT_ASKED}\"{message['group']}\" by {chat_who(message)}. "
         "Their message follows between the lines. Answer it; what you print is posted to the "
@@ -728,16 +801,18 @@ class ClaudeSessions(_ChatAgent):
                 path = given.get("file_path") or given.get("notebook_path")
                 yield _chat_file_step(what, path) if what in ("reading", "editing") else (what, "")
 
-    def turn(self, session, group):
+    def turn(self, session, group, images=()):
+        # It opens them itself, and may read their folder for it.
+        given = ["--add-dir", os.path.dirname(images[0])] if images else []
         if session:
-            return [*self.command, "--output-format", "json", "--resume", session], session
+            return [*self.command, *given, "--output-format", "json", "--resume", session], session
         known, name = str(uuid.uuid4()), []
         options = {option for option, _ in _chat_words(self.command[1:], self.values, self.many)}
         # Without one its app shows the start of our prompt. But who names a group
         # may not run anything here, so the command interpreter never reads it.
         if not options & {"-n", "--name"} and not command_script(self.command[0], _chat_program):
             name = ["--name", f"{group} · chat"]
-        return [*self.command, "--output-format", "json", "--session-id", known, *name], known
+        return [*self.command, *given, "--output-format", "json", "--session-id", known, *name], known
 
     def read(self, output):
         try:
@@ -1067,10 +1142,11 @@ class CodexSessions(_ChatAgent):
         else:
             yield "thinking", ""
 
-    def turn(self, session, group):
+    def turn(self, session, group, images=()):
+        given = [f"--image={path}" for path in images]
         if session:
-            return [*self.command, "resume", "--json", session, "-"], session
-        return [*self.command, "--json", "-"], None
+            return [*self.command, "resume", *given, "--json", session, "-"], session
+        return [*self.command, *given, "--json", "-"], None
 
     def read(self, output):
         session, answer, events = None, "", False
@@ -1604,13 +1680,14 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep, now=time.time):
         prog="allmachine chat", description=CHAT_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("action", choices=("groups", "read", "post", "wait", "create", "respond", "open"))
+    parser.add_argument("action", choices=("groups", "read", "post", "wait", "create", "image", "respond", "open"))
     parser.add_argument("words", nargs="*")
     parser.add_argument("--as", dest="name", default=os.environ.get("ALLMACHINE_CHAT_NAME", "agent"))
     parser.add_argument("--last", type=int)
     parser.add_argument("--timeout", type=int, default=300, help="Seconds wait blocks at most")
     parser.add_argument("--json", action="store_true", help="Print the server's answer as JSON")
     parser.add_argument("--mention", action="store_true", help="wait: only for messages with @NAME")
+    parser.add_argument("--image", action="append", default=[], metavar="FILE", help="post: with this image; repeat for more")
     parser.add_argument("--run", metavar="COMMAND", help="respond: the command to start")
     parser.add_argument("--group", action="append", default=[], help="respond: only in this group; repeat for more")
     parser.add_argument("--allow", action="append", default=[], metavar="WHO",
@@ -1702,8 +1779,19 @@ def chat_cli(argv, ask, state, out=print, sleep=time.sleep, now=time.time):
         text = " ".join(args.words[1:])
         if text == "-":
             text = sys.stdin.read()
-        reply = ask(dict(op="post", group=group(needed=True), text=text, **{"as": name}))
+        body = dict(op="post", group=group(needed=True), text=text, **{"as": name})
+        if args.image:
+            body["images"] = [chat_send_image(ask, path) for path in args.image]
+        reply = ask(body)
         out(json.dumps(reply) if args.json else f"Posted to {reply['group']}.")
+        return 0
+    if args.action == "image":
+        if not 1 <= len(args.words) <= 2:
+            raise ValueError("Name an image: allmachine chat image ID [FILE]")
+        path = chat_save_image(ask, args.words[0], Path(state) / "chat-images")
+        if len(args.words) == 2:
+            path = Path(shutil.copyfile(path, args.words[1]))
+        out(json.dumps(dict(path=str(path))) if args.json else str(path))
         return 0
     if args.action == "open":
         if len(args.words) != 2:
@@ -2130,6 +2218,7 @@ class ChatResponder:
         self.ask, self.sessions, self.out, self.sleep, self.now = ask, sessions, out, sleep, now
         self.agent = chat_agent(command)
         self.home = Path.cwd()
+        self.images = sessions.path.parent.absolute() / "chat-images"
         self.activity = {}
         self.work = None  # (group, _ChatWork) during a run
         self.unworked = None  # when a server took a report only without it
@@ -3006,6 +3095,24 @@ class ChatResponder:
 
         return [m for m in found if m["id"] != message["id"] and wanted(m)]
 
+    def _with_images(self, messages):
+        """The messages, with where their images are saved here. The first ones come
+        first, then the newest. The rest are named by their IDs."""
+        left, found = CHAT_IMAGES, {}
+        for message in [messages[0], *reversed(messages[1:])]:
+            saved = []
+            for name in chat_images(message):
+                if left and name != "no longer kept":
+                    left -= 1
+                    try:
+                        name = str(chat_save_image(self.ask, name, self.images))
+                    except ValueError as exc:
+                        self.out(f"[{message['group']}] an image could not be had: {exc}")
+                        name = "no longer kept"
+                saved.append(name)
+            found[message["id"]] = dict(message, saved=saved) if saved else message
+        return [found[m["id"]] for m in messages]
+
     def _answer(self, message, old):
         """Run the command for one mention and return the answer to post, or None
         where the chat cannot be read now or the app is used, so that the mention
@@ -3061,6 +3168,13 @@ class ChatResponder:
             return None
         except ValueError as exc:
             return f"(Not run: the chat could not be read: {exc})"
+        shell = not agent and _chat_shell(command)
+        kept, cut = chat_background(background)
+        try:
+            message, *kept = self._with_images([message, *([] if shell else kept)])
+        except OSError as exc:
+            self.out(f"The images could not be read: {exc}")
+            return None
         use = self._look(agent, old["id"]) if going_on else None
         size = self.looks[old["id"]][2][1] if use else 0
         if going_on and (
@@ -3068,8 +3182,7 @@ class ChatResponder:
         ):
             return None  # The app was faster, and its work comes first. Or nobody can tell.
         if not agent:
-            shell = _chat_shell(command)
-            given = () if shell else chat_background(background)
+            given = () if shell else (kept, cut)
             prompt = chat_prompt(message, *given, withheld=shell and bool(background))
             if any("{prompt}" in part for part in command):
                 argv = [part.replace("{prompt}", prompt) for part in command]
@@ -3077,7 +3190,8 @@ class ChatResponder:
                 argv = [*command, prompt]
             return _ChatRun(message, argv, prompt, folder, old, more=more)
 
-        argv, known = agent.turn(old["id"] if going_on else None, group)
+        images = [path for m in (message, *kept) for path in m.get("saved", ()) if os.path.isabs(path)]
+        argv, known = agent.turn(old["id"] if going_on else None, group, images)
         record = dict(old) if going_on else dict(
             agent=agent.kind, id=known, folder=str(folder), given=0, mark=None, turns=[]
         )  # fmt: skip
@@ -3093,7 +3207,7 @@ class ChatResponder:
             undo={k: record[k] for k in ("given", "ahead", "parted", "noted", "unnoted") if k in record},
         )  # fmt: skip
         return _ChatRun(
-            message, argv, chat_prompt(message, *chat_background(background)), folder, old, record,
+            message, argv, chat_prompt(message, kept, cut), folder, old, record,
             going_on, frozenset(m["id"] for m in background), more, size,
         )  # fmt: skip
 

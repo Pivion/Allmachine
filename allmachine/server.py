@@ -35,7 +35,7 @@ from .accounts import (
     digest,
     transaction,
 )
-from .chat import Chat
+from .chat import IMAGE, Chat
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
 from .desktop_spec import prefix
@@ -818,6 +818,15 @@ rm -f "$f"
                     elif entry["kind"] == "desktop" and show_desktops and managed.allowed(key, user):
                         entry["origin_name"] = managed.items.get(key, {}).get("name", key)
                 return JSONResponse(reply)
+            if action == "chat-image" and not demo:
+                if not sites.permits("chat_access", user) or not chat.enabled():
+                    raise HTTPException(403, "The chat is not open to this account.")
+                kind, data = await run_in_threadpool(chat.image, request.query_params.get("id"))
+                return Response(
+                    data,
+                    media_type="image/" + kind,
+                    headers={"Content-Disposition": f'inline; filename="chat.{kind}"'},
+                )
             if action == "changes":
                 # What's new for anyone signed in: version notes only.
                 return JSONResponse(
@@ -1128,6 +1137,20 @@ rm -f "$f"
         # session, so there is no page whose origin could be checked.
         if action not in ("worker", "chat-machine") and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
+        if action == "chat-image" and not demo:
+            # An image a person sends. Its first bytes say what it is, not a header.
+            if not user:
+                raise HTTPException(401)
+            if not sites.permits("chat_access", user) or not chat.enabled():
+                raise HTTPException(403, "The chat is not open to this account.")
+            data = bytearray()
+            async for part in request.stream():
+                data.extend(part)
+                if len(data) > IMAGE:
+                    raise HTTPException(413, f"An image has at most {IMAGE // 1024 // 1024} MB.")
+            return JSONResponse(
+                await run_in_threadpool(chat.add_image, bytes(data), "person", user["name"])
+            )
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
         data = bytearray()
@@ -1627,6 +1650,9 @@ rm -f "$f"
             if request.url.path == "/remote.html":
                 # noVNC decodes compressed framebuffer rectangles via Image.src.
                 policy += "; img-src 'self' data:"
+            if request.url.path == "/chat.html":
+                # The images that are about to be sent, shown from the page's own memory.
+                policy += "; img-src 'self' blob:"
             response.headers["Content-Security-Policy"] = policy
         return response
 

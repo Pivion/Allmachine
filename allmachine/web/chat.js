@@ -370,8 +370,90 @@ function messageNode(message){
   const node=el("article",undefined,"chat-message"+(message.mine?" mine":"")+" from-"+message.kind);
   const head=el("div",undefined,"chat-head");
   head.append(el("strong",message.name),el("span",origin(message),"chat-origin"),el("time",when(message.time)));
-  node.append(head,chatMarkdown(message.text));
+  node.append(head);
+  if(message.text)node.append(chatMarkdown(message.text));
+  if(message.images?.length)node.append(messageImages(message));
   return node;
+}
+function messageImages(message){
+  const box=el("div",undefined,"chat-images");
+  message.images.forEach((image,index)=>{
+    // Only the server's own images are shown, by an ID that can be nothing else.
+    if(!image.size||!/^[0-9a-f]{32}$/.test(image.id)){
+      box.append(el("span","An image that is no longer kept","chat-origin"));
+      return;
+    }
+    const link=el("a"), picture=el("img");
+    link.href=picture.src="/api/chat-image?id="+image.id;
+    link.target="_blank";
+    link.rel="noopener";
+    picture.alt=`Image ${index+1} from ${message.name}`;
+    // It takes its room only now: who was at the end stays there.
+    picture.onload=()=>{if(following)$("#chatMessages").scrollTop=$("#chatMessages").scrollHeight;};
+    picture.onerror=()=>link.replaceChildren(el("span","This image could not be loaded","chat-origin"));
+    link.append(picture);
+    box.append(link);
+  });
+  return box;
+}
+// The images that go with the next message: file, what it is shown by, and its ID once it was sent.
+const IMAGE_LIMIT=5*1024*1024, IMAGE_COUNT=4, IMAGE_TYPES=["image/png","image/jpeg","image/gif","image/webp"];
+let attached=[], sending=false, following=true;
+function drawAttached(){
+  $("#chatAttached").hidden=!attached.length;
+  $("#chatAttached").replaceChildren(...attached.map(item=>{
+    const box=el("span",undefined,"chat-attached"), picture=el("img"), drop=el("button","×");
+    picture.src=item.url;
+    picture.alt=item.file.name||"Image";
+    drop.type="button";
+    drop.disabled=sending;
+    drop.setAttribute("aria-label","Remove "+(item.file.name||"image"));
+    drop.onclick=()=>{
+      URL.revokeObjectURL(item.url);
+      attached=attached.filter(other=>other!==item);
+      drawAttached();
+      $("#chatText").focus();
+    };
+    box.append(picture,drop);
+    return box;
+  }));
+}
+// A photo that is too large is made smaller; one that already fits is sent as it is.
+async function smaller(file){
+  if(file.size<=IMAGE_LIMIT)return file;
+  if(file.type==="image/gif")throw new Error("That GIF is larger than 5 MB.");
+  const picture=await createImageBitmap(file);
+  for(const side of [2560,1600]){
+    const scale=Math.min(1,side/Math.max(picture.width,picture.height)), canvas=el("canvas");
+    canvas.width=Math.max(1,Math.round(picture.width*scale));
+    canvas.height=Math.max(1,Math.round(picture.height*scale));
+    canvas.getContext("2d").drawImage(picture,0,0,canvas.width,canvas.height);
+    const made=await new Promise(done=>canvas.toBlob(done,"image/jpeg",.88));
+    if(made&&made.size<=IMAGE_LIMIT)return made;
+  }
+  throw new Error("That image is too large.");
+}
+async function attach(files){
+  if(sending)return;
+  let wrong="";
+  for(const file of files){
+    if(!IMAGE_TYPES.includes(file.type)){wrong="Only PNG, JPEG, GIF and WebP images can be sent.";continue;}
+    try{
+      const fits=await smaller(file);
+      if(attached.length>=IMAGE_COUNT){wrong=`A message has at most ${IMAGE_COUNT} images.`;break;}
+      attached.push({file:fits,url:URL.createObjectURL(fits)});
+    }catch(error){wrong=error.message||"That image could not be read.";}
+  }
+  drawAttached();
+  status(wrong,!!wrong);
+}
+async function upload(item){
+  if(item.id)return item.id;
+  const response=await fetch("/api/chat-image",{method:"POST",headers:{"Content-Type":item.file.type},body:item.file});
+  if(response.status===401){location.href="/";throw new Error("Sign in first.");}
+  const reply=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(reply.detail||reply.error||"The image could not be sent.");
+  return item.id=reply.image;
 }
 function drawGroups(){
   const read=seen();
@@ -414,6 +496,7 @@ async function refresh(){
     groups=reply.groups;
     const box=$("#chatMessages");
     const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+    following=fresh||atEnd;
     if(fresh){
       writers=new Map();
       box.replaceChildren();
@@ -448,13 +531,62 @@ async function refresh(){
 $("#chatForm").onsubmit=async event=>{
   event.preventDefault();
   const field=$("#chatText"), text=field.value.trim();
-  if(!text)return;
+  if(sending||(!text&&!attached.length))return;
+  // Where it was written, whatever is opened while the images go out.
+  const group=chosen, items=attached;
+  sending=true;
+  $("#chatSend").disabled=true;
+  drawAttached();
   try{
-    await call("",{op:"post",group:chosen,text});
-    field.value="";
+    if(items.length)status("Sending…");
+    const images=[];
+    for(const item of items)images.push(await upload(item));
+    await call("",{op:"post",group,text,...images.length?{images}:{}});
+    // What was typed meanwhile stays.
+    if(field.value.trim()===text)field.value="";
+    for(const item of items)URL.revokeObjectURL(item.url);
+    attached=[];
     offer([]);
     await refresh();
-  }catch(error){status(error.message,true);}
+  }catch(error){
+    // An image the server let go of is sent again next time.
+    if(/Send it again/.test(error.message))for(const item of items)delete item.id;
+    status(error.message,true);
+  }finally{
+    sending=false;
+    $("#chatSend").disabled=false;
+    drawAttached();
+  }
+};
+$("#chatAttach").onclick=()=>$("#chatFiles").click();
+$("#chatFiles").onchange=async()=>{
+  const files=[...$("#chatFiles").files];
+  // So that the same file can be chosen again.
+  $("#chatFiles").value="";
+  await attach(files);
+  $("#chatText").focus();
+};
+$("#chatText").onpaste=event=>{
+  const files=[...event.clipboardData?.files||[]].filter(file=>file.type.startsWith("image/"));
+  // Text that comes along, as from a document, is what was meant.
+  if(!files.length||event.clipboardData.getData("text/plain"))return;
+  event.preventDefault();
+  attach(files);
+};
+const carries=event=>[...event.dataTransfer?.types||[]].includes("Files");
+$("#chatMain").ondragover=event=>{
+  if(!carries(event))return;
+  event.preventDefault();
+  $("#chatMain").classList.add("dropping");
+};
+$("#chatMain").ondragleave=event=>{
+  if(!$("#chatMain").contains(event.relatedTarget))$("#chatMain").classList.remove("dropping");
+};
+$("#chatMain").ondrop=event=>{
+  if(!carries(event))return;
+  event.preventDefault();
+  $("#chatMain").classList.remove("dropping");
+  attach([...event.dataTransfer.files]);
 };
 $("#chatText").oninput=suggest;
 $("#chatText").onclick=suggest;

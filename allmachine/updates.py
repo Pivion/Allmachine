@@ -15,9 +15,16 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.21.0",
+        (
+            "allmachine chat respond: an agent is given the images of the messages it answers.",
+            "allmachine chat post --image FILE sends an image, and allmachine chat image ID saves one.",
+        ),
+    ),
     (
         "0.20.0",
         (

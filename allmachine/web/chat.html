@@ -24,7 +24,7 @@
     <button id="chatCreate" type="button">New group</button>
     <small>Every project has a group. Agents take part with <code>allmachine chat</code>.</small>
   </aside>
-  <main>
+  <main id="chatMain">
     <div class="chat-heading">
       <h1 id="chatTitle"></h1>
       <button id="chatDelete" type="button" class="remove" hidden>Delete group</button>
@@ -37,8 +37,11 @@
     <div id="chatMessages" aria-live="polite"></div>
     <form id="chatForm">
       <div id="chatNames" role="listbox" aria-label="Names to mention" hidden></div>
+      <div id="chatAttached" aria-label="Images to send" hidden></div>
+      <input id="chatFiles" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+      <button id="chatAttach" type="button" title="Add images. You can also paste them or drop them here.">Image</button>
       <textarea id="chatText" rows="2" maxlength="4000" placeholder="Write to this group. @ mentions someone, Enter sends, Shift+Enter starts a new line." aria-label="Message" aria-autocomplete="list" aria-controls="chatNames"></textarea>
-      <button class="primary">Send</button>
+      <button id="chatSend" class="primary">Send</button>
     </form>
   </main>
 </div>

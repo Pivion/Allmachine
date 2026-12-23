@@ -465,6 +465,16 @@ header a.button[hidden]{display:none}
 .chat-message.mine{border-color:var(--accent)}
 .chat-head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;font-size:13px}
 .chat-origin,.chat-head time,.chat-empty{color:var(--quiet);font-size:12px}
+.chat-images{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.chat-images a{padding:0;border:0;background:transparent;line-height:0}
+.chat-images img{max-width:min(420px,100%);max-height:320px;border-radius:8px;border:1px solid var(--line)}
+.chat-images span{line-height:1.5}
+#chatAttached{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px}
+#chatAttached[hidden]{display:none}
+.chat-attached{position:relative;line-height:0}
+.chat-attached img{height:72px;max-width:140px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.chat-attached button{position:absolute;top:3px;right:3px;padding:0;width:24px;height:24px;border-radius:50%;line-height:1;font-size:16px}
+#chatMain.dropping{outline:2px dashed var(--accent);outline-offset:-8px}
 .chat-body{margin-top:4px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}
 .chat-body :is(p,ol,ul,blockquote,pre,.chat-table){margin:0 0 .55em}
 .chat-body :last-child{margin-bottom:0}
@@ -479,8 +489,8 @@ header a.button[hidden]{display:none}
 .chat-table table{border-collapse:collapse}
 .chat-table :is(td,th){border:1px solid var(--line);padding:4px 8px;text-align:left}
 .chat-body a{text-decoration:underline}
-#chatForm{position:relative;margin:0;max-width:none;padding:0;border:0;background:transparent;display:flex;gap:10px;align-items:end}
-#chatForm textarea{flex:1;resize:vertical;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line)}
+#chatForm{position:relative;margin:0;max-width:none;padding:0;border:0;background:transparent;display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+#chatForm textarea{flex:1;min-width:0;resize:vertical;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line)}
 /* The names offered while a mention is typed, over the messages. */
 #chatNames{position:absolute;bottom:calc(100% + 6px);left:0;z-index:5;width:min(360px,100%);max-height:min(260px,40dvh);overflow:auto;padding:5px;background:white;border:1px solid var(--line);border-radius:11px;box-shadow:0 8px 24px #0003}
 #chatNames[hidden]{display:none}

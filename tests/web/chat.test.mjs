@@ -465,3 +465,52 @@ test("chat only creates web links and keeps images and HTML inert", async () => 
   assert.equal(link.rel, "noopener noreferrer");
   assert.equal(link.textContent, "docs");
 });
+
+test("a message shows its images, and only the server's", async () => {
+  const web = await open([]);
+  const id = "a".repeat(32);
+  const node = web.run("messageNode")({name: "anna", origin: "anna", kind: "person", time: 1, text: "", images: [{id, type: "png", size: 9}, {id: "b".repeat(32), type: "png", size: 0}, {id: "x?y=//evil", type: "png", size: 9}]});
+  assert.equal(node.querySelector(".chat-body"), null);
+  assert.deepEqual(node.querySelectorAll("img").map(image => image.src), ["/api/chat-image?id=" + id]);
+  assert.equal(node.querySelector("img").alt, "Image 1 from anna");
+  assert.equal(node.querySelector("a").href, "/api/chat-image?id=" + id);
+  assert.match(node.textContent, /no longer kept/);
+});
+
+test("images are sent before their message, and again after a failure only where needed", async () => {
+  const web = await open([]);
+  let made = 0;
+  web.run("URL").createObjectURL = () => "blob:" + ++made;
+  web.run("URL").revokeObjectURL = () => {};
+  const file = (name, type = "image/png", size = 10) => ({name, type, size});
+  const submit = () => web.$("#chatForm").onsubmit({preventDefault() {}});
+  const shown = () => web.$("#chatAttached").querySelectorAll("img").map(image => image.alt);
+  await web.run("attach")([file("a.png"), file("notes.pdf", "application/pdf"), file("b.gif", "image/gif", 6e6)]);
+  assert.deepEqual(shown(), ["a.png"]);
+  assert.match(web.$("#chatStatus").textContent, /larger than 5 MB/);
+  await web.run("attach")([1, 2, 3, 4].map(n => file(`${n}.png`)));
+  assert.deepEqual(shown(), ["a.png", "1.png", "2.png", "3.png"]);
+  assert.match(web.$("#chatStatus").textContent, /at most 4/);
+  for (let n = 0; n < 2; n++) web.$("#chatAttached").querySelectorAll("button")[1].click();
+  assert.deepEqual(shown(), ["a.png", "3.png"]);
+  // The second one does not arrive: what was written stays, and the first is not sent twice.
+  const real = web.run("fetch"), sent = [];
+  const answers = [{image: "one"}, null, {image: "two"}];
+  web.run("window").fetch = async (url, options) => {
+    if (url !== "/api/chat-image") return real(url, options);
+    sent.push(options.body.name);
+    const answer = answers.shift();
+    return {ok: !!answer, status: answer ? 200 : 503, json: async () => answer || {detail: "Not now."}};
+  };
+  await submit();
+  assert.equal(web.$("#chatStatus").textContent, "Not now.");
+  assert.deepEqual(shown(), ["a.png", "3.png"]);
+  assert.deepEqual(web.posted(), []);
+  web.reply(200, {id: 1, group: "general"});
+  web.reply(200, chat([]));
+  await submit();
+  assert.deepEqual(sent, ["a.png", "3.png", "3.png"]);
+  assert.equal(JSON.stringify(web.posted()), JSON.stringify([{op: "post", group: "general", text: "", images: ["one", "two"]}]));
+  assert.equal(web.$("#chatAttached").hidden, true);
+  assert.equal(web.$("#chatSend").disabled, false);
+});

@@ -518,6 +518,14 @@ if args == ["app-server"] and not claude:
     app_server()
     raise SystemExit(0)
 prompt = sys.stdin.read()
+images = [a.partition("=")[2] for a in args if a.startswith("--image=")]
+args = [a for a in args if not a.startswith("--image=")]
+if "--add-dir" in args:  # and Claude reads which ones from the prompt
+    folder = args.pop(args.index("--add-dir") + 1)
+    args.remove("--add-dir")
+    images = re.findall("^(?:\\| \\[image )?(" + re.escape(folder) + r"/[^\]\n]+)", prompt, re.M)
+if not all(Path(image).is_file() for image in images):
+    fail("an image is not there", 66)
 form = " ".join("ID" if re.fullmatch("[0-9a-f-]{36}", a) else a for a in args)
 first = f"-p --output-format json --session-id ID --name {os.environ['ALLMACHINE_CHAT_GROUP']} \u00b7 chat" if claude else "exec --json -"
 later = "-p --output-format json --resume ID" if claude else "exec resume --json ID -"
@@ -558,7 +566,7 @@ if path.with_name(path.name + ".writer").exists():  # an app has it open
     if mode == "app-first":
         write(path, event("task_started", "own"), event("task_complete", "own"))
     fail("Error: " + ("something else" if mode == "other" else f"thread {session} already has an active writer"), 1)
-write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid()))
+write(home / "calls.jsonl", dict(name=name, args=args, prompt=prompt, session=session, folder=os.getcwd(), pid=os.getpid(), images=images))
 old = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 if claude and old and old[-1]["type"] == "user" and "interrupted" not in old[-1]["message"]["content"]:
     # It ends a turn that broke off before it goes on.

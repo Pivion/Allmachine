@@ -202,6 +202,47 @@ class Reports(Reporting):
         self.chat.clock = lambda real=self.chat.clock: real() + 60
         self.assertNotIn("work", self.chat.responders("website")[0])
 
+    @for_both
+    def test_an_agent_is_given_the_images(self):
+        png = b"\x89PNG\r\n\x1a\n" + os.urandom(90_000)
+
+        def says(text, name="owner", kind="person", count=1):
+            ids = [self.chat.add_image(png + bytes([n]), kind, name)["image"] for n in range(count)]
+            self.chat.post("website", name, kind, name, text, ids)
+            return ids
+
+        ids = {}
+        self.run_responder(
+            lambda: ids.update(before=says("a picture", "other", "machine")),
+            lambda: ids.update(asked=says(f"@{self.name} look", count=2)),
+            lambda: ids.update(later=says(f"@{self.name} and this")),
+        )
+        self.assertEqual(self.answers(), ["turn 1", "turn 2"])
+        first, second = self.calls()
+        named = lambda run: sorted(Path(p).stem for p in run["images"])  # noqa: E731
+        self.assertEqual(named(first), sorted(ids["before"] + ids["asked"]))
+        self.assertEqual(named(second), ids["later"])
+        self.assertEqual(Path(second["images"][0]).read_bytes(), png + b"\0")
+        # What others sent stays marked as such, and the request stays the end.
+        self.assertRegex(first["prompt"], r"\n\| \[image /[^\n]*" + ids["before"][0] + r"\.png\]\n")
+        self.assertTrue(first["prompt"].endswith(f"-----\n@{self.name} look\n-----"))
+
+    def test_an_image_that_is_gone_does_not_stop_the_answer(self):
+        def says():
+            key = self.chat.add_image(b"GIF89a", "person", "owner")["image"]
+            self.chat.post("website", "owner", "person", "owner", "@claude look", [key])
+            (self.chat.folder / key).unlink()
+
+        def ask(body):
+            try:
+                return self.ask(body)
+            except HTTPException as exc:  # as every way to the server says it
+                raise worker.server_error(exc.status_code, exc.detail) from None
+
+        self.run_responder(says, ask=ask)
+        self.assertEqual(self.answers(), ["turn 1"])
+        self.assertIn("no longer kept", self.calls()[0]["prompt"])
+
     def test_a_mention_that_waits_for_its_turn_is_queued(self):
         def both():
             self.says("@claude a", "general")()

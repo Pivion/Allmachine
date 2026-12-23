@@ -555,6 +555,7 @@ class Doors(unittest.TestCase):
             [(m["name"], m["kind"], m["origin"], m["mine"]) for m in reply["messages"]],
             [("owner", "person", "owner", True), ("builder", "machine", "testpc", False), ("reviewer", "desktop", "main", False)],
         )
+        self.assertEqual(reply["messages"][1]["origin_name"], "Test PC")
         self.assertEqual(reply["groups"][0]["name"], "general")
         self.assertEqual(self.machine(dict(op="read", after=2))["messages"][0]["text"], "reviewing")
         self.assertEqual(self.admin.get("/api/chat?group=general&last=1").json()["messages"][0]["text"], "reviewing")
@@ -608,6 +609,7 @@ class Doors(unittest.TestCase):
             [(r["name"], r["kind"], r["origin"], r["state"]) for r in reply["responders"]],
             [("claude", "desktop", "main", "working"), ("claude", "machine", "testpc", "idle")],
         )
+        self.assertEqual(reply["responders"][1]["origin_name"], "Test PC")
         self.assertNotIn("responders", self.admin.get("/api/chat").json())
         self.assertNotIn("responders", self.machine(dict(op="read", group="general")))
 
@@ -759,7 +761,7 @@ class ManagedDoors(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         own, private, gone = ("d" + c * 16 for c in "abc")
         stub = types.SimpleNamespace(
-            items={own: {}, private: {}, gone: dict(deleted=True)},
+            items={own: dict(name="Studio"), private: dict(name="Private"), gone: dict(deleted=True)},
             allowed=lambda key, user: key == own,
             default_url=lambda user: f"/desktop-{own}/",
             responders_of=lambda key: [],
@@ -786,6 +788,8 @@ class ManagedDoors(unittest.TestCase):
             self.assertEqual((response.status_code, response.json()), (200, expected))
             queued = app.state.queue.chat.handle(report, "desktop", key)["requests"]
             self.assertEqual(len(queued), 1 if key == own else 0)
+        rows = client.get("/api/chat?group=general").json()["responders"]
+        self.assertEqual({r["origin"]: r.get("origin_name") for r in rows}, {own: "Studio", private: None})
         queue = app.state.queue
         said = dict(action="chat", op="responder", **{"as": "claude"})
         self.assertEqual(queue.agents.request(queue, dict(said, desktop_id=private)), dict(requests=[]))

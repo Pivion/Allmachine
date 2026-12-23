@@ -41,15 +41,15 @@ async function open(responders) {
 test("each agent shows its name, place and state", async () => {
   const web = await open([
     agent({name: "away", state: "offline"}),
-    agent(),
-    agent({name: "codex", kind: "machine", origin: "pc", state: "working"}),
+    agent({origin_name: "Studio"}),
+    agent({name: "codex", kind: "machine", origin: "pc", origin_name: "Work PC", state: "working"}),
     agent({name: "helper", state: "waiting"}),
     agent({name: "next", state: "queued"}),
   ]);
   assert.equal(web.$("#chatAgents").hidden, false);
   const text = web.rows().map(row => row.textContent);
-  assert.match(text[0], /claude.*cloud desktop main.*idle/);
-  assert.match(text[1], /codex.*computer pc.*working/);
+  assert.match(text[0], /claude.*cloud desktop Studio.*idle/);
+  assert.match(text[1], /codex.*computer Work PC.*working/);
   assert.match(text[2], /helper.*in use in the app/);
   assert.match(text[3], /next.*waiting its turn/);
   // It can be opened and started over as an idle one.

@@ -804,6 +804,14 @@ rm -f "$f"
                     reply["responders"] = await run_in_threadpool(
                         chat.responders, query["group"]
                     )
+                # Keep the origin ID for actions. Only display names visible to this reader.
+                show_desktops = managed and sites.permits("desktop_access", user)
+                for entry in reply["messages"] + reply.get("responders", []):
+                    key = entry["origin"]
+                    if entry["kind"] == "machine":
+                        entry["origin_name"] = queue.machines.get(key, {}).get("name", key)
+                    elif entry["kind"] == "desktop" and show_desktops and managed.allowed(key, user):
+                        entry["origin_name"] = managed.items.get(key, {}).get("name", key)
                 return JSONResponse(reply)
             if action == "changes":
                 # What's new for anyone signed in: version notes only.

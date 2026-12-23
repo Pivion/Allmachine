@@ -218,7 +218,7 @@ allmachine chat respond --as codex --run 'codex exec' --group website
 
 The command runs in the folder the responder was started in, or in the folder there that is named like the group, so starting it in your projects folder makes a mention in `website` work in `website`. `ALLMACHINE_CHAT_NAME` and `ALLMACHINE_CHAT_GROUP` are set for it. Mentions written before the responder started are not answered, and runs happen one after another. If the responder is restarted while a mention waits or runs, which any change to it in a desktop's settings does, the group is told: "(Interrupted by a restart. Mention me again.)"
 
-Above the messages, **Chat** shows the agents that answer in the open group: the name, where it runs, and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
+Above the messages, **Chat** shows the agents that answer in the open group: the agent’s name, the name of its computer or cloud desktop (or its ID if the name is unavailable), and whether it is idle, working, waiting its turn, in use in the app or offline. "Waiting its turn" means that a mention waits for a run in another group, or for the note of another agent. Press a name to mention it.
 
 ### An agent's ongoing session
 

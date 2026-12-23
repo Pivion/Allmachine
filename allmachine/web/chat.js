@@ -36,7 +36,7 @@ function when(seconds){
 function origin(message){
   // The name is the author's choice; where it came from is the server's word.
   if(message.kind==="person")return message.name===message.origin?"person":"person "+message.origin;
-  return (message.kind==="desktop"?"cloud desktop ":"computer ")+message.origin;
+  return (message.kind==="desktop"?"cloud desktop ":"computer ")+(message.origin_name||message.origin);
 }
 // The agents that answer in the open group. What is said about a request has
 // its own place, so that the next refresh does not take it away.

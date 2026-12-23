@@ -460,6 +460,22 @@ class PortTunnels(unittest.TestCase):
         self.assertTrue(self.wait(lambda: not self.answers(local)))
         self.assertTrue(self.wait(lambda: self.broker.describe()["tunnels"] == []))
 
+    def test_a_local_port_that_was_busy_is_taken_once_it_is_free(self):
+        server = echo_tcp()
+        self.addCleanup(server.close)
+        port, public = server.getsockname()[1], 21000 + os.getpid() % 1000
+        busy = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(busy.close)
+        local = busy.getsockname()[1]
+        self.client("alpha", dict(enabled=True, publish=[dict(port=port, public=public)]))
+        beta, _, _ = self.client("beta", dict(enabled=True, use=[dict(machine="alpha", public=public, local=local)]))
+        self.assertTrue(self.wait(lambda: beta.uses and beta.uses[0]["state"] == "failed"), beta.uses)
+        self.assertIn("in use", beta.uses[0]["error"])
+        busy.close()  # Nobody changes a setting: it comes back by itself.
+        self.assertTrue(self.wait(lambda: self.answers(local), tunnels.RETRY + 4))
+        self.assertTrue(self.wait(lambda: beta.uses[0]["state"] == "open"))
+        self.assertIsNone(self.broker.again)  # Nothing is left to try.
+
     def test_the_dashboard_changes_settings_only_where_the_computer_allows_it(self):
         server = echo_tcp()
         self.addCleanup(server.close)

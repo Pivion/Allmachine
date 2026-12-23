@@ -88,6 +88,10 @@ jobs:
         run: |
           name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           docker build -t "$name:${{ steps.version.outputs.version }}" .
+          # What may not be passed on is not in the base, and did not come back.
+          docker run --rm --entrypoint sh "$name:${{ steps.version.outputs.version }}" -c '
+            for name in google-chrome-stable rar; do ! dpkg -s "$name" >/dev/null 2>&1 || { echo "$name is in the image." >&2; exit 1; }; done
+            test ! -e /opt/google'
           docker push "$name:${{ steps.version.outputs.version }}"
           # The tag a compose file follows: latest for stable, edge for edge.
           moving=$([ "$GITHUB_REF_NAME" = edge ] && echo edge || echo latest)

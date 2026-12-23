@@ -1,4 +1,5 @@
-FROM ghcr.io/selkies-project/selkies/desktop@sha256:71fc0a6836c60675ddb6d326e865de866178b5dd4964efc9229e59ab26278c41 AS base
+# The Selkies desktop without what may not be passed on: deploy/base/.
+FROM ghcr.io/pivion/allmachine@sha256:499c4bbb2d74779e12fd4a5c3c199209825c24787e48acbe9c7a15e35a3b9b33 AS base
 USER root
 FROM base AS clean
 RUN mkdir /tmp/app-sources && cp /etc/apt/sources.list.d/ubuntu.sources /tmp/app-sources/ && \

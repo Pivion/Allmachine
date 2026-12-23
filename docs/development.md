@@ -71,6 +71,8 @@ What the suite covers:
 | `tests/test_notes.py` | Notes of agents: what is kept, the three ways in, and `allmachine notes` on a computer and in a cloud desktop |
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
+| `tests/test_base_image.py` | The base image: what is taken out of it, and the comparison with what it was made from |
+| `tests/test_release_review.py` | The security review a stable release needs, the release notes and the release workflow |
 | `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
 | `tests/web/*.test.mjs`, `tests/test_web.py` | The dashboard's JavaScript, run with Node's own test runner against a small stand-in for the browser (`tests/web/dom.mjs`); the Python test runs them as part of `unittest` |
@@ -111,6 +113,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
 | `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
+| `deploy/base/` | The base of the image, without what may not be passed on |
 | `deploy/windows/` | A Windows virtual machine for testing, and the Windows runtime |
 | `deploy/container/` | Scripts that run inside the containers |
 
@@ -162,6 +165,14 @@ python3 deploy/windows/devvm.py create windows-dev \
 
 The edition is installed with Microsoft's published generic key, which does not activate Windows. Give `--product-key` for another edition or your own key.
 
+
+## The base image
+
+`deploy/base/` makes the image that the `Dockerfile` starts from: the Selkies desktop without Google Chrome and RAR, which may not be passed on. Deleting them in a later layer would still publish them in the layers below, so `deploy/base/Dockerfile` removes them (`trim.sh`) and copies what is left into an image that starts from nothing. That makes one large layer. It is published apart from the releases and named by digest, so an update of Allmachine does not download it again.
+
+`trim.sh` also stops at any package that Ubuntu does not count as free, or that does not come from Ubuntu, unless it is on the short list there. Before adding one to that list, read its licence: may it be included in other software and passed on? Then name it in [THIRD-PARTY.md](../THIRD-PARTY.md).
+
+To change the base, such as for a newer Selkies image: edit the digest in `deploy/base/Dockerfile`, then start the `base-image` workflow by hand with the next number. It builds the image, compares every file and setting with what it was made from, looks through all layers for the removed programs, installs Chrome from Google the way a desktop does, and publishes `:base-<number>`. Its summary shows the `FROM` line for the `Dockerfile`. A published base is never replaced; a change gets the next number.
 
 ## The Windows runtime
 

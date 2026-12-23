@@ -20,6 +20,10 @@ class BaseImage(unittest.TestCase):
         # The last stage starts from nothing: no layer below holds the originals.
         self.assertEqual(stages[-1], "scratch")
         self.assertRegex(stages[0], r"@sha256:[0-9a-f]{64}$")
+        # The image itself starts from the result, and never from the original.
+        image = (ROOT / "Dockerfile").read_text()
+        self.assertRegex(image, r"(?m)^FROM ghcr\.io/pivion/allmachine@sha256:[0-9a-f]{64} AS base$")
+        self.assertNotIn("selkies-project", image)
         trim = (ROOT / "deploy/base/trim.sh").read_text()
         self.assertIn("dpkg --purge google-chrome-stable rar", trim)
 

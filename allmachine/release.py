@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.40.1"
+SERVER_VERSION = "0.40.2"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.40.2",
+        (
+            "Google Chrome and the RAR archiver are no longer part of the image, since their terms do not allow passing them on. Cloud desktops that have Chrome keep it: it is downloaded from Google when the desktop is recreated.",
+            "New cloud desktops start with Firefox. Google Chrome can be chosen as before.",
+            "Fixed: a port tunnel whose local port was busy for a moment stayed closed until something was changed. It is tried again every few seconds.",
+            "Fixed: Chrome could fail to start in a cloud desktop, or ask for a keyring, after Update apps had renewed it.",
+        ),
+    ),
     (
         "0.40.1",
         (

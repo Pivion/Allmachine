@@ -8,8 +8,8 @@ Licences marked *per upstream* are as the project states them; the others were r
 
 | Component | Use | Licence |
 | --- | --- | --- |
-| [Selkies desktop image](https://github.com/selkies-project/selkies) | Base image: the Linux desktop and its browser streaming | MPL 2.0 (*per upstream*, from the project's `LICENSE` file). The image also contains software from many other projects under their own licences |
-| [Google Chrome](https://www.google.com/chrome/) and [Mozilla Firefox](https://www.mozilla.org/firefox/) | Web browsers, part of the base image | Chrome: proprietary, under Google's terms of service. Firefox: MPL 2.0 |
+| [Selkies desktop image](https://github.com/selkies-project/selkies) | Base image: the Linux desktop and its browser streaming, without the programs named below | MPL 2.0 (*per upstream*, from the project's `LICENSE` file). The image also contains software from many other projects under their own licences |
+| [Mozilla Firefox](https://www.mozilla.org/firefox/) | Web browser, Mozilla's own unmodified package | MPL 2.0 |
 | [Ubuntu](https://ubuntu.com/legal/open-source-licences) packages | Operating system and desktop applications | Various free software licences, in `/usr/share/doc/*/copyright` |
 | [noVNC](https://github.com/novnc/noVNC) 1.7.0 | Viewer for a registered PC's screen | MPL 2.0 for the core library; its HTML, CSS and images under BSD and other permissive licences. Full text in `/opt/allmachine/novnc/LICENSE.txt` |
 | [xterm.js](https://github.com/xtermjs/xterm.js) 6.0.0 and its fit add-on | Browser terminal | MIT. Texts in `/opt/allmachine/xterm/` |
@@ -21,9 +21,22 @@ Licences marked *per upstream* are as the project states them; the others were r
 | Modified [TigerVNC](https://github.com/TigerVNC/tigervnc) 1.16.2 (`w0vncserver`) | Wayland screen sharing; the server passes it to clients that need it | GPL 2.0 or later. The binary, its full source, Allmachine's patch (`cosmic.patch`), the build script and the licence text are together in `/opt/allmachine/wayland-helper.zip` |
 | Chromium seccomp profile from [Microsoft Playwright](https://github.com/microsoft/playwright) | `deploy/chromium-seccomp.json` | Apache 2.0, in [deploy/PLAYWRIGHT-LICENSE](deploy/PLAYWRIGHT-LICENSE) |
 
+### Not under an open licence
+
+Ubuntu counts these as not free. They are in the image because their terms allow passing them on:
+
+| Component | Use | Terms |
+| --- | --- | --- |
+| [UnRAR](https://www.rarlab.com/rar_add.htm) | Opening `.rar` archives | Freeware. May be distributed, also inside other software. Its source may not be used to develop a RAR compatible archiver or to re-create the RAR compression algorithm, which is proprietary. Full text in `/usr/share/doc/unrar/copyright` |
+| Intel video drivers (`intel-media-va-driver-non-free`, `i965-va-driver-shaders`) | Video encoding and decoding on Intel graphics | MIT and EPL 1.0, with small programs for the graphics chip that Intel provides without their source. Texts in `/usr/share/doc/*/copyright` |
+
+`nvtop` (GPL 3.0) and `libnvidia-egl-gbm1` (MIT) are open themselves; Ubuntu lists them apart because they are of use with drivers that are not.
+
+The Selkies image comes with Google Chrome, which is proprietary, and with the RAR archiver, whose licence forbids including it in other software. Allmachine's image is made without them: they are in none of its layers. Images up to server 0.40.1 still contained both.
+
 ## Installed into cloud desktops by choice
 
-Google Chrome and Mozilla Firefox come with the base image. A cloud desktop where they are not selected has them removed, but the image still contains them. No other vendor application is in the image. When an administrator chooses Codex in ChatGPT, Claude Desktop, Hermes Desktop, Visual Studio Code or another catalog app for a cloud desktop, it is downloaded from its vendor into that desktop under the vendor's terms. Their versions change over time, and their terms decide whether a container with them installed may be passed on.
+When an administrator chooses Google Chrome, Codex in ChatGPT, Claude Desktop, Hermes Desktop, Visual Studio Code or another catalog app for a cloud desktop, it is downloaded from its vendor into that desktop under the vendor's terms. Their versions change over time, and their terms decide whether a container with them installed may be passed on.
 
 ## On registered computers
 

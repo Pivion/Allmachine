@@ -46,6 +46,7 @@ from .worker import (
 )
 
 SOCKET = Path("/opt/allmachine/workspace/tunnel.sock")
+RETRY = 3  # seconds until a port that could not be taken is tried again
 FRAME = 1024 * 1024
 TUNNELS = 64
 STREAMS = 256
@@ -139,6 +140,7 @@ class Tunnels:
         self.count = 0
         self.dirty = False
         self.task = None
+        self.again = None  # the timer for ports that could not be taken
 
     def enabled(self):
         return self.sites.general["tunnel_access"] != "off"
@@ -388,6 +390,16 @@ class Tunnels:
             with suppress(OSError, ValueError, RuntimeError):
                 await self.reconcile()
 
+    def retry(self):
+        """A port that was busy is free at some point, and nobody says when."""
+        if self.again is None:
+
+            def now():
+                self.again = None
+                self.changed()
+
+            self.again = asyncio.get_running_loop().call_later(RETRY, now)
+
     async def reconcile(self):
         machines = [link for link in list(self.links.values()) if link.kind == "machine"]
         wanted = {}
@@ -430,6 +442,7 @@ class Tunnels:
                     link.states[key[1:]] = ("open", "")
                 except Refused as exc:
                     link.states[key[1:]] = ("failed", str(exc))
+                    self.retry()
         catalog = self.catalog()
         for link in machines:
             if link.alive and link.settings is not None:

@@ -66,6 +66,10 @@ def main():
     if sys.argv[1:2] == ["notes"]:
         # What the agents of this server know and are doing.
         os.execv(NOTES, [NOTES, *sys.argv[2:]])
+    if sys.argv[1:2] == ["home"]:
+        # Home Assistant, as far as this desktop may.
+        tool = "/usr/local/bin/allmachine-home"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["notify"]:
         # A message to the user, where this desktop may send some.
         tool = "/usr/local/bin/allmachine-notify"
@@ -105,6 +109,9 @@ def main():
     )
     commands.add_parser(
         "notes", help="Share notes and what you are doing with the other agents"
+    )
+    commands.add_parser(
+        "home", help="Devices of the user's Home Assistant, if this desktop may"
     )
     commands.add_parser(
         "notify", help="Send the user a message on their phone, if this desktop may"

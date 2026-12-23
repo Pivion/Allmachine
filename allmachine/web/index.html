@@ -229,6 +229,28 @@
     <div class="tabs" id="integrationTabs" role="tablist" aria-label="Kinds of integrations">
       <button type="button" role="tab" id="proxmoxTab" aria-controls="proxmoxPanel" aria-selected="true">Proxmox</button>
       <button type="button" role="tab" id="gotifyTab" aria-controls="gotifyPanel" aria-selected="false">Gotify</button>
+      <button type="button" role="tab" id="homeTab" aria-controls="homePanel" aria-selected="false">Home Assistant</button>
+    </div>
+    <div id="homePanel" role="tabpanel" aria-labelledby="homeTab" hidden>
+    <form id="homeForm" class="group fields">
+      <h3 class="wide">Home Assistant</h3>
+      <small class="wide">Agents and cloud apps can read and switch the devices you choose here. In Home Assistant, open your profile, then Security, and create a long-lived access token. To let a desktop change the setup, it has to be the token of an administrator there.</small>
+      <label>Address<input name="url" required placeholder="http://192.168.1.20:8123" autocapitalize="off" spellcheck="false"></label>
+      <label>Access token<input name="token" type="password" autocomplete="off"></label>
+      <small class="wide" id="homeState" role="status"></small>
+      <div class="controls wide"><button class="primary">Save and connect</button><button type="button" id="homeDisconnect" class="remove">Disconnect</button></div>
+    </form>
+    <form id="homeChoice" class="group" hidden>
+      <h3>Cloud desktops</h3>
+      <p>What agents may do with <code>allmachine home</code>, and everybody else who can open the desktop. <strong>Change the setup</strong> reaches everything: an automation can use any device, also those not chosen below.</p>
+      <div id="homeDesktops"></div>
+      <h3>Devices</h3>
+      <p>Nothing can be used until you choose it. A cloud app also needs your permission for each device, on its card.</p>
+      <div class="homeSearch"><input id="homeSearch" type="search" placeholder="Search by name or ID" aria-label="Search devices"><label class="check"><input type="checkbox" id="homeChosen">Only chosen</label></div>
+      <div id="homeDevices"></div>
+      <small id="homeCount"></small>
+      <div class="controls"><button class="primary">Save choices</button></div>
+    </form>
     </div>
     <div id="gotifyPanel" role="tabpanel" aria-labelledby="gotifyTab" hidden>
     <form id="gotifyForm" class="group fields">

@@ -90,13 +90,14 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!(data.proxmox||data.gotify)||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!(data.proxmox||data.gotify||data.homeassistant)||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
   if(data.gotify)renderGotify(data.gotify,data.desktops?.items||[]);
+  if(data.homeassistant)renderHome(data.homeassistant,data.desktops?.items||[]);
   $("#cloudAppsForm").hidden=!data.apps||!data.desktops;
   if(data.apps&&data.desktops)renderCloudAppsSettings(data.apps,data.desktops.items);
   renderTunnels(data.tunnels);
@@ -422,6 +423,98 @@ for(const tab of document.querySelectorAll("#integrationTabs button")){
     }
   };
 }
+// The Home Assistant tab. homeList is what Home Assistant has, null until it was
+// asked. homeLevels is what is chosen on the page, saved or not yet.
+let homeList=null,homeLevels={},homeDirty=false;
+const HOME_ROWS=100;
+function homeSelect(value,choices,change,label){
+  const select=el("select");
+  select.setAttribute("aria-label",label);
+  for(const [id,text] of choices)select.append(new Option(text,id,false,id===value));
+  select.onchange=()=>{homeDirty=true;change(select.value);};
+  return select;
+}
+function homeRow(title,detail,select){
+  const row=el("div",undefined,"homeRow"),text=el("div");
+  text.append(el("span",title),el("small",detail));
+  row.append(text,select);
+  return row;
+}
+function renderHomeDevices(){
+  const words=$("#homeSearch").value.toLowerCase().split(/\s+/).filter(Boolean),only=$("#homeChosen").checked;
+  // A chosen device that Home Assistant no longer has stays visible, so it can be taken off.
+  const known=new Set((homeList||[]).map(d=>d.device));
+  const all=[...(homeList||[]),...Object.keys(homeLevels).filter(id=>!known.has(id)).map(id=>({device:id,name:id,state:homeList?"not there any more":"",switch:homeLevels[id]==="switch",risk:""}))];
+  const found=all.filter(d=>(!only||homeLevels[d.device])&&words.every(w=>(d.name+" "+d.device).toLowerCase().includes(w)));
+  $("#homeDevices").replaceChildren(...found.slice(0,HOME_ROWS).map(d=>{
+    const row=homeRow(d.name,d.device+(d.state?" · "+d.state:""),homeSelect(homeLevels[d.device]||"",[["","Not used"],["read","May read"],...(d.switch?[["switch","May switch"]]:[])],value=>{
+      if(value)homeLevels[d.device]=value;else delete homeLevels[d.device];
+      warn.hidden=!d.risk||value!=="switch";
+      homeCount(found.length);
+    },d.name));
+    const warn=el("small",d.risk,"homeRisk");
+    warn.hidden=!d.risk||homeLevels[d.device]!=="switch";
+    row.firstChild.append(warn);
+    return row;
+  }));
+  homeCount(found.length);
+}
+function homeCount(found){
+  const chosen=Object.keys(homeLevels).length;
+  $("#homeCount").textContent=(homeList?found>HOME_ROWS?"Showing "+HOME_ROWS+" of "+found+". Search to find others. ":found?"":"Nothing found. ":"")+(chosen?chosen+" chosen.":"No device is chosen yet.")+(homeDirty?" Not saved yet.":"");
+}
+function renderHome(home,desktops,again=false){
+  const form=$("#homeForm"),choice=$("#homeChoice");
+  // The page is drawn again while somebody works on it: keep what they did.
+  if(!again&&(homeDirty||form.dataset.loaded&&form.contains(document.activeElement)))return;
+  loadValues("#homeForm",{url:home.url,token:""});
+  form.dataset.loaded="yes";
+  controls("#homeForm","token").placeholder=home.connected?"Leave empty to keep the stored one":"";
+  controls("#homeForm","token").required=!home.connected;
+  $("#homeState").textContent=!home.connected?"Not connected.":home.error?"Connected before, but: "+home.error:"Connected to "+home.name+".";
+  $("#homeDisconnect").hidden=choice.hidden=!home.connected;
+  homeLevels={...home.devices};
+  homeDirty=false;
+  const active=desktops.filter(d=>!d.deleted);
+  $("#homeDesktops").replaceChildren(...(active.length?active.map(d=>{
+    const select=homeSelect(home.desktops[d.id]||"",[["","Nothing"],["read","Read"],["switch","Read and switch"],["setup","Change the setup"]],()=>homeCount(0),d.name);
+    select.dataset.desktop=d.id;
+    return homeRow(d.name,"",select);
+  }):[el("small","There are no cloud desktops yet.")]));
+  if(!home.connected)homeList=null;
+  renderHomeDevices();
+}
+async function loadHomeDevices(){
+  if(!adminData?.homeassistant?.connected||homeList)return;
+  $("#homeCount").textContent="Asking Home Assistant…";
+  try{homeList=(await request("homeassistant",{op:"devices"})).devices;renderHomeDevices();}
+  catch(error){$("#homeCount").textContent=error.message;}
+}
+async function saveHome(body,said){
+  adminData.homeassistant=await request("homeassistant",body);
+  renderHome(adminData.homeassistant,adminData.desktops?.items||[],true);
+  status(said);
+  await loadHomeDevices();
+}
+$("#homeTab").addEventListener("click",loadHomeDevices);
+$("#homeSearch").oninput=$("#homeChosen").onchange=renderHomeDevices;
+$("#homeForm").onsubmit=async event=>{
+  event.preventDefault();
+  const url=controls("#homeForm","url").value.trim(),token=controls("#homeForm","token").value.trim();
+  try{homeList=null;await saveHome({op:"configure",url,token},"Home Assistant connected. Choose what may be used.");}
+  catch(error){failure(error);$("#homeState").textContent=error.message;}
+};
+$("#homeChoice").onsubmit=async event=>{
+  event.preventDefault();
+  const desktops={};
+  for(const select of $("#homeDesktops").querySelectorAll("select"))if(select.value)desktops[select.dataset.desktop]=select.value;
+  try{await saveHome({op:"configure",url:adminData.homeassistant.url,devices:homeLevels,desktops},"Choices saved.");}
+  catch(error){failure(error);}
+};
+$("#homeDisconnect").onclick=async()=>{
+  if(!await ask("Disconnect Home Assistant? The stored token, your choices and the earlier versions of changed automations are deleted here.","Disconnect"))return;
+  try{await saveHome({op:"disconnect"},"Home Assistant disconnected.");}catch(error){failure(error);}
+};
 // The Gotify tab: where messages go, and what is worth one.
 function gotifyTicks(box,name,items,chosen,none){
   box.replaceChildren(...(items.length?items.map(([value,text])=>{

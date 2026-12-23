@@ -115,7 +115,7 @@ Map one host folder to `/config`. It must be a folder on a local disk: it holds 
 
 | Inside `/config` | Content |
 | --- | --- |
-| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, and the LAN certificate with its private key |
+| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, the Home Assistant address and token with earlier versions of changed automations, and the LAN certificate with its private key |
 | `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
 | `workspace/` | Links and the socket that workspace cloud desktops use |
 | `run/` | Private sockets between the manager, the dashboard, each desktop and each cloud app |
@@ -292,6 +292,26 @@ Under **Messages from agents**, tick the cloud desktops whose agents may send yo
 A cloud app can send messages as well, where you allowed it the permission `notify` on its card. Each carries the name of the app and "(app)", and an app can send 20 an hour too.
 
 The settings are for administrators on the HTTPS dashboard, and no cloud desktop can change them. The token stays in the data folder and is not shown again. It is sent only to the address it was entered for: another address asks for a token again. With an `http://` address it crosses the network unencrypted.
+
+### Home Assistant for agents and cloud apps
+
+1. In Home Assistant, open your profile, then **Security**, and create a long-lived access token. Such a token can do what its user can. A user of its own without administrator rights is enough for reading and switching; changing the setup takes an administrator's.
+2. In **Settings → Integrations → Home Assistant**, enter the address, such as `http://192.168.1.20:8123`, and the token. The dashboard tries both before it stores them.
+3. Choose what each cloud desktop may do, and which devices may be read or switched. Save.
+
+| A desktop with | Can |
+|----------------|-----|
+| Read | See the state of the chosen devices |
+| Read and switch | Also switch those chosen as **May switch**, with a fixed list of actions for each kind of device |
+| Change the setup | Also change automations, scripts, scenes, helpers, dashboards, areas and names, and make any other call of Home Assistant's API |
+
+- **Nothing can be used until you choose it.** For a desktop that may read or switch, and for cloud apps, a device you did not choose does not exist: not in a list, and not when asked for by name. Of a chosen one, only the state and common details are passed on, never a location or the key to a camera picture.
+- **Changing the setup reaches everything.** An automation can use any device, including locks you did not choose, so the choices below do not hold for such a desktop. It is meant for a desktop only you can open. Users, access tokens and add-ons are refused, but an automation can still do what Home Assistant lets automations do, such as restarting an add-on. Make a backup in Home Assistant first.
+- **Locks, garage doors, alarms and valves** carry a warning, and so do scripts, scenes and automations, which do whatever they were made to do.
+- **Cloud apps** ask for `home.read` or `home.switch` for one device each. An app needs your permission on its card and the choice here.
+- **What was switched or changed is recorded** with the desktop or app, in the control log of the desktop (`allmachine admin log`) or the history of the app.
+
+Connecting, choosing more devices and allowing a desktop more ask for your password. Taking something away does not. The settings are for administrators on the HTTPS dashboard, and no cloud desktop can change them. The token stays in the data folder, is not shown again and goes only to the address it was entered for. With an `http://` address it crosses the network unencrypted.
 
 ### Updating the server from the dashboard
 

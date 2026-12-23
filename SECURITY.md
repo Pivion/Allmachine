@@ -27,6 +27,7 @@ Reports are most useful where the software breaks a promise it makes. The ones i
 - **A cloud desktop cannot read another desktop's home**, the dashboard's data or the Docker socket.
 - **A cloud desktop reaches Proxmox only through its permissions.** The API token never leaves the dashboard, a desktop cannot change what it was given, and without the permission for existing guests or for full control it cannot act on a virtual machine or container Allmachine did not create.
 - **A cloud desktop or cloud app can send messages through Gotify only where that was allowed**, 20 an hour and under its own name. It cannot read the token or change where messages go.
+- **A cloud desktop or cloud app reaches only the Home Assistant devices that were chosen**, with the actions of its level, and never the access token. The exception is a desktop that may change the setup, [by design](#what-is-by-design).
 - **A temporary machine gets nothing but its own channels.** Its key cannot open the dashboard, a cloud desktop, a project or another machine, it stops working at the end time on every channel, and nothing of it stays on the computer.
 - **A registered computer gives no access until its owner allows it there:** agent commands, the browser terminal, remote desktop, port tunnels, remote configuration and remote updates are separate switches on that computer, off by default. Folders are on, but nothing is shared until it is chosen. The exception is a virtual machine that a cloud desktop registers through Proxmox: it starts with agent commands and the terminal on.
 - **A port tunnel reaches only published ports**, on `127.0.0.1` of the computer that published them.
@@ -46,6 +47,7 @@ These are deliberate, documented, and not vulnerabilities by themselves:
 - An administrator of the dashboard is trusted. With the Full administration control level, so is the cloud desktop that was given it.
 - Inside a cloud desktop there is no boundary between the desktop user and root. The desktop image leaves most system files owned by the desktop user, so a program in a desktop can run code as root in that desktop's container. What confines a desktop is its container: no Docker socket, no other desktop's home, no added privileges, a system call filter, and only the folders it was given.
 - A cloud desktop with Proxmox permissions can do what was ticked for it, to the extent the API token allows in Proxmox. With **create** and **register** it can add machines that take agent commands, and with **api** it can do anything the token can except manage Proxmox users, tokens and permissions.
+- A cloud desktop that may change the setup of Home Assistant can use every device there, since an automation can. Users, access tokens and add-ons are refused to it, which guards against accidents and not against intent.
 - The host settings `MACHINE_FOLDERS`, `ALLOW_NFS_MOUNTS`, `SELF_DEPLOY_SOURCE` and `SELF_UPDATE` each grant something powerful to whoever can use it. The [deployment guide](deploy/README.md) says what.
 - Whoever can run Docker on the host can do anything to Allmachine.
 

@@ -20,6 +20,8 @@ WANTS = [
     dict(use="desktops.control", desktop="Other", reason="Restart it at night"),
     dict(use="internet", host="api.example.com", reason="Weather"),
     dict(use="notify", reason="Say when it rains"),
+    dict(use="home.read", device="sensor.hall", reason="Show it"),
+    dict(use="home.switch", device="light.desk", reason="Blink when it rains"),
 ]
 
 
@@ -444,6 +446,35 @@ class Permissions(test_apps.Functions):
         # Taken back, it ends at once.
         self.permit(password=False)
         self.use("notify", dict(text="again"), 403)
+
+    def test_a_device_needs_the_choice_in_settings_and_the_permission(self):
+        home, calls = self.app.state.home, []
+
+        def ask(url, token, path, body=None, method=None):
+            calls.append(path)
+            if path == "config":
+                return dict(location_name="Home")
+            device = body["entity_id"] if body else path.removeprefix("states/")
+            one = dict(entity_id=device, state="on", attributes={})
+            return [one] if body else one
+
+        home.ask = ask
+        self.permit("home.read", "home.switch")
+        self.use("home.read", dict(device="sensor.hall"), 409)
+        home.configure(dict(url="http://a.example", token="t" * 30, devices={"sensor.hall": "read", "light.desk": "read"}))
+        self.assertEqual(self.use("home.read")["state"], "on")
+        problem = next(p["problem"] for p in self.card()["permissions"] if p["use"] == "home.switch")
+        self.assertIn("not chosen", problem)
+        self.use("home.switch", dict(action="on"), 409)
+        self.assertFalse(any("services" in path for path in calls))
+        home.configure(dict(url="http://a.example", devices={"light.desk": "switch", "lock.front": "switch"}))
+        self.assertEqual(self.use("home.switch", dict(action="on", values=dict(brightness=5)))["state"], "on")
+        self.use("home.switch", dict(action="explode"), 400)
+        # Another device than the one allowed is not reached by naming it.
+        self.use("home.switch", dict(device="lock.front", action="unlock"), 403)
+        self.use("home.read", None, 409)
+        done = [d["action"] for d in self.post("apps", dict(op="history", id=self.key)).json()["history"]]
+        self.assertIn("home.switch on light.desk", done)
 
     def test_what_an_app_did_is_recorded_without_contents(self):
         self.permit("files.write", "commands.run", "files.read")

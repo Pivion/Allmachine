@@ -63,6 +63,7 @@ RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/
     install -m755 container/tunnel.py /usr/local/bin/allmachine-tunnel && \
     install -m755 container/notes.py /usr/local/bin/allmachine-notes && \
     install -m755 container/notify.py /usr/local/bin/allmachine-notify && \
+    install -m755 container/home.py /usr/local/bin/allmachine-home && \
     install -m755 container/app.py /usr/local/bin/allmachine-app && \
     install -Dm644 container/allmachine.png /usr/share/pixmaps/allmachine.png && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \

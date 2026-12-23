@@ -243,6 +243,7 @@ class Control:
         # how a new guest is registered as a machine.
         self.proxmox = None
         self.notify = None
+        self.home = None
         self.registration = None
         # Cloud apps, set by the server too.
         self.apps = None
@@ -392,8 +393,38 @@ class Control:
         except ValueError as exc:
             return dict(status=400, data=dict(error=str(exc)))
 
+    def household(self, key, body):
+        """A desktop's request to Home Assistant, held to what was chosen for it."""
+        from .homeassistant import Refused, TooMany
+
+        item = self.desktops.items.get(key)
+        body = body if isinstance(body, dict) else {}
+        op = str(body.get("op"))[:24]
+        try:
+            if not self.home or not item or item.get("deleted"):
+                raise Refused("This server is not connected to Home Assistant.")
+            status, data = 200, self.home.from_desktop(key, body)
+        except Refused as exc:
+            status, data = 403, dict(error=str(exc))
+        except TooMany as exc:
+            status, data = 429, dict(error=str(exc))
+        except ValueError as exc:
+            status, data = 400, dict(error=str(exc))
+        said = dict(
+            set=f"{body.get('device')} {body.get('action')}",
+            api=f"{body.get('method')} {body.get('path')}",
+            page=str((body.get("message") if isinstance(body.get("message"), dict) else {}).get("type")),
+        ).get(op, f"{body.get('kind', '')} {body.get('id', body.get('number', ''))}")
+        reading = op in ("list", "get", "setup-list", "setup-get", "setup-history") or op == "api" and body.get("method") == "GET"
+        if not reading:
+            self.record(key, f"home {op} {said}".strip(), status)
+        return dict(status=status, data=data)
+
     async def handle(self, key, request):
         level = self.level(key)
+        if isinstance(request, dict) and request.get("op") == "home":
+            # Separate from the control level: what was chosen in Settings decides.
+            return await run_in_threadpool(self.household, key, request.get("body"))
         if isinstance(request, dict) and request.get("op") == "notify":
             # Separate from the control level: a switch of its own decides.
             return await run_in_threadpool(self.notification, key, request.get("body"))
@@ -469,10 +500,11 @@ class Control:
                 self.apps and (self.apps.publishes(key) or self.apps.usable(key))
             )
             notifies = bool(self.notify and self.notify.allows(key) and not item.get("deleted"))
-            if level != "off" or grants or publishes or notifies:
+            home = self.home.allows(key) if self.home and not item.get("deleted") else None
+            if level != "off" or grants or publishes or notifies or home:
                 # A desktop is connected to for any of these, and a change
                 # in one of them ends its sessions.
-                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes, notifies)
+                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes, notifies, home)
         keys = [
             key
             for key in {*self.levels, *wanted}

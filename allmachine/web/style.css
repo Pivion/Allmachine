@@ -493,3 +493,17 @@ header a.button{display:inline-block}
 .note-head code{display:inline;margin:0;padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
 .note-head button{padding:5px 11px;font-size:13px}
 .launcher-choice button{align-content:start}
+#homeChoice:not([hidden]){display:block}
+#homeChoice h3{margin:18px 0 6px}
+#homeChoice h3:first-child{margin-top:0}
+#homeChoice .controls{margin-top:14px}
+#homeDesktops{margin-bottom:22px}
+.homeSearch{display:flex;gap:14px;align-items:center;margin:10px 0}
+.homeSearch input[type=search]{flex:1;min-width:0}
+.homeRow{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
+.homeRow>div{min-width:0;overflow-wrap:anywhere}
+.homeRow small{display:block;margin:0}
+.homeRow select{flex:none;width:210px;max-width:52%}
+.homeRow .homeRisk{color:#923030}
+[data-theme=dark] .homeRow .homeRisk{color:#ffb6a7}
+#homeDevices{max-height:460px;overflow:auto;padding-right:8px}

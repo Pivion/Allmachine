@@ -51,6 +51,8 @@ from .download import (
     launcher_update,
     wayland_helper,
 )
+from .homeassistant import Home
+from .homeassistant import Refused as HomeRefused
 from .notes import Notes
 from .notify import Notify, Watch
 from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
@@ -419,6 +421,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
     notify = Notify(Path(db_path).parent) if not demo else None
+    home = Home(Path(db_path).parent) if not demo else None
 
     def guest_registration(session):
         """How a new Proxmox guest becomes an Allmachine machine.
@@ -548,6 +551,7 @@ rm -f "$f"
             apps.forget(desktop)
             proxmox.forget(desktop)
             notify.forget(desktop)
+            home.forget(desktop)
 
         managed.removed = removed
         # Desktops deleted before this was taken from them.
@@ -555,11 +559,13 @@ rm -f "$f"
             if item.get("deleted"):
                 proxmox.forget(key)
                 notify.forget(key)
+                home.forget(key)
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
         apps.calls = Calls(queue, managed)
         apps.calls.notify = notify
+        apps.calls.home = home
 
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
@@ -1059,6 +1065,7 @@ rm -f "$f"
                         desktops=managed.describe(user) if admin and managed else None,
                         proxmox=proxmox.public() if admin and proxmox else None,
                         gotify=notify.public() if admin and notify else None,
+                        homeassistant=home.public() if admin and home else None,
                         apps=await run_in_threadpool(apps.describe) if admin and apps else None,
                         tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
@@ -1500,6 +1507,31 @@ rm -f "$f"
                 return JSONResponse(await run_in_threadpool(act[body["op"]]))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+        if action == "homeassistant" and home:
+            if not site.secure and site.origin not in local_origins:
+                raise HTTPException(403, "Use the HTTPS dashboard for this.")
+            if user["name"].startswith(SERVICE):
+                # What of a home can be used is a person's to choose.
+                raise HTTPException(403, "A person has to do this on the dashboard.")
+            op = body.get("op")
+            try:
+                if op == "configure":
+                    if home.raises(body):
+                        await run_in_threadpool(
+                            accounts.confirm, user, body.get("authorize"), source
+                        )
+                    known = {
+                        key for key, item in (managed.items if managed else {}).items()
+                        if not item.get("deleted")
+                    }  # fmt: skip
+                    return JSONResponse(await run_in_threadpool(home.configure, body, known))
+                if op == "disconnect":
+                    return JSONResponse(await run_in_threadpool(home.disconnect))
+                if op == "devices":
+                    return JSONResponse(await run_in_threadpool(home.everything))
+            except (ValueError, HomeRefused) as exc:
+                raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, "Choose a valid action.")
         if action == "proxmox" and proxmox:
             # Settings are a person's: a credential is stored, and a desktop
             # is given power over the virtual machines.
@@ -1641,6 +1673,7 @@ rm -f "$f"
     app.state.queue = queue
     app.state.tunnels = tunnels
     app.state.notify = notify
+    app.state.home = home
     if notify:
         app.state.watch = Watch(notify, queue, managed, apps, releases)
     if managed and not demo:
@@ -1649,6 +1682,7 @@ rm -f "$f"
         )
         control["channel"].proxmox = proxmox
         control["channel"].notify = notify
+        control["channel"].home = home
         control["channel"].apps = app.state.apps = apps
         app.state.abilities = abilities
         app.state.sites = sites

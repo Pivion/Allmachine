@@ -89,6 +89,10 @@ what is allowed now, which can change at any time.
   desktops.control {"op": "start"}, also stop, restart and status
   internet         {"url": "https://api.example.com/x", "method": "GET",
                    "headers": {}, "text": "..."} for a request to that host
+  home.read        {"device": "sensor.hall"}: its state. A manifest names each
+                   device: {"use": "home.read", "device": "sensor.hall", ...}
+  home.switch      {"device": "light.desk", "action": "on", "values":
+                   {"brightness": 40}}; actions as in allmachine home --help
   notify           {"text": "It rains soon"}, also "title" and "priority" (low,
                    normal, high): a message to the person's phone. 409 where no
                    Gotify is connected, 429 after 20 in an hour

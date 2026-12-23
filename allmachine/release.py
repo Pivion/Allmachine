@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.43.0"
+SERVER_VERSION = "0.44.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,15 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.44.0",
+        (
+            "Home Assistant: agents and cloud apps can read and switch devices of your home, under Settings → Integrations → Home Assistant. Only devices you choose can be used, and the access token stays on the server.",
+            "Cloud desktops you allow use allmachine home. A level of its own lets a desktop change the setup of Home Assistant, such as automations and dashboards. The earlier version of a changed automation, script or scene is kept.",
+            "Cloud apps can ask for the permissions home.read and home.switch, for one device each.",
+            "Desktops need the new image for allmachine home.",
+        ),
+    ),
     (
         "0.43.0",
         (

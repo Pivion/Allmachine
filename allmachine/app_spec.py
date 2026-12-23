@@ -14,6 +14,8 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from .homeassistant import DEVICE
+
 MANIFEST = "allmachine-app.json"
 LIMIT = 20  # apps of one installation
 PACKED = 100 * 1024 * 1024  # bytes of an archive as it is sent
@@ -177,6 +179,8 @@ PERMISSIONS = {
     "desktops.control": (("desktop",), True),
     "internet": (("host",), True),
     "notify": ((), False),
+    "home.read": (("device",), False),
+    "home.switch": (("device",), True),
 }
 # What earlier versions had. An app that still asks for it goes on without.
 RETIRED = ("chat.read", "chat.post", "chat.mention")
@@ -189,6 +193,8 @@ MEANS = {
     "commands.run": "Run any program on the machine {machine}, with everything the account of its Allmachine client can reach.",
     "desktops.control": "Start, stop and restart the cloud desktop {desktop}.",
     "internet": "Exchange data with https://{host}. Whatever the app can read, it can send there.",
+    "home.read": "Read {device} in your Home Assistant.",
+    "home.switch": "Read {device} in your Home Assistant and switch it at any time.",
     "notify": "Send messages to your phone through Gotify, up to 20 an hour. Each carries the name of the app.",
 }
 # The same in a few words, for a list of them.
@@ -201,6 +207,8 @@ BRIEF = {
     "desktops.control": "Start and stop {desktop}",
     "internet": "Exchange data with {host}",
     "notify": "Send messages to your phone",
+    "home.read": "Read {device}",
+    "home.switch": "Switch {device}",
 }
 
 
@@ -261,10 +269,13 @@ def permissions(value):
                 or found != found.strip()
                 or "/" in found
                 or name == "host" and not host_name(found)
+                or name == "device" and not DEVICE.fullmatch(found)
             ):
                 wrong(
                     f"{what} needs a host such as api.example.com."
                     if name == "host"
+                    else f"{what} needs a device such as light.desk."
+                    if name == "device"
                     else f"{what} needs the name of a {name}."
                 )
         key = permission_key(item)

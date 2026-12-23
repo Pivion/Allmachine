@@ -143,7 +143,7 @@ class AppProxy(Handover):
         if not self.apps.exists(site.app):
             return PlainTextResponse("There is no app at this address.", 404)
         if path == OWN + "/enter" and request.method == "GET":
-            return self.enter(request, site)
+            return await run_in_threadpool(self.enter, request, site)
         granted = await run_in_threadpool(self.allowed, request, site)
         if path == OWN + "/entered" and request.method == "GET":
             if granted:

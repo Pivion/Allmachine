@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from allmachine import graphics
-from allmachine.accounts import Accounts
+from allmachine.accounts import Accounts, transaction
 from allmachine.desktops import Desktops
 from allmachine.server import create_app
 from allmachine.sites import Sites
@@ -52,23 +52,16 @@ class Installation(unittest.TestCase):
 
         Accounts(self.path, setup_token="example-token")
         self.d = Desktops(self.path, gpu, fake)
-        with (
-            patch("allmachine.server.ManagedDesktops", return_value=self.d),
-            patch.object(self.d, "start"),
-        ):
-            self.app = create_app(
-                dict(
-                    url=URL,
-                    desktop_url=self.ADDRESS,
-                    lan_ip="192.168.1.5",
-                    lan_cert=dict(pem="x", fingerprint="x"),
-                    managed_desktops=True,
-                    graphics=gpu,
-                    storage={"local": str(base)},
-                ),
-                self.path,
-                setup_token="example-token",
-            )
+        self.config = dict(
+            url=URL,
+            desktop_url=self.ADDRESS,
+            lan_ip="192.168.1.5",
+            lan_cert=dict(pem="x", fingerprint="x"),
+            managed_desktops=True,
+            graphics=gpu,
+            storage={"local": str(base)},
+        )
+        self.start()
         self.c = self.client(URL)
         creds = dict(name="owner", password="test-only-temp-password")
         self.post("setup", dict(**creds, token="example-token"))
@@ -83,6 +76,21 @@ class Installation(unittest.TestCase):
             "desktops", dict(op="create", name="QA", access="admin", options=options)
         ).json()["id"]
         self.root = "/desktop-" + self.key + "/"
+
+    def start(self):
+        """The dashboard, new or started again: what it kept is in its database."""
+        with (
+            patch("allmachine.server.ManagedDesktops", return_value=self.d),
+            patch.object(self.d, "start"),
+        ):
+            self.app = create_app(dict(self.config), self.path, setup_token="example-token")
+
+    def restarted(self, client):
+        """The same browser after a restart of the dashboard, with its cookies."""
+        after = self.client(str(client.base_url))
+        for cookie in client.cookies.jar:
+            after.cookies.set(cookie.name, cookie.value)
+        return after
 
     def client(self, url):
         client = TestClient(self.app, base_url=url, follow_redirects=False)
@@ -103,7 +111,8 @@ class DesktopAddress(Installation):
         self.assertTrue(target.startswith(DESK + "/enter?"), target)
         landed = desk.get(target)
         self.assertEqual(landed.status_code, 303)
-        self.assertEqual(landed.headers["location"], self.root + "?_am=1")
+        self.landed = landed.headers["location"]
+        self.assertTrue(self.landed.startswith(self.root + "?_am="), self.landed)
         return target
 
     def test_desktops_are_streamed_only_from_their_own_address(self):
@@ -177,6 +186,45 @@ class DesktopAddress(Installation):
         # Signing out of the dashboard ends the desktop address's session too.
         self.post("logout", {})
         self.assertEqual(desk.get(self.root + "assets/app.js").status_code, 403)
+
+    def test_an_open_desktop_outlives_a_restart_of_the_dashboard(self):
+        desk = self.client(DESK)
+        self.enter(self.c, desk)
+        page = self.landed
+        self.start()
+        desk = self.restarted(desk)
+        # The page loads itself again, at the address it was opened with.
+        self.assertEqual(desk.get(page).status_code, 503)
+        self.assertEqual(desk.get(self.root + "assets/app.js").status_code, 503)
+        # Signing out of the dashboard still ends it, also after the restart.
+        self.c = self.restarted(self.c)
+        self.post("logout", {})
+        self.assertEqual(desk.get(self.root + "assets/app.js").status_code, 403)
+
+    def end_sessions(self):
+        with transaction(self.path) as db:
+            self.assertEqual(db.execute("UPDATE handed_sessions SET expires=0").rowcount, 1)
+
+    def test_a_sign_in_that_ended_is_renewed_and_not_blamed_on_the_browser(self):
+        desk = self.client(DESK)
+        self.enter(self.c, desk)
+        page = self.landed
+        self.end_sessions()
+        # Its cookie is there and only unknown now: the dashboard hands it over again.
+        again = desk.get(page)
+        self.assertEqual((again.status_code, again.headers.get("location")), (303, URL + self.root))
+        self.enter(self.c, desk)
+        self.assertEqual(desk.get(self.landed).status_code, 503)
+        # An address from before this told them apart.
+        self.end_sessions()
+        self.assertEqual(desk.get(self.root + "?_am=1").status_code, 303)
+        # A browser that keeps none, or still has an older one, is told so and not sent in circles.
+        fresh = self.landed
+        for name, value in ((None, None), ("__Host-allmachine-desktop", "older")):
+            other = self.client(DESK)
+            if name:
+                other.cookies.set(name, value)
+            self.assertIn("did not keep the sign-in", other.get(fresh).text)
 
     def test_the_client_is_told_each_desktop_by_name(self):
         mine = self.c.get("/api/client-info").json()["desktops"]
@@ -256,7 +304,7 @@ class OwnAddresses(Installation):
         self.assertTrue(target.startswith(f"https://desk-{key}.example.com/enter?"), target)
         desk = desk or self.at(key)
         landed = desk.get(target)
-        self.assertEqual(landed.headers["location"], self.root_of(key) + "?_am=1")
+        self.assertTrue(landed.headers["location"].startswith(self.root_of(key) + "?_am="))
         return desk, target
 
     def test_each_desktop_opens_at_its_own_address(self):
@@ -288,6 +336,15 @@ class OwnAddresses(Installation):
         other.cookies.set("__Host-allmachine-desktop", value)
         self.assertEqual(other.get(self.root_of(self.other) + "assets/app.js").status_code, 403)
         self.assertEqual(other.get(self.root_of(self.other)).headers["location"], URL + self.root_of(self.other))
+
+    def test_each_sign_in_outlives_a_restart_for_its_own_desktop(self):
+        desk, _ = self.enter(self.key)
+        self.start()
+        desk = self.restarted(desk)
+        self.assertEqual(desk.get(self.root + "assets/app.js").status_code, 503)
+        other = self.at(self.other)
+        other.cookies.set("__Host-allmachine-desktop", desk.cookies["__Host-allmachine-desktop"])
+        self.assertEqual(other.get(self.root_of(self.other) + "assets/app.js").status_code, 403)
 
     def test_a_ticket_is_for_one_desktop(self):
         ticket = parse_qs(urlsplit(self.c.get(self.root).headers["location"]).query)["ticket"][0]

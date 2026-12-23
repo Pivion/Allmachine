@@ -12,16 +12,17 @@ page from one desktop cannot reach another either.
 import asyncio
 import base64
 import secrets
+import sqlite3
 import threading
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from urllib.parse import urlencode
 
 import aiohttp
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
-from .accounts import digest
+from .accounts import digest, transaction
 from .desktop_spec import BUS, read_small, valid_id
 
 TICKET_SECONDS = 60
@@ -36,11 +37,15 @@ class Handover:
 
     def __init__(self, accounts):
         self.accounts = accounts
-        # Tickets and sessions live in memory: a dashboard restart ends them
-        # and the browser is sent through the dashboard again.
+        # Tickets are worth a minute and live in memory. The sessions they become
+        # are kept, or every restart of the dashboard would end what is open.
         self.lock = threading.Lock()
         self.tickets = {}
-        self.sessions = {}
+        with transaction(accounts.path) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS handed_sessions("
+                "token BLOB PRIMARY KEY, session BLOB, place TEXT, expires INT)"
+            )
 
     def issue(self, session, place=""):
         """A single-use ticket for the browser that holds this dashboard session."""
@@ -48,7 +53,6 @@ class Handover:
         token = secrets.token_urlsafe(32)
         with self.lock:
             self.tickets = {k: v for k, v in self.tickets.items() if v[0] > now}
-            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
             self.tickets[digest(token)] = (now + TICKET_SECONDS, digest(session), place)
         return token
 
@@ -58,18 +62,31 @@ class Handover:
             entry = self.tickets.pop(digest(token), None) if token else None
             if not entry or entry[0] <= time.monotonic() or entry[2] != place:
                 return None
-            value = secrets.token_urlsafe(32)
+        value = secrets.token_urlsafe(32)
+        with transaction(self.accounts.path) as db:
+            db.execute("DELETE FROM handed_sessions WHERE expires<=?", (time.time(),))
             # Tied to the dashboard session: signing out there ends it here.
-            self.sessions[digest(value)] = (entry[1], time.monotonic() + lifetime, place)
+            db.execute(
+                "INSERT INTO handed_sessions VALUES(?,?,?,?)",
+                (digest(value), entry[1], place, int(time.time() + lifetime)),
+            )
         return value
 
     def holder(self, cookie, place=""):
         """Whose dashboard session this cookie stands for, if it still does."""
-        with self.lock:
-            entry = self.sessions.get(digest(cookie)) if cookie else None
-        if not entry or entry[1] <= time.monotonic() or entry[2] != place:
+        if not cookie:
             return None
-        return self.accounts.session_user(entry[0])
+        with closing(sqlite3.connect(self.accounts.path, timeout=5)) as db:
+            entry = db.execute(
+                "SELECT session FROM handed_sessions WHERE token=? AND place=? AND expires>?",
+                (digest(cookie), place, time.time()),
+            ).fetchone()
+        return self.accounts.session_user(entry[0]) if entry else None
+
+
+def mark(cookie):
+    """Stands in the address after signing in, to tell whether the browser kept this cookie."""
+    return digest(cookie).hex()[:16]
 
 
 class Desktop(Handover):
@@ -136,11 +153,13 @@ class Desktop(Handover):
         ):
             return Response(status_code=404)
         lifetime = self.sites.general["session_hours"] * 3600
-        value = self.redeem(request.query_params.get("ticket", ""), lifetime, site.desk)
+        value = await run_in_threadpool(
+            self.redeem, request.query_params.get("ticket", ""), lifetime, site.desk
+        )
         if not value:
             # Used or expired. The dashboard issues another if still signed in.
             return RedirectResponse(self.sites.dashboard_for(site).origin + to, 303)
-        response = RedirectResponse(to + "?" + ENTERED + "=1", 303)
+        response = RedirectResponse(to + "?" + ENTERED + "=" + mark(value), 303)
         response.set_cookie(
             site.cookie,
             value,
@@ -183,7 +202,11 @@ class Desktop(Handover):
                 return Response(status_code=403)
             if not site.desktop:
                 return RedirectResponse("/?desktop=" + ("1" if key == "main" else key))
-            if ENTERED in request.query_params:
+            entered, cookie = request.query_params.get(ENTERED), request.cookies.get(site.cookie, "")
+            # The mark stays in the address while the desktop is open. With the cookie
+            # it was made for, the sign-in only ended since: get another. (Addresses
+            # opened before the mark was one have a 1.)
+            if entered and not (cookie and entered in (mark(cookie), "1")):
                 # Just signed in here and still not recognised: the browser
                 # did not keep the cookie. Stop instead of going in circles.
                 return PlainTextResponse(

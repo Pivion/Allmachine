@@ -17,16 +17,29 @@
 <body>
 <header>
   <a class="brand" href="/" aria-label="Allmachine home"><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#134d44"/><path d="M6 17 16 11 26 17M6 23 16 17 26 23" stroke="#90e5c1" fill="none" stroke-width="2.6"/><path d="m6 11 10-6 10 6-10 6Z" fill="#f3fff9"/></svg>Allmachine</a>
-  <span id="mode"></span>
-  <span class="space"></span>
-  <button hidden id="news">What’s new</button>
-  <a hidden id="notesLink" class="button" href="/notes.html">Notes</a>
-  <button hidden id="integrations">Clients</button>
-  <button id="settings" hidden>Settings</button>
-  <select id="theme" aria-label="Appearance" title="Appearance on this browser">
-    <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-  </select>
-  <button id="logout" hidden>Sign out</button>
+  <div class="header-actions">
+    <span id="mode"></span>
+    <span class="space"></span>
+    <button hidden id="news">What’s new</button>
+    <a hidden id="notesLink" class="button" href="/notes.html">Notes</a>
+    <button hidden id="integrations">Clients</button>
+    <button id="settings" hidden>Settings</button>
+    <button id="logout" hidden>Sign out</button>
+  </div>
+  <div id="theme" role="radiogroup" aria-label="Appearance on this browser">
+    <label title="System">
+      <input type="radio" name="theme" value="system" aria-label="System">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+    </label>
+    <label title="Light">
+      <input type="radio" name="theme" value="light" aria-label="Light">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+    </label>
+    <label title="Dark">
+      <input type="radio" name="theme" value="dark" aria-label="Dark">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg>
+    </label>
+  </div>
 </header>
 <div id="lanNotice" hidden>Unencrypted LAN connection. Use HTTPS for private sign-ins and agent sessions.</div>
 <div id="error" role="alert" hidden></div>

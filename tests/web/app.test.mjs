@@ -700,3 +700,29 @@ test("port tunnels are on or off, as the server treats them", () => {
   assert.equal(web.run('tunnelChoice({tunnel_access:"operator"}).tunnel_access'), "admin");
   assert.equal(web.run('tunnelChoice({tunnel_access:"off"}).tunnel_access'), "off");
 });
+
+test("appearance tracks the chosen mode independently of the system colour scheme", () => {
+  const web = page();
+  const options = ["system", "light", "dark"].map(value => ({value}));
+  web.document.querySelectorAll = selector => selector === "#theme input" ? options : [];
+  web.run(`
+    const media = {matches: true, addEventListener(kind, fn) { this.change = fn; }};
+    matchMedia = () => media;
+    window.addEventListener = (kind, fn) => window[kind] = fn;
+    localStorage.setItem("allmachine-theme", "light");
+  `);
+  web.load("theme.js");
+  web.document.listeners.DOMContentLoaded[0]();
+  const check = (choice, theme) => {
+    assert.deepEqual(options.filter(option => option.checked).map(option => option.value), [choice]);
+    assert.equal(web.document.documentElement.dataset.theme, theme);
+  };
+  check("light", "light");
+  web.$("#theme").listeners.change[0]({target: options[0]});
+  assert.equal(web.run('localStorage.getItem("allmachine-theme")'), "system");
+  check("system", "dark");
+  web.run("media.matches = false; media.change()");
+  check("system", "light");
+  web.run('window.storage({key: "allmachine-theme", newValue: "dark"})');
+  check("dark", "dark");
+});

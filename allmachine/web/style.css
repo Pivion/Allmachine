@@ -182,14 +182,26 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 .viewer #pad[aria-pressed=true]{background:#0f6b5c;color:#fff;border-color:#0f6b5c}
 .viewer header button{padding:7px 12px}
 @media(max-width:680px){.viewer header{gap:7px;padding:8px}.viewer header .brand{display:none}}
-#theme{width:auto;max-width:118px;font-size:14px;padding:10px 12px}
+.header-actions{display:flex;flex:1;align-items:center;flex-wrap:wrap;gap:inherit;margin-right:16px}
+#theme{display:flex;flex:none;margin-left:auto;padding:3px;border:1px solid var(--line);border-radius:13px;background:var(--field,#f1f5f3)}
+#theme label{position:relative;place-items:center;width:36px;height:36px;border-radius:9px;color:var(--quiet)}
+#theme input{position:absolute;inset:0;height:100%;margin:0;opacity:0;cursor:pointer}
+#theme svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#theme label:hover{background:var(--active,#dbeee5);color:var(--accent)}
+#theme label:has(:checked){background:var(--accent);color:var(--panel,white)}
+#theme label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+@media(forced-colors:active){#theme label:has(:checked){border:2px solid Highlight}}
+@media(max-width:980px){
+ .header-actions{order:1;flex-basis:100%;margin:0}
+ .header-actions .space{display:none}
+ .header-actions:not(:has(button:not([hidden]),a:not([hidden]),#mode:not(:empty))){display:none}
+}
 #list button{min-width:0;max-width:100%}
 #list button span{min-width:0;line-height:1.35}
 #list small{display:block;font-size:12px;margin-top:3px;overflow-wrap:anywhere}
 #list button[aria-pressed=true] small{color:inherit}
 #sourceDetail{display:block;font-size:13px;margin:6px 0;color:var(--quiet);overflow-wrap:anywhere}
 #kicker{overflow-wrap:anywhere}
-@media(max-width:640px){#theme{padding:8px;font-size:13px}}
 :root[data-theme=dark]{color-scheme:dark;background:#101b1a;color:#e3efeb;--line:#314941;--quiet:#aac3bb;--accent:#8be3c2;--panel:#192a27;--field:#1e3330;--active:#204b40}
 [data-theme=dark] :is(header,form,.job,dialog){background:var(--panel);color:inherit}
 [data-theme=dark] :is(button,input,select,textarea,a,.disk,code){background:var(--field);border-color:#3c5851;color:inherit}

@@ -11,7 +11,7 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 ## The dashboard
 
-Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, and **Active jobs** appears while something runs. The selector at the top right switches between the system's appearance, **Light** and **Dark**.
+Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, and **Active jobs** appears while something runs. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
 
 ![Dashboard home with the server panel, cloud desktops, machines and projects](images/dashboard-home.jpg)
 

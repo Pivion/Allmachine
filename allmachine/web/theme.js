@@ -37,8 +37,7 @@
   try{value=localStorage.getItem(key)||value;}catch{}
   function apply(){
     document.documentElement.dataset.theme=value==="dark" || (value==="system" && media.matches)?"dark":"light";
-    const select=document.querySelector("#theme");
-    if(select)select.value=value;
+    for(const option of document.querySelectorAll("#theme input"))option.checked=option.value===value;
   }
   apply();
   media.addEventListener("change",apply);

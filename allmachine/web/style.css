@@ -460,12 +460,25 @@ header a.button[hidden]{display:none}
 #agentNote code{user-select:all;max-width:100%;white-space:pre-wrap;padding:4px 8px;border:1px solid var(--line);border-radius:7px}
 #agentNote a{padding:4px 10px;font-size:13px}
 #chatMessages{flex:1;min-height:0;overflow:auto;display:grid;gap:8px;align-content:start}
-.chat-message{padding:9px 13px;border:1px solid var(--line);border-radius:11px;background:white;max-width:860px}
+.chat-message{min-width:0;padding:9px 13px;border:1px solid var(--line);border-radius:11px;background:white;max-width:860px}
 [data-theme=dark] .chat-message{background:var(--panel)}
 .chat-message.mine{border-color:var(--accent)}
 .chat-head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;font-size:13px}
 .chat-origin,.chat-head time,.chat-empty{color:var(--quiet);font-size:12px}
-.chat-message p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-body{margin-top:4px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap}
+.chat-body :is(p,ol,ul,blockquote,pre,.chat-table){margin:0 0 .55em}
+.chat-body :last-child{margin-bottom:0}
+.chat-body :is(h1,h2,h3,h4,h5,h6){color:inherit;text-transform:none;letter-spacing:normal;font-size:1.05em;margin:.55em 0 .25em}
+.chat-body h1{font-size:1.25em}
+.chat-body h2{font-size:1.15em}
+.chat-body :is(ul,ol){padding-left:1.6em}
+.chat-body blockquote{padding-left:.8em;border-left:3px solid var(--accent)}
+.chat-body code{display:inline;padding:.1em .3em;margin:0;border-radius:4px;background:color-mix(in srgb,currentColor 9%,transparent)}
+.chat-body pre,.chat-table{overflow-x:auto;max-width:100%}
+.chat-body pre code{display:block;padding:10px;white-space:pre;width:max-content;min-width:100%}
+.chat-table table{border-collapse:collapse}
+.chat-table :is(td,th){border:1px solid var(--line);padding:4px 8px;text-align:left}
+.chat-body a{text-decoration:underline}
 #chatForm{position:relative;margin:0;max-width:none;padding:0;border:0;background:transparent;display:flex;gap:10px;align-items:end}
 #chatForm textarea{flex:1;resize:vertical;font:inherit;padding:9px 11px;border-radius:10px;border:1px solid var(--line)}
 /* The names offered while a mention is typed, over the messages. */

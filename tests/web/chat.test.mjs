@@ -21,6 +21,7 @@ async function open(responders) {
   web.run("window").confirm = question => { web.asked.push(question); return web.agrees; };
   web.agrees = true;
   web.reply(200, chat(responders));
+  web.load("marked.js");
   web.load("chat.js");
   await settle();
   web.rows = () => web.$("#agentRows").children;
@@ -280,6 +281,7 @@ test("a server that names no agents shows none", async () => {
   const web = page();
   web.reply(200, {groups: [], messages: [{id: 1, group: "general", time: 1700000000, name: "owner", kind: "person", origin: "owner", text: "hello", mine: true}], last: 1});
   web.$("#chatAgents").hidden = true;
+  web.load("marked.js");
   web.load("chat.js");
   await settle();
   assert.equal(web.$("#chatAgents").hidden, true);
@@ -432,4 +434,34 @@ test("a working agent shows what it does, for how long and what it did", async (
   assert.equal(box().open, true);
   await web.poll([agent()]);
   assert.equal(box(), null);
+});
+
+test("chat formats Markdown and preserves mentions outside literal code", async () => {
+  const web = await open([]);
+  const render = web.run("chatMarkdown");
+  const body = render("# Status\n\n**Done** *today* ~~old~~ @alex\n\n3. one\n4. two\n\n> quote\n\n`@inline`\n\n```js\n@code **raw** <img>\n```\n\nA | B\n---|---\n1 | 2");
+  assert.equal(body.querySelector("h1").textContent, "Status");
+  assert.equal(body.querySelector("strong").textContent, "Done");
+  assert.equal(body.querySelector("em").textContent, "today");
+  assert.equal(body.querySelector("del").textContent, "old");
+  assert.equal(body.querySelector("ol").start, 3);
+  assert.equal(body.querySelectorAll("li").length, 2);
+  assert.equal(body.querySelector("blockquote").textContent, "quote");
+  assert.deepEqual(body.querySelectorAll(".chat-mention").map(n => n.textContent), ["@alex"]);
+  assert.equal(body.querySelector("pre").textContent, "@code **raw** <img>");
+  assert.equal(body.querySelectorAll("th").length, 2);
+  assert.equal(body.querySelectorAll("td").length, 2);
+});
+
+test("chat only creates web links and keeps images and HTML inert", async () => {
+  const web = await open([]);
+  const render = web.run("chatMarkdown");
+  const body = render("[docs](https://example.org/help) [bad](javascript:alert(1)) [data](data:text/html,hi) ![pic](https://example.org/image)\n\n<img src=x onerror=alert(1)>\n<script>alert(1)</script>");
+  assert.equal(body.querySelectorAll("img,script").length, 0);
+  assert.match(body.textContent, /<img src=x/);
+  assert.equal(body.querySelectorAll("a").length, 1);
+  const link = body.querySelector("a");
+  assert.equal(link.href, "https://example.org/help");
+  assert.equal(link.rel, "noopener noreferrer");
+  assert.equal(link.textContent, "docs");
 });

@@ -310,6 +310,7 @@ test("the chat page shows who wrote from where, and what was written only as tex
     ],
     last: 2,
   });
+  web.load("marked.js");
   web.load("chat.js");
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
@@ -322,8 +323,8 @@ test("the chat page shows who wrote from where, and what was written only as tex
   assert.equal(first.children[1].children.every(node => node.tagName !== "IMG"), true);
   assert.equal(second.children[0].children[1].textContent, "person");
   // A mention is set apart, and is still only text.
-  assert.equal(second.children[1].children[0].className, "chat-mention");
-  assert.equal(second.children[1].children[0].textContent, "@claude");
+  assert.equal(second.children[1].children[0].children[0].className, "chat-mention");
+  assert.equal(second.children[1].children[0].children[0].textContent, "@claude");
   assert.match(second.children[1].textContent, /^@claude line one/);
   assert.match(second.className, /mine/);
   // The other group has something new; the open one does not.

@@ -1546,6 +1546,7 @@ rm -f "$f"
             "terminal.js",
             "chat.html",
             "chat.js",
+            "marked.js",
             "remote.html",
             "remote.js",
             "style.css",

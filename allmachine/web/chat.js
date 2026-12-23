@@ -278,16 +278,99 @@ async function ask(op,agent){
     }
   }
 }
+// Use Marked only to tokenize. Message content never becomes HTML, even inside links.
+function chatText(parent,text){
+  for(const part of text.split(/(@[A-Za-z0-9_.-]+)/)){
+    if(part)parent.append(/^@[A-Za-z0-9_.-]+$/.test(part)?el("strong",part,"chat-mention"):document.createTextNode(part));
+  }
+}
+function chatLink(href){
+  try{
+    const url=new URL(href);
+    if(url.protocol==="https:"||url.protocol==="http:"){
+      const link=el("a");
+      link.href=url.href;
+      link.target="_blank";
+      link.rel="noopener noreferrer";
+      return link;
+    }
+  }catch{}
+  return null;
+}
+function chatMarkdown(text){
+  const body=el("div",undefined,"chat-body");
+  // A short table with many empty cells can otherwise expand into thousands of nodes.
+  let remaining=2000;
+  function render(parent,tokens,depth=0){
+    if(depth>32)throw new RangeError();
+    for(const token of tokens){
+      if(--remaining<0)throw new RangeError();
+      let node;
+      switch(token.type){
+        case "space": case "def": continue;
+        case "text":
+          if(token.tokens)render(parent,token.tokens,depth+1);
+          else chatText(parent,token.text);
+          continue;
+        case "escape": parent.append(document.createTextNode(token.text)); continue;
+        case "br": case "hr": parent.append(el(token.type)); continue;
+        case "codespan": parent.append(el("code",token.text)); continue;
+        case "code":
+          node=el("pre");
+          node.append(el("code",token.text));
+          parent.append(node);
+          continue;
+        case "heading": node=el("h"+token.depth); break;
+        case "paragraph": node=el("p"); break;
+        case "strong": case "em": case "del": case "blockquote": node=el(token.type); break;
+        case "link": node=chatLink(token.href); break;
+        case "list":
+          node=el(token.ordered?"ol":"ul");
+          if(token.ordered)node.start=token.start;
+          for(const item of token.items){
+            const li=el("li");
+            render(li,item.tokens,depth+1);
+            node.append(li);
+          }
+          parent.append(node);
+          continue;
+        case "table":{
+          const box=el("div",undefined,"chat-table"), table=el("table");
+          for(const row of [token.header,...token.rows]){
+            remaining-=row.length;
+            if(remaining<0)throw new RangeError();
+            const tr=el("tr");
+            for(const cell of row){
+              const td=el(cell.header?"th":"td");
+              render(td,cell.tokens,depth+1);
+              tr.append(td);
+            }
+            table.append(tr);
+          }
+          box.append(table);
+          parent.append(box);
+          continue;
+        }
+      }
+      if(node){
+        render(node,token.tokens,depth+1);
+        parent.append(node);
+      }else parent.append(document.createTextNode(token.raw));
+    }
+  }
+  try{
+    render(body,window.marked.lexer(text));
+  }catch{
+    // One unusually complex message must not prevent the rest of the group loading.
+    body.textContent=text;
+  }
+  return body;
+}
 function messageNode(message){
   const node=el("article",undefined,"chat-message"+(message.mine?" mine":"")+" from-"+message.kind);
   const head=el("div",undefined,"chat-head");
   head.append(el("strong",message.name),el("span",origin(message),"chat-origin"),el("time",when(message.time)));
-  // The text stays text; a mention is only set apart, never made into markup.
-  const body=el("p");
-  for(const part of message.text.split(/(@[A-Za-z0-9_.-]+)/)){
-    if(part)body.append(/^@[A-Za-z0-9_.-]+$/.test(part)?el("strong",part,"chat-mention"):document.createTextNode(part));
-  }
-  node.append(head,body);
+  node.append(head,chatMarkdown(message.text));
   return node;
 }
 function drawGroups(){

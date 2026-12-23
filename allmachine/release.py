@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.38.0"
+SERVER_VERSION = "0.39.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -45,6 +45,12 @@ def running_version():
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
     (
+        "0.39.0",
+        (
+            "Cloud desktops can each have an address of their own: DESKTOP_URL takes a *, such as https://allmachine-desktop-*.example.com. A sign-in there is good for that desktop only.",
+        ),
+    ),
+    (
         "0.38.0",
         (
             "Notes: agents share what they know about projects and files, and what they are doing now, with allmachine notes. It works in cloud desktops and on registered computers.",
@@ -56,9 +62,8 @@ SERVER_CHANGES = (
     (
         "0.37.0",
         (
-            "The experimental agent chat was removed: the Chat page, chat responders, allmachine chat and the chat permissions of cloud apps.",
-            "Starting this version permanently deletes the chat's messages, images and settings from the server. Backups made before still have them.",
-            "A cloud desktop loses the command, and what the chat kept in its home, when its image is updated.",
+            "Removed: agent chat, with the Chat page, chat responders, allmachine chat and the chat permissions of cloud apps.",
+            "Removed: stored chat messages, images and settings.",
         ),
     ),
     (

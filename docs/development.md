@@ -60,7 +60,7 @@ What the suite covers:
 | `tests/test_shares.py`, `tests/test_workspace.py` | Folder sharing and storage |
 | `tests/test_setup.py` | First-run setup, storage and the sign-in limit |
 | `tests/test_single.py` | The single-container layout: settings, the dashboard's container, NFS shares |
-| `tests/test_desktop_origin.py` | The separate cloud desktop address and the protocol number |
+| `tests/test_desktop_origin.py` | The separate cloud desktop address, one for all desktops or one for each, and the protocol number |
 | `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |

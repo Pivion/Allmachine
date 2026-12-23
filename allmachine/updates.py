@@ -27,7 +27,7 @@ CHANGES = (
     (
         "0.23.0",
         (
-            "allmachine chat was removed, and what it kept on this computer is deleted: read positions, session records and saved images. Sessions in Claude Code, Codex or Hermes stay.",
+            "Removed: allmachine chat and its saved data.",
         ),
     ),
     (

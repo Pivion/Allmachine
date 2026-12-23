@@ -1,4 +1,4 @@
-"""Cloud desktops are streamed from their own address, apart from the dashboard."""
+"""Cloud desktops are streamed from their own address, one for all or one for each."""
 
 import tempfile
 import unittest
@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from starlette.exceptions import HTTPException
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -13,6 +14,7 @@ from allmachine import graphics
 from allmachine.accounts import Accounts
 from allmachine.desktops import Desktops
 from allmachine.server import create_app
+from allmachine.sites import Sites
 
 URL = "https://desk.example.com"
 DESK = "https://desk.example.com:8443"
@@ -27,7 +29,9 @@ OPTIONS = dict(
 )
 
 
-class DesktopAddress(unittest.TestCase):
+class Installation(unittest.TestCase):
+    ADDRESS = DESK
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -55,7 +59,9 @@ class DesktopAddress(unittest.TestCase):
             self.app = create_app(
                 dict(
                     url=URL,
-                    desktop_url=DESK,
+                    desktop_url=self.ADDRESS,
+                    lan_ip="192.168.1.5",
+                    lan_cert=dict(pem="x", fingerprint="x"),
                     managed_desktops=True,
                     graphics=gpu,
                     storage={"local": str(base)},
@@ -88,6 +94,7 @@ class DesktopAddress(unittest.TestCase):
         self.assertEqual(r.status_code, code, r.text[:130])
         return r
 
+class DesktopAddress(Installation):
     def enter(self, dashboard, desk):
         """Open the desktop from the dashboard and follow the hand-over."""
         handed = dashboard.get(self.root)
@@ -222,6 +229,127 @@ class DesktopAddress(unittest.TestCase):
             self.assertEqual(desk.get("/enter", params=dict(ticket="x", to=to)).status_code, 404)
         # On the dashboard address it does not exist.
         self.assertEqual(self.c.get("/enter", params=dict(ticket="x", to="/desktop/")).status_code, 404)
+
+
+class OwnAddresses(Installation):
+    """DESKTOP_URL with a *: each desktop at an address of its own."""
+
+    ADDRESS = "https://desk-*.example.com"
+
+    def setUp(self):
+        super().setUp()
+        self.sites = self.app.state.sites
+        self.other = self.post(
+            "desktops", dict(op="create", name="Other", access="admin", options=dict(self.d.items[self.key]["options"]))
+        ).json()["id"]
+
+    def at(self, key):
+        return self.client(f"https://desk-{key}.example.com")
+
+    def root_of(self, key):
+        return "/desktop/" if key == "main" else f"/desktop-{key}/"
+
+    def enter(self, key, desk=None):
+        handed = self.c.get(self.root_of(key))
+        self.assertEqual(handed.status_code, 303)
+        target = handed.headers["location"]
+        self.assertTrue(target.startswith(f"https://desk-{key}.example.com/enter?"), target)
+        desk = desk or self.at(key)
+        landed = desk.get(target)
+        self.assertEqual(landed.headers["location"], self.root_of(key) + "?_am=1")
+        return desk, target
+
+    def test_each_desktop_opens_at_its_own_address(self):
+        for key in ("main", self.key, self.other):
+            desk, target = self.enter(key)
+            # 503: the desktop is reached, and nothing is running here.
+            self.assertEqual(desk.get(self.root_of(key) + "?_am=1").status_code, 503)
+            self.assertEqual(desk.get("/").headers["location"], self.root_of(key))
+            self.assertIn("__Host-allmachine-desktop", desk.cookies)
+            # A ticket works once.
+            self.assertNotIn("set-cookie", self.at(key).get(target).headers)
+        # The dashboard's own address streams none of them.
+        self.assertEqual(self.c.get(self.root + "assets/app.js").status_code, 404)
+        with self.assertRaises(WebSocketDisconnect), self.c.websocket_connect(self.root + "ws", headers={"origin": URL}):
+            pass
+
+    def test_a_sign_in_is_good_for_one_desktop(self):
+        desk, _ = self.enter(self.key)
+        value = desk.cookies["__Host-allmachine-desktop"]
+        # The other desktop is not at this address, though the person may open it.
+        for path in (self.root_of(self.other), self.root_of(self.other) + "assets/app.js", "/desktop/", "/desktop"):
+            self.assertEqual(desk.get(path).status_code, 404, path)
+        with self.assertRaises(WebSocketDisconnect), desk.websocket_connect(
+            self.root_of(self.other) + "ws", headers={"origin": f"https://desk-{self.key}.example.com"}
+        ):
+            pass
+        # Nor is the cookie worth anything at the address of the other.
+        other = self.at(self.other)
+        other.cookies.set("__Host-allmachine-desktop", value)
+        self.assertEqual(other.get(self.root_of(self.other) + "assets/app.js").status_code, 403)
+        self.assertEqual(other.get(self.root_of(self.other)).headers["location"], URL + self.root_of(self.other))
+
+    def test_a_ticket_is_for_one_desktop(self):
+        ticket = parse_qs(urlsplit(self.c.get(self.root).headers["location"]).query)["ticket"][0]
+        other, root = self.at(self.other), self.root_of(self.other)
+        self.assertEqual(other.get("/enter", params=dict(ticket=ticket, to=self.root)).status_code, 404)
+        refused = other.get("/enter", params=dict(ticket=ticket, to=root))
+        self.assertEqual(refused.headers["location"], URL + root)
+        self.assertNotIn("set-cookie", refused.headers)
+
+    def test_a_page_of_another_desktop_can_only_lead_to_it(self):
+        desk, _ = self.enter(self.key)
+
+        def asked(path, site, mode, dest):
+            headers = {"sec-fetch-site": site, "sec-fetch-mode": mode, "sec-fetch-dest": dest}
+            return desk.get(self.root + path, headers=headers).status_code
+
+        self.assertEqual(asked("assets/app.js", "same-origin", "no-cors", "script"), 503)
+        self.assertEqual(asked("", "same-site", "navigate", "document"), 503)
+        for site in ("same-site", "cross-site"):
+            self.assertEqual(asked("assets/app.js", site, "no-cors", "script"), 403)
+            self.assertEqual(asked("", site, "cors", "empty"), 403)
+            self.assertEqual(asked("", site, "navigate", "iframe"), 403)
+        for origin in (URL, f"https://desk-{self.other}.example.com"):
+            self.assertEqual(desk.post(self.root + "upload", headers={"origin": origin}).status_code, 403)
+            with self.assertRaises(WebSocketDisconnect), desk.websocket_connect(self.root + "ws", headers={"origin": origin}):
+                pass
+
+    def test_it_serves_nothing_of_the_dashboard_and_ends_with_its_session(self):
+        desk, _ = self.enter(self.key)
+        for path in ("/app.js", "/api/state", "/api/settings", "/notes.html"):
+            self.assertEqual(desk.get(path).status_code, 404, path)
+        self.assertEqual(self.op.get(self.root).headers["location"], "/?desktop=" + self.key)
+        self.post("logout", {})
+        self.assertEqual(desk.get(self.root + "assets/app.js").status_code, 403)
+
+    def test_only_names_of_desktops_are_answered(self):
+        for host in ("desk-x", "desk-", "desk-dx", "desk-main.evil", "desk-main-desk-main"):
+            self.assertEqual(self.client(f"https://{host}.example.com").get("/desktop/").status_code, 400, host)
+        # One that has the form of an ID but does not exist gets nobody in.
+        ghost = "d" + "0" * 16
+        self.assertEqual(self.at(ghost).get(self.root_of(ghost)).headers["location"], URL + self.root_of(ghost))
+        self.assertEqual(self.c.get(self.root_of(ghost)).headers["location"], "/?desktop=" + ghost)
+
+    def test_the_network_address_is_shared_as_before(self):
+        self.assertEqual(self.sites.desktop_for(self.sites.direct, self.key), self.sites.desk_direct)
+        self.assertEqual(self.sites.desk_direct.desk, "")
+        self.assertEqual(self.sites.desktop_for(self.sites.public, self.key).desk, self.key)
+        self.assertEqual(self.sites.dashboard_for(self.sites.desk_site(self.key)).origin, URL)
+
+    def test_the_dashboard_cannot_have_a_desktops_address(self):
+        network = self.sites.network
+        body = dict(section="network", values=dict(primary=URL, aliases=["https://desk-main.example.com"], lan_enabled=True, lan_http=True))
+        with self.assertRaises(HTTPException) as refused:
+            self.sites.save(body, self.sites.public)
+        self.assertIn("cloud desktop", refused.exception.detail)
+        self.assertEqual(self.sites.network, network)
+        for public, desktops in (
+            ("https://desk-main.example.com", self.ADDRESS), (URL, "https://*.*.example.com"),
+            (URL, "http://desk-*.example.com"), (URL, "https://desk.*.example.com"), (URL, "https://desk-*.example.com/x"),
+        ):
+            with self.assertRaisesRegex(ValueError, "DESKTOP_URL", msg=desktops):
+                Sites(public, None, self.path, desktop_url=desktops)
 
 
 if __name__ == "__main__":

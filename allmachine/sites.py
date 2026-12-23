@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from .accounts import SESSION_SECONDS, transaction
 from .app_spec import app_pattern, valid_app
 from .common import label, private_ipv4, web_url
+from .desktop_spec import valid_id
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,8 @@ class Site:
     # The address cloud desktops are streamed from. It serves nothing else,
     # so a page from inside a desktop never runs with the dashboard's origin.
     desktop: bool = False
+    # The ID of the only cloud desktop at this address, where each has its own.
+    desk: str = ""
     # The ID of the cloud app this address belongs to. All of it is the app's.
     app: str = ""
 
@@ -33,6 +36,16 @@ class Site:
         if self.desktop:
             return "__Host-allmachine-desktop" if self.secure else "allmachine-desktop"
         return "__Host-allmachine" if self.secure else "allmachine-session"
+
+
+def starred(pattern, hosts):
+    """What stands for the * of this address in the host name asked for, or None."""
+    if not pattern or len(hosts) != 1:
+        return None
+    before, after = pattern.removeprefix("https://").split("*")
+    host = hosts[0].lower()
+    key = host[len(before) : len(host) - len(after)]
+    return key if host == before + key + after else None
 
 
 def https_address(value, *, origin=True):
@@ -150,9 +163,13 @@ class Sites:
         self.public = Site(public_url)
         self.public_host = urlsplit(public_url).netloc
         self.lan = self.direct = None
-        self.desk = self.desk_direct = None
+        self.desk = self.desks = self.desk_direct = None
         self.apps = app_pattern(app_url) if app_url else None
-        if desktop_url:
+        if desktop_url and "*" in desktop_url:
+            self.desks = app_pattern(desktop_url, "DESKTOP_URL")
+            if self.desk_of([self.public_host]):
+                raise ValueError("PUBLIC_URL must not be an address that DESKTOP_URL gives to a desktop.")
+        elif desktop_url:
             if urlsplit(desktop_url).netloc == self.public_host:
                 raise ValueError("DESKTOP_URL must differ from PUBLIC_URL in host or port.")
             self.desk = Site(desktop_url, True)
@@ -232,6 +249,8 @@ class Sites:
                 or (self.direct and address == self.direct.origin)
             ):
                 raise HTTPException(400, "Use a different hostname for HTTPS.")
+            if self.desk_of([urlsplit(address).netloc]) or self.app_of([urlsplit(address).netloc]):
+                raise HTTPException(400, "That address belongs to a cloud desktop or an app.")
             return address
 
         primary = normalize(data.get("primary"))
@@ -306,18 +325,27 @@ class Sites:
                 self.general = values
         return values
 
-    def desktop_for(self, site):
-        """Where cloud desktops are streamed for a visitor of this dashboard address.
+    def desktop_for(self, site, key):
+        """Where this cloud desktop is streamed for a visitor of this dashboard address.
 
         None means there is no separate address and desktops share this one.
         """
         if site in (self.lan, self.direct):
             return self.desk_direct
-        return self.desk
+        return self.desk_site(key) if self.desks else self.desk
 
     def dashboard_for(self, site):
         """The dashboard address that belongs to a desktop address."""
         return self.direct if site == self.desk_direct else Site(self.network["primary"])
+
+    def desk_site(self, key):
+        """The address of one cloud desktop, where each has its own."""
+        return Site(self.desks.replace("*", key), True, desk=key)
+
+    def desk_of(self, hosts):
+        """The cloud desktop that is asked for by this host name."""
+        key = starred(self.desks, hosts)
+        return self.desk_site(key) if valid_id(key) else None
 
     def app_site(self, key):
         """The address of one cloud app, where this installation has any."""
@@ -325,17 +353,13 @@ class Sites:
 
     def app_of(self, hosts):
         """The cloud app that is asked for by this host name."""
-        if not self.apps or len(hosts) != 1:
-            return None
-        before, after = self.apps.removeprefix("https://").split("*")
-        host = hosts[0].lower()
-        key = host[len(before) : len(host) - len(after)]
-        return self.app_site(key) if valid_app(key) and host == before + key + after else None
+        key = starred(self.apps, hosts)
+        return self.app_site(key) if valid_app(key) else None
 
     def resolve(self, conn):
         hosts = conn.headers.getlist("host")
-        if app := self.app_of(hosts):
-            return app
+        if own := self.app_of(hosts) or self.desk_of(hosts):
+            return own
         network = self.network
         tls = conn.scope["scheme"] in ("https", "wss")
         if self.desk and hosts == [urlsplit(self.desk.origin).netloc]:

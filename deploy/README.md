@@ -86,7 +86,7 @@ All settings are environment variables on the one container. Changing one and ru
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. An `http` or `https` address without a path. |
-| `DESKTOP_URL` | off | The address cloud desktops are opened from through your proxy: `https`, no path, different from `PUBLIC_URL` in host or port. |
+| `DESKTOP_URL` | off | The address cloud desktops are opened from through your proxy: `https`, no path, different from `PUBLIC_URL` in host or port. One `*` in the first part of the name, such as `https://allmachine-desktop-*.example.com`, gives each desktop its own. |
 | `APP_URL` | off | The addresses cloud apps are opened from: `https`, with one `*` in the first part of the name, such as `https://allmachine-app-*.example.com`. |
 | `LAN_IP` | off | A private IPv4 address of the host. Turns on the direct HTTPS listener for your network. |
 | `PGID` | `1000` | Numeric group that owns your project folders. The dashboard and the desktops are given this group. |
@@ -314,7 +314,13 @@ A second hostname works the same way, `DESKTOP_URL=https://desktops.example.com`
 
 People keep using the dashboard address. Opening a desktop there sends the browser to the desktop address with a ticket that works once and for a minute, and the desktop address keeps its own sign-in, which ends when the dashboard's does. The desktop address serves desktops only: no dashboard page, no API, no terminal. Once it is set, the dashboard address stops serving desktops, so check the new route before relying on it; removing `DESKTOP_URL` and recreating the container goes back.
 
-All cloud desktops share the one address. That separates every desktop from the dashboard, not the desktops from each other: a page in one desktop can reach another desktop the same person may open.
+All cloud desktops share that one address. It separates every desktop from the dashboard, not the desktops from each other: a page in one desktop can reach another desktop the same person may open. To separate those too, give each desktop an address of its own with a `*` in the name:
+
+```yaml
+      - DESKTOP_URL=https://allmachine-desktop-*.example.com
+```
+
+The `*` becomes the desktop's ID, and a sign-in there is good for that desktop only. The proxy needs what [cloud apps](#addresses-for-cloud-apps) need: a wildcard DNS record, a wildcard certificate and one proxy host for `*.example.com`. If you have set that up for apps, there is nothing more to do. To check it first, open `https://allmachine-desktop-test.example.com`: Allmachine answers "Unexpected hostname". After the change, people open desktops from the dashboard as before. Bookmarks of the earlier desktop address stop working, and the browser asks once more, for each desktop, whether it may use the clipboard or the microphone. On your network, `https://<LAN_IP>:8792` stays one address for all desktops, since an IP address has no room for a name.
 
 Without `DESKTOP_URL`, desktops opened through `PUBLIC_URL` stay on the dashboard's address as before. Give desktop access only to people you would trust with the dashboard account of anyone who opens the same desktop.
 

@@ -38,6 +38,7 @@ from .app_proxy import AppProxy
 from .apps import Apps
 from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises
+from .desktop_spec import prefix
 from .desktops import Desktops as ManagedDesktops
 from .devices import TEMPORARY_COMMAND, Devices
 from .download import (
@@ -1667,6 +1668,9 @@ rm -f "$f"
                 ):
                     if scope["type"] == "websocket":
                         await send({"type": "websocket.close", "code": 1008})
+                    elif site.desk and path == "/":
+                        # The address is this desktop's own, so its name alone will do.
+                        await RedirectResponse(f"/{prefix(site.desk)}/", 303)(scope, receive, send)
                     else:
                         await Response(status_code=404)(scope, receive, send)
                     return

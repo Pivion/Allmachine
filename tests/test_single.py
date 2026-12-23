@@ -124,6 +124,10 @@ class Layout(unittest.TestCase):
         self.assertEqual(first, self.build()[1]["Labels"][single.SPEC])
         self.assertNotEqual(first, self.build("HTTP_PORT=9000")[1]["Labels"][single.SPEC])
 
+    def test_each_desktop_can_have_its_own_address(self):
+        _, payload, _ = self.build("DESKTOP_URL=https://desk-*.example.com/")
+        self.assertIn("DESKTOP_URL=https://desk-*.example.com", payload["Env"])
+
     def test_bad_settings_are_refused(self):
         for env in (
             "LAN_IP=192.168.1.999",
@@ -134,6 +138,9 @@ class Layout(unittest.TestCase):
             "DESKTOP_PORT=8791",
             "DESKTOP_URL=http://work.example.com:8443",
             "DESKTOP_URL=https://work.example.com/path",
+            "DESKTOP_URL=http://desk-*.example.com",
+            "DESKTOP_URL=https://desk.*.example.com",
+            "DESKTOP_URL=https://*-*.example.com",
             "APP_URL=http://app-*.example.com",
             "APP_URL=https://apps.example.com",
             "HTTP_PORT=80 --privileged",

@@ -83,7 +83,7 @@ Every variable is optional. A container started with none of them gives a workin
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8790` | The address people open. Set it to your HTTPS hostname for access from outside. |
-| `DESKTOP_URL` | off | A second HTTPS address, on another port or hostname, that cloud desktops are opened from, so a page from inside a desktop can never act as the dashboard. Recommended whenever `PUBLIC_URL` is set; see [the proxy changes](deploy/README.md#a-separate-address-for-cloud-desktops). |
+| `DESKTOP_URL` | off | A second HTTPS address, on another port or hostname, that cloud desktops are opened from, so a page from inside a desktop can never act as the dashboard. With one `*` in its name, such as `https://allmachine-desktop-*.example.com`, each desktop gets an address of its own. Recommended whenever `PUBLIC_URL` is set; see [the proxy changes](deploy/README.md#a-separate-address-for-cloud-desktops). |
 | `APP_URL` | off | The addresses [cloud apps](deploy/README.md#addresses-for-cloud-apps) are opened from, with one `*` that becomes an app's ID. Without it apps run, but cannot be opened in a browser. |
 | `LAN_IP` | off | The server's private IPv4 address. Turns on direct HTTPS over your network with a certificate the server makes for itself, and also offers plain HTTP on that address (switch that off under **Settings → Web access**). |
 | `PGID` | `1000` | The group that owns your project folders, so cloud desktops and the dashboard can write to them. |

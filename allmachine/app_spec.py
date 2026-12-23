@@ -31,11 +31,12 @@ def valid_app(key):
     return isinstance(key, str) and bool(re.fullmatch(r"a[a-f0-9]{16}", key))
 
 
-def app_pattern(value):
+def app_pattern(value, setting="APP_URL"):
     """APP_URL, such as https://app-*.example.com, where * becomes an app's ID.
 
     Every app gets a hostname of its own that way, which is what keeps its
-    pages apart from the dashboard, the desktops and each other.
+    pages apart from the dashboard, the desktops and each other. DESKTOP_URL
+    can be one too, with a desktop's ID, which is as long at most.
     """
     found = re.fullmatch(
         r"https://([a-z0-9-]*)\*([a-z0-9-]*)((?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(:[0-9]{1,5})?/?",
@@ -49,7 +50,7 @@ def app_pattern(value):
         or len(found[1] + found[2]) > 63 - 17
     ):
         raise ValueError(
-            "APP_URL must look like https://app-*.example.com, with one * in the first part of the name."
+            f"{setting} must look like https://{'app' if setting == 'APP_URL' else 'desktop'}-*.example.com, with one * in the first part of the name."
         )
     return value.rstrip("/")
 

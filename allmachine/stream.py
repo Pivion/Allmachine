@@ -4,7 +4,9 @@ Where the installation has a separate address for cloud desktops, they are
 only ever streamed from there. A page that comes from inside a desktop then
 runs with that address's origin, not the dashboard's, so it cannot use the
 session of whoever opened it. The dashboard hands the browser over with a
-single-use ticket, and the desktop address keeps its own cookie.
+single-use ticket, and the desktop address keeps its own cookie. Where each
+desktop has an address of its own, both are good for that desktop only, so a
+page from one desktop cannot reach another either.
 """
 
 import asyncio
@@ -89,7 +91,7 @@ class Desktop(Handover):
         cookie = conn.cookies.get(site.cookie, "")
         if not site.desktop:
             return self.accounts.user(cookie)
-        return self.holder(cookie)
+        return self.holder(cookie, site.desk)
 
     def target(self, conn):
         return conn.path_params.get("desk", "main")
@@ -110,6 +112,8 @@ class Desktop(Handover):
 
     def allowed(self, conn):
         user = self.user(conn)
+        if conn.state.site.desk not in ("", self.target(conn)):
+            return False
         if self.managed and (
             self.managed.pending == self.target(conn)
             or not self.managed.allowed(self.target(conn), user)
@@ -128,10 +132,11 @@ class Desktop(Handover):
             not site.desktop
             or not (to == "/desktop/" or to.startswith("/desktop-") and to.endswith("/"))
             or not valid_id(key)
+            or site.desk not in ("", key)
         ):
             return Response(status_code=404)
         lifetime = self.sites.general["session_hours"] * 3600
-        value = self.redeem(request.query_params.get("ticket", ""), lifetime)
+        value = self.redeem(request.query_params.get("ticket", ""), lifetime, site.desk)
         if not value:
             # Used or expired. The dashboard issues another if still signed in.
             return RedirectResponse(self.sites.dashboard_for(site).origin + to, 303)
@@ -152,7 +157,15 @@ class Desktop(Handover):
             return Response(status_code=404)
         root = "/desktop/" if key == "main" else "/desktop-" + key + "/"
         site = request.state.site
-        away = None if site.desktop else self.sites.desktop_for(site)
+        if site.desk not in ("", key):
+            # This address belongs to another desktop.
+            return Response(status_code=404)
+        if site.desk and request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none"):
+            # Another page asks, with the sign-in of whoever has the desktop
+            # open. It may lead there, as the dashboard does, and nothing else.
+            if request.headers.get("sec-fetch-mode") != "navigate" or request.headers.get("sec-fetch-dest") != "document":
+                return Response(status_code=403)
+        away = None if site.desktop else self.sites.desktop_for(site, key)
         if (
             request.state.site == self.sites.lan
             and self.sites.direct
@@ -180,7 +193,7 @@ class Desktop(Handover):
             return RedirectResponse(self.sites.dashboard_for(site).origin + root, 303)
         if away:
             # Signed in on the dashboard: hand the browser to the desktop address.
-            ticket = self.issue(request.cookies.get(site.cookie, ""))
+            ticket = self.issue(request.cookies.get(site.cookie, ""), away.desk)
             return RedirectResponse(
                 away.origin + "/enter?" + urlencode(dict(ticket=ticket, to=root)), 303
             )
@@ -241,7 +254,7 @@ class Desktop(Handover):
         if (
             ws.state.site is None
             # With a separate desktop address, only that address streams.
-            or (not ws.state.site.desktop and self.sites.desktop_for(ws.state.site))
+            or (not ws.state.site.desktop and self.sites.desktop_for(ws.state.site, self.target(ws)))
             or ws.headers.get("origin") != ws.state.site.origin
             or not await run_in_threadpool(self.allowed, ws)
         ):

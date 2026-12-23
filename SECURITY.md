@@ -51,7 +51,7 @@ Cloud desktops open from their own web address wherever one exists: on your netw
 Two limits remain:
 
 - **Without `DESKTOP_URL`, desktops opened through `PUBLIC_URL` are still served from the dashboard's own address.** A page from inside such a desktop then runs with the dashboard's identity in the browser of whoever opens it. Set `DESKTOP_URL`, or only give access to a cloud desktop to people, and run programs in it, that you would trust with an administrator's session. A separate hostname is stricter than a separate port, because browsers share cookies between the ports of one host.
-- **All cloud desktops share the one desktop address.** A page in one desktop can reach another desktop that the same person may open.
+- **Cloud desktops share one desktop address unless `DESKTOP_URL` has a `*`.** A page in one desktop can then reach another desktop that the same person may open. With a `*`, each desktop has an address and a sign-in of its own. On your network, `https://<LAN_IP>:8792` is always shared.
 
 ## Supported versions
 

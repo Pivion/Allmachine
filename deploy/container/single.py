@@ -136,12 +136,14 @@ def settings(me):
     if not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]{1,253}(?:/)?", public):
         raise ValueError("PUBLIC_URL must be an http or https address without a path.")
     desktops = env.get("DESKTOP_URL", "")
-    if desktops and (
+    if "*" in desktops:
+        desktops = app_pattern(desktops, "DESKTOP_URL")
+    elif desktops and (
         not re.fullmatch(r"https://[A-Za-z0-9.:\[\]-]{1,253}", desktops)
         or desktops == public.rstrip("/")
     ):
         raise ValueError(
-            "DESKTOP_URL must be an https address without a path that differs from PUBLIC_URL in host or port."
+            "DESKTOP_URL must be an https address without a path that differs from PUBLIC_URL in host or port. One * in the first part of its name gives each desktop its own."
         )
     apps = env.get("APP_URL", "")
     if apps:

@@ -1,0 +1,87 @@
+# Builds the base of the Allmachine image (deploy/base): the Selkies desktop
+# without the programs that may not be passed on.
+#
+# Started by hand, when the Selkies image is changed or what is taken out of
+# it. It publishes the image as :base-<number> and prints the line for the
+# Dockerfile, which names it by digest. A published base is never replaced.
+name: base-image
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: "Number of this base, one more than the last (1, 2, ...)"
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      NUMBER: ${{ inputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Name it
+        run: |
+          [[ "$NUMBER" =~ ^[0-9]{1,4}$ ]] || { echo "Give a number." >&2; exit 1; }
+          echo "IMAGE=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):base-$NUMBER" >> "$GITHUB_ENV"
+      - name: Refuse to replace a published base
+        run: |
+          if docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "$IMAGE is already published, and images name it by digest. Use the next number." >&2
+            exit 1
+          fi
+      - name: Build
+        run: |
+          docker build --target upstream -t upstream deploy/base
+          docker build --target trimmed -t trimmed deploy/base
+          docker build -t "$IMAGE" deploy/base
+      - name: Check that nothing but the removed programs is missing
+        run: |
+          docker image inspect upstream > upstream.json
+          docker image inspect "$IMAGE" > new.json
+          python3 deploy/base/check.py settings upstream.json new.json
+          for image in trimmed "$IMAGE"; do
+            docker run --rm --user 0 --entrypoint python3 -v "$PWD/deploy/base/check.py:/check.py:ro" "$image" /check.py files > "files-$([ "$image" = trimmed ] && echo before || echo after)"
+          done
+          diff files-before files-after && echo "$(wc -l < files-after) files are the same."
+      - name: Check that the removed programs are in no layer
+        run: |
+          docker save "$IMAGE" -o image.tar && mkdir layers && tar -xf image.tar -C layers
+          python3 - <<'PY'
+          import json, pathlib, tarfile
+          root = pathlib.Path("layers")
+          count = 0
+          for layer in json.loads((root / "manifest.json").read_text())[0]["Layers"]:
+              with tarfile.open(root / layer) as files:
+                  for item in files:
+                      count += 1
+                      name = "/" + item.name.lstrip("./")
+                      if name.startswith("/opt/google") or name in ("/usr/bin/rar", "/usr/bin/google-chrome-stable"):
+                          raise SystemExit(name + " is still in the image.")
+          print("None of them among", count, "entries.")
+          PY
+      - name: Check that a desktop can still get Chrome from Google
+        run: |
+          docker run --rm --user 0 --entrypoint sh -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 "$IMAGE" -c '
+            set -e
+            python3 -c "from deploy.container import app_setup; app_setup.install({\"google-chrome-stable\"})"
+            grep -q selkies/google-chrome.sh /opt/google/chrome/google-chrome
+            su ubuntu -s /bin/bash -c "HOME=/tmp/try google-chrome-stable --headless --dump-dom data:text/html,works" | grep -q works'
+      - name: Publish
+        run: |
+          docker push "$IMAGE"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          {
+            echo "Record in the Dockerfile:"
+            echo '```dockerfile'
+            echo "FROM $digest AS base"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

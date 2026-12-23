@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.44.1"
+SERVER_VERSION = "0.45.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,16 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.45.0",
+        (
+            "TrueNAS: connect one under Settings → Integrations → TrueNAS. The home page shows its pools with their health and free space. It needs TrueNAS 25.04 or newer and an API key.",
+            "Agents in the cloud desktops you allow see pools, disks, alerts and backup tasks with allmachine nas, and take snapshots before risky work. A level of its own changes anything else; what cannot be undone asks for its name again.",
+            "Gotify can tell you when TrueNAS raises an alert.",
+            "Cloud apps can ask for the permissions nas.read and nas.snapshot, the second for one dataset.",
+            "Desktops need the new image for allmachine nas.",
+        ),
+    ),
     (
         "0.44.1",
         (

@@ -30,6 +30,7 @@ EVENTS = dict(
     job="A command on a computer failed, or a long one finished",
     desktop="A cloud desktop failed to start, update or keep running",
     app="A cloud app or a new version of one waits for approval",
+    storage="TrueNAS raises an alert, such as a pool in trouble, a failed disk or backup, or little space",
     update="A new version of Allmachine is available",
 )
 PRIORITIES = dict(low=2, normal=5, high=8)
@@ -286,9 +287,11 @@ class Watch:
     has to know of it. What was so when the server started is no news.
     """
 
-    def __init__(self, notify, jobs, desktops=None, apps=None, releases=None, now=time.time):
+    def __init__(self, notify, jobs, desktops=None, apps=None, releases=None, now=time.time, nas=None):
         self.notify, self.jobs, self.desktops = notify, jobs, desktops
         self.apps, self.releases, self.now = apps, releases, now
+        self.nas = nas
+        self.alerts = None  # known alerts of the TrueNAS, None until it was seen
         self.since = int(now())
         self.reported = deque(maxlen=500)
         self.machines, self.failing = {}, {}
@@ -301,7 +304,7 @@ class Watch:
             self.since, self.unseen, self.machines = int(self.now()), self.approvals(), {}
             self.failure = self.desktops.last_error if self.desktops else ""
             return
-        for part in (self.look_machines, self.look_jobs, self.look_desktops, self.look_apps, self.look_update):
+        for part in (self.look_machines, self.look_jobs, self.look_desktops, self.look_apps, self.look_storage, self.look_update):
             try:
                 part()
             except Exception as exc:
@@ -389,6 +392,21 @@ class Watch:
         for key, _ in sorted(now - before, key=str):
             if self.notify.wants("app"):
                 self.notify.tell(self.apps.items[key]["name"] + " waits for you", "Review the cloud app on the dashboard before it runs.")
+
+    def look_storage(self):
+        """Pass on what TrueNAS itself found worth an alert."""
+        from .truenas import WORRYING
+
+        if not self.nas or not self.nas.saved or not self.nas.seen:
+            self.alerts = None
+            return
+        now = {one["id"]: one for one in self.nas.seen["alerts"] if one["level"] in WORRYING}
+        before, self.alerts = self.alerts, set(now)
+        if before is None or not self.notify.wants("storage"):
+            return
+        for one in [one for key, one in now.items() if key not in before][:5]:
+            grave = one["level"] in ("CRITICAL", "ALERT", "EMERGENCY")
+            self.notify.tell(f"{self.nas.seen['name']}: {one['level'].lower()}", one["text"][:300], "high" if grave else "normal")
 
     def look_update(self):
         saved = self.notify.saved

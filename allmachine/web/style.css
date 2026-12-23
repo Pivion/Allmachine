@@ -507,3 +507,6 @@ header a.button{display:inline-block}
 #homeChoice .homeRisk{color:#923030}
 [data-theme=dark] #homeChoice .homeRisk{color:#ffb6a7}
 #homeDevices{max-height:460px;overflow:auto;padding-right:8px}
+#nasCards progress{width:100%;height:8px;accent-color:var(--accent)}
+.nasAlert{display:block;color:#923030}
+[data-theme=dark] .nasAlert{color:#ffb6a7}

@@ -71,6 +71,8 @@ from .shares import Shares
 from .sites import Sites
 from .storage import Storage
 from .stream import Desktop
+from .truenas import Refused as NasRefused
+from .truenas import TrueNAS
 from .tunnels import Refused as TunnelRefused
 from .tunnels import Tunnels, offered
 from .worker import Resources, system_details
@@ -422,6 +424,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
     notify = Notify(Path(db_path).parent) if not demo else None
     home = Home(Path(db_path).parent) if not demo else None
+    nas = TrueNAS(Path(db_path).parent) if not demo else None
 
     def guest_registration(session):
         """How a new Proxmox guest becomes an Allmachine machine.
@@ -552,6 +555,7 @@ rm -f "$f"
             proxmox.forget(desktop)
             notify.forget(desktop)
             home.forget(desktop)
+            nas.forget(desktop)
 
         managed.removed = removed
         # Desktops deleted before this was taken from them.
@@ -560,12 +564,14 @@ rm -f "$f"
                 proxmox.forget(key)
                 notify.forget(key)
                 home.forget(key)
+                nas.forget(key)
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
         apps.calls = Calls(queue, managed)
         apps.calls.notify = notify
         apps.calls.home = home
+        apps.calls.nas = nas
 
     def developer(name):
         """Whether this is a cloud desktop at the Development control level now.
@@ -1023,6 +1029,7 @@ rm -f "$f"
                         apps=await run_in_threadpool(apps.visible, user) if apps else [],
                         can_download=sites.permits("client_access", user),
                         windows_setup=windows_setup.size(),
+                        nas=nas.card() if admin and nas else None,
                         can_notes=bool(admin and not demo and notes.enabled()),
                         client_version=VERSION,
                         server_version=running_version(),
@@ -1079,6 +1086,7 @@ rm -f "$f"
                         proxmox=proxmox.public() if admin and proxmox else None,
                         gotify=notify.public() if admin and notify else None,
                         homeassistant=home.public() if admin and home else None,
+                        truenas=nas.public() if admin and nas else None,
                         apps=await run_in_threadpool(apps.describe) if admin and apps else None,
                         tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
@@ -1521,6 +1529,31 @@ rm -f "$f"
                 return JSONResponse(await run_in_threadpool(act[body["op"]]))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+        if action == "truenas" and nas:
+            if not site.secure and site.origin not in local_origins:
+                raise HTTPException(403, "Use the HTTPS dashboard for this.")
+            if user["name"].startswith(SERVICE) and not developer(user["name"]):
+                # A credential is stored, and a desktop is given power over the storage.
+                raise HTTPException(403, "A person has to do this on the dashboard.")
+            op = body.get("op")
+            try:
+                if op == "probe":
+                    return JSONResponse(await run_in_threadpool(nas.probe, body))
+                if op == "configure":
+                    if nas.raises(body):
+                        await run_in_threadpool(
+                            accounts.confirm, user, body.get("authorize"), source
+                        )
+                    known = {
+                        key for key, item in (managed.items if managed else {}).items()
+                        if not item.get("deleted")
+                    }  # fmt: skip
+                    return JSONResponse(await run_in_threadpool(nas.configure, body, known))
+                if op == "disconnect":
+                    return JSONResponse(await run_in_threadpool(nas.disconnect))
+            except (ValueError, NasRefused) as exc:
+                raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, "Choose a valid action.")
         if action == "homeassistant" and home:
             if not site.secure and site.origin not in local_origins:
                 raise HTTPException(403, "Use the HTTPS dashboard for this.")
@@ -1689,8 +1722,9 @@ rm -f "$f"
     app.state.tunnels = tunnels
     app.state.notify = notify
     app.state.home = home
+    app.state.nas = nas
     if notify:
-        app.state.watch = Watch(notify, queue, managed, apps, releases)
+        app.state.watch = Watch(notify, queue, managed, apps, releases, nas=nas)
     if managed and not demo:
         control["channel"] = app.state.control = Control(
             app, accounts, sites, managed
@@ -1698,6 +1732,7 @@ rm -f "$f"
         control["channel"].proxmox = proxmox
         control["channel"].notify = notify
         control["channel"].home = home
+        control["channel"].nas = nas
         control["channel"].apps = app.state.apps = apps
         app.state.abilities = abilities
         app.state.sites = sites

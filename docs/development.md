@@ -65,6 +65,7 @@ What the suite covers:
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
 | `tests/test_notify.py` | Messages through a stand-in Gotify: the token, what counts as news and who may send |
+| `tests/test_truenas.py` | TrueNAS against a stand-in and a TLS server: the certificate, what is passed on, levels and steps that cannot be undone |
 | `tests/test_homeassistant.py` | Home Assistant against a stand-in: what was chosen, the allowed actions and changing the setup |
 | `tests/test_hosted.py` | How the dashboard's listeners are set up |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
@@ -116,6 +117,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/apps.py`, `app_spec.py`, `app_calls.py`, `app_proxy.py`, `deploy/container/app.py`, `app_control.py`, `app_host.py` | Cloud apps |
 | `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
 | `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |
+| `allmachine/truenas.py`, `deploy/container/nas.py` | TrueNAS and `allmachine nas` |
 | `allmachine/homeassistant.py`, `deploy/container/home.py` | Home Assistant and `allmachine home` |
 | `allmachine/notify.py`, `deploy/container/notify.py` | Messages through Gotify and `allmachine notify` |
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |

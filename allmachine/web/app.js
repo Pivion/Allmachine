@@ -125,6 +125,12 @@ function timeLeft(expires,now=Date.now()/1000){
   if(hours)return "ends in "+hours+" h"+(minutes?" "+minutes+" min":"");
   return "ends in "+minutes+" min";
 }
+function bytes(number){
+  const units=["B","KB","MB","GB","TB","PB"];
+  let step=0;
+  while(number>=1024&&step<units.length-1){number/=1024;step++;}
+  return number.toFixed(step>2&&number<100?1:0)+" "+units[step];
+}
 function resourceSummary(machine){
   if(!machine.online||!machine.metrics)return "";
   return [["cpu","CPU"],["memory","RAM"],["disk","Disk"]].filter(([key])=>Number.isInteger(machine.metrics[key])).map(([key,title])=>title+" "+machine.metrics[key]+"%").join(" · ");
@@ -402,6 +408,25 @@ function draw() {
       if(ends&&ends.textContent!==left)ends.textContent=left;
     }
   }
+
+  // Storage: the pools of a connected TrueNAS
+  const nas=current.nas;
+  $("#nasSection").hidden=!nas;
+  if(nas)sync($("#nasCards"),nas.pools,p=>p.name,p=>JSON.stringify([p,nas.name,nas.alerts,nas.error]),p=>{
+    const card=cardShell("folder",p.name,[p.healthy?"Healthy":p.status[0]+p.status.slice(1).toLowerCase(),p.healthy?"success":"failed"],"pool:"+p.name,[]);
+    const total=(p.used||0)+(p.free||0);
+    if(total){
+      const bar=el("progress");
+      bar.max=100;
+      bar.value=Math.round(p.used/total*100);
+      bar.setAttribute("aria-label","Space used");
+      card.append(line(bytes(p.free)+" free of "+bytes(total)),bar);
+    }
+    card.append(line(nas.name));
+    if(p.name===nas.pools[0].name)for(const text of nas.alerts)card.append(el("small",text,"nasAlert"));
+    if(nas.error)card.append(el("small","Not up to date: "+nas.error,"nasAlert"));
+    return card;
+  });
 
   // Projects
   const projectMark=name=>JSON.stringify([name,sources[name],machines.map(m=>[m.name,m.online,m.mounted,m.work,Object.hasOwn(m.projects,name),m.on_demand?.includes(name)])]);

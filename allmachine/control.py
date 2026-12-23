@@ -56,7 +56,7 @@ ADDS = dict(
     ),
     # It can do anything, by design: also what takes a person's password otherwise.
     development=frozenset(
-        ("POST", action) for action in ("apps", "gotify", "homeassistant", "proxmox")
+        ("POST", action) for action in ("apps", "gotify", "homeassistant", "proxmox", "truenas")
     ),
 )
 ORDER = [level for level in CONTROL_LEVELS if level != "off"]
@@ -250,6 +250,7 @@ class Control:
         self.proxmox = None
         self.notify = None
         self.home = None
+        self.nas = None
         self.registration = None
         # Cloud apps, set by the server too.
         self.apps = None
@@ -440,8 +441,41 @@ class Control:
             self.record(key, f"home {op} {said}".strip(), status)
         return dict(status=status, data=data)
 
+    def storage(self, key, body):
+        """A desktop's request to TrueNAS, held to the level it was given there."""
+        from .truenas import Refused, TooMany
+
+        item = self.desktops.items.get(key)
+        body = body if isinstance(body, dict) else {}
+        op = str(body.get("op"))[:24]
+        try:
+            if not self.nas or not item or item.get("deleted"):
+                raise Refused("This server is not connected to a TrueNAS.")
+            if op == "choose":
+                if self.level(key) != "development":
+                    raise Refused("Choosing what a desktop may do takes a person on the dashboard, or the Development control level.")
+                known = {k for k, v in self.desktops.items.items() if not v.get("deleted")}
+                data = self.nas.choose(body.get("name"), body.get("level"), known)
+            else:
+                data = self.nas.from_desktop(key, body)
+            status = 200
+        except Refused as exc:
+            status, data = 403, dict(error=str(exc))
+        except TooMany as exc:
+            status, data = 429, dict(error=str(exc))
+        except ValueError as exc:
+            status, data = 400, dict(error=str(exc))
+        if op not in ("status", "snapshots"):
+            said = dict(call=body.get("method"), choose=f"{body.get('name')} {body.get('level')}", take=body.get("dataset"))
+            named = f" {body['confirm']}" if body.get("confirm") else ""
+            self.record(key, f"nas {op} {said.get(op, body.get('id'))}{named}", status)
+        return dict(status=status, data=data)
+
     async def handle(self, key, request):
         level = self.level(key)
+        if isinstance(request, dict) and request.get("op") == "nas":
+            # Separate from the control level: what was chosen in Settings decides.
+            return await run_in_threadpool(self.storage, key, request.get("body"))
         if isinstance(request, dict) and request.get("op") == "home":
             # Separate from the control level: what was chosen in Settings decides.
             return await run_in_threadpool(self.household, key, request.get("body"))
@@ -521,10 +555,11 @@ class Control:
             )
             notifies = bool(self.notify and self.notify.allows(key) and not item.get("deleted"))
             home = self.home.allows(key) if self.home and not item.get("deleted") else None
-            if level != "off" or grants or publishes or notifies or home:
+            nas = self.nas.allows(key) if self.nas and not item.get("deleted") else None
+            if level != "off" or grants or publishes or notifies or home or nas:
                 # A desktop is connected to for any of these, and a change
                 # in one of them ends its sessions.
-                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes, notifies, home)
+                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes, notifies, home, nas)
         keys = [
             key
             for key in {*self.levels, *wanted}

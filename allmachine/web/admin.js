@@ -90,7 +90,7 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!(data.proxmox||data.gotify||data.homeassistant)||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!(data.proxmox||data.gotify||data.homeassistant||data.truenas)||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
@@ -98,6 +98,7 @@ function renderAdmin(data){
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
   if(data.gotify)renderGotify(data.gotify,data.desktops?.items||[]);
   if(data.homeassistant)renderHome(data.homeassistant,data.desktops?.items||[]);
+  if(data.truenas)renderNas(data.truenas,data.desktops?.items||[]);
   $("#cloudAppsForm").hidden=!data.apps||!data.desktops;
   if(data.apps&&data.desktops)renderCloudAppsSettings(data.apps,data.desktops.items);
   renderTunnels(data.tunnels);
@@ -423,16 +424,59 @@ for(const tab of document.querySelectorAll("#integrationTabs button")){
     }
   };
 }
+// The TrueNAS tab: one connection, and what each cloud desktop may do with it.
+let nasDirty=false;
+function renderNas(nas,desktops,again=false){
+  const form=$("#nasForm");
+  if(!again&&(nasDirty||form.dataset.loaded&&form.contains(document.activeElement)))return;
+  loadValues("#nasForm",{url:nas.url,user:nas.user,key:""});
+  form.dataset.loaded="yes";
+  nasDirty=false;
+  controls("#nasForm","key").placeholder=nas.connected?"Leave empty to keep the stored one":"";
+  controls("#nasForm","key").required=!nas.connected;
+  $("#nasState").textContent=!nas.connected?"Not connected.":nas.error?"Connected before, but: "+nas.error:
+    "Connected"+(nas.name?" to "+nas.name+", "+nas.version:"")+"."+(nas.missing.length?" This user may not see: "+nas.missing.join(", ")+".":"");
+  $("#nasDisconnect").hidden=!nas.connected;
+  const active=desktops.filter(d=>!d.deleted);
+  $("#nasDesktops").replaceChildren(...(active.length?active.map(d=>{
+    const select=homeSelect(nas.desktops[d.id]||"",[["","Nothing"],["read","See"],["snapshot","Take snapshots"],["manage","Change anything"]],()=>{nasDirty=true;},d.name,false);
+    select.dataset.desktop=d.id;
+    return homeRow(d.name,"",select);
+  }):[el("small","There are no cloud desktops yet.")]));
+}
+$("#nasForm").onsubmit=async event=>{
+  event.preventDefault();
+  const known=adminData.truenas||{},body={op:"configure",fingerprint:"",desktops:{}};
+  for(const name of ["url","user","key"])body[name]=controls("#nasForm",name).value.trim();
+  for(const select of $("#nasDesktops").querySelectorAll("select"))if(select.value)body.desktops[select.dataset.desktop]=select.value;
+  try{
+    const seen=await request("truenas",{op:"probe",url:body.url});
+    if(!seen.trusted){
+      // TrueNAS starts with a certificate of its own making: the person compares
+      // it, unless it is the one already confirmed.
+      if(seen.fingerprint!==known.fingerprint&&!await ask("Trust this TrueNAS certificate? SHA-256 fingerprint: "+seen.fingerprint+"\n\nCompare it with the one your browser shows for the TrueNAS page. Only this certificate will be accepted afterwards.","Trust certificate"))return;
+      body.fingerprint=seen.fingerprint;
+    }
+    adminData.truenas=await request("truenas",body);
+    renderNas(adminData.truenas,adminData.desktops?.items||[],true);
+    status("TrueNAS saved.");
+  }catch(error){failure(error);$("#nasState").textContent=error.message;}
+};
+$("#nasDisconnect").onclick=async()=>{
+  if(!await ask("Disconnect TrueNAS? The stored key is deleted. Snapshots that were taken stay on the TrueNAS.","Disconnect"))return;
+  try{adminData.truenas=await request("truenas",{op:"disconnect"});renderNas(adminData.truenas,adminData.desktops?.items||[],true);status("TrueNAS disconnected.");}
+  catch(error){failure(error);}
+};
 // The Home Assistant tab. homeList is what Home Assistant has, null until it was
 // asked. homeLevels is what is chosen on the page, saved or not yet.
 let homeList=null,homeLevels={},homeDirty=false;
 const HOME_ROWS=100;
-function homeSelect(value,choices,change,label){
+function homeSelect(value,choices,change,label,mine=true){
   const select=el("select");
   select.setAttribute("aria-label",label);
   for(const [id,text] of choices)select.append(new Option(text,id));
   select.value=value;
-  select.onchange=()=>{homeDirty=true;change(select.value);};
+  select.onchange=()=>{if(mine)homeDirty=true;change(select.value);};
   return select;
 }
 function homeRow(title,detail,select){

@@ -15,6 +15,7 @@ import zlib
 from pathlib import Path
 
 from .homeassistant import DEVICE
+from .truenas import DATASET
 
 MANIFEST = "allmachine-app.json"
 LIMIT = 20  # apps of one installation
@@ -179,6 +180,8 @@ PERMISSIONS = {
     "desktops.control": (("desktop",), True),
     "internet": (("host",), True),
     "notify": ((), False),
+    "nas.read": ((), False),
+    "nas.snapshot": (("dataset",), False),
     "home.read": (("device",), False),
     "home.switch": (("device",), True),
 }
@@ -193,6 +196,8 @@ MEANS = {
     "commands.run": "Run any program on the machine {machine}, with everything the account of its Allmachine client can reach.",
     "desktops.control": "Start, stop and restart the cloud desktop {desktop}.",
     "internet": "Exchange data with https://{host}. Whatever the app can read, it can send there.",
+    "nas.read": "See the pools, datasets, alerts and backup tasks of your TrueNAS.",
+    "nas.snapshot": "Take snapshots of {dataset} on your TrueNAS, up to 50 at a time. It cannot delete any.",
     "home.read": "Read {device} in your Home Assistant.",
     "home.switch": "Read {device} in your Home Assistant and switch it at any time.",
     "notify": "Send messages to your phone through Gotify, up to 20 an hour. Each carries the name of the app.",
@@ -207,6 +212,8 @@ BRIEF = {
     "desktops.control": "Start and stop {desktop}",
     "internet": "Exchange data with {host}",
     "notify": "Send messages to your phone",
+    "nas.read": "See the state of your TrueNAS",
+    "nas.snapshot": "Take snapshots of {dataset}",
     "home.read": "Read {device}",
     "home.switch": "Switch {device}",
 }
@@ -267,7 +274,8 @@ def permissions(value):
                 not text(found, 253 if name == "host" else 128)
                 or not found.strip()
                 or found != found.strip()
-                or "/" in found
+                or "/" in found and name != "dataset"
+                or name == "dataset" and not DATASET.fullmatch(found)
                 or name == "host" and not host_name(found)
                 or name == "device" and not DEVICE.fullmatch(found)
             ):

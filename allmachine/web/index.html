@@ -230,6 +230,21 @@
       <button type="button" role="tab" id="proxmoxTab" aria-controls="proxmoxPanel" aria-selected="true">Proxmox</button>
       <button type="button" role="tab" id="gotifyTab" aria-controls="gotifyPanel" aria-selected="false">Gotify</button>
       <button type="button" role="tab" id="homeTab" aria-controls="homePanel" aria-selected="false">Home Assistant</button>
+      <button type="button" role="tab" id="nasTab" aria-controls="nasPanel" aria-selected="false">TrueNAS</button>
+    </div>
+    <div id="nasPanel" role="tabpanel" aria-labelledby="nasTab" hidden>
+    <form id="nasForm" class="group fields">
+      <h3 class="wide">TrueNAS</h3>
+      <small class="wide">Shows the health and space of your storage on the home page, and lets agents look at it and take snapshots. In TrueNAS 25.04 or newer, make a user for this under Credentials, then an API key for that user. What the user may not do there, nobody can do from here: one that can only read is enough to look.</small>
+      <label>Address<input name="url" required placeholder="https://truenas.example.lan" autocapitalize="off" spellcheck="false"></label>
+      <label>User name<input name="user" required autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <label>API key<input name="key" type="password" autocomplete="off"></label>
+      <small class="wide" id="nasState" role="status"></small>
+      <h3 class="wide">Cloud desktops</h3>
+      <small class="wide">What agents may do with <code>allmachine nas</code>, and everybody else who can open the desktop. <strong>Change anything</strong> includes deleting datasets and going back to a snapshot, which discards what was written since. Accounts, keys and stored passwords stay out of reach.</small>
+      <div class="wide" id="nasDesktops"></div>
+      <div class="controls wide"><button class="primary">Save and connect</button><button type="button" id="nasDisconnect" class="remove">Disconnect</button></div>
+    </form>
     </div>
     <div id="homePanel" role="tabpanel" aria-labelledby="homeTab" hidden>
     <form id="homeForm" class="group fields">
@@ -700,6 +715,10 @@
         <button class="primary" id="saveWorker">Save machine</button><button type="button" id="cancelWorker">Cancel</button>
       </form>
       </div>
+    </section>
+    <section id="nasSection" hidden>
+      <h2>Storage</h2>
+      <div id="nasCards" class="cards"></div>
     </section>
     <section>
       <h2>Projects</h2>

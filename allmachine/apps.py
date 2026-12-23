@@ -345,7 +345,7 @@ class Apps:
             # The address says it, so that an app does not have to twice.
             body = dict(body, host=asked_host(body.get("url")) or body.get("host"))
         item = self.held(key, function, body)
-        if function in ("commands.run", "desktops.control") and body.get("op") != "status":
+        if function in ("commands.run", "desktops.control", "nas.snapshot") and body.get("op") != "status":
             self.pace(key, "starts", STARTS)
         return self.calls.perform(key, self.items[key]["name"], item, body)
 

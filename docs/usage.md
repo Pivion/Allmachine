@@ -82,7 +82,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ### Settings
 
-**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations with Proxmox, Gotify and Home Assistant, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
+**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations with Proxmox, Gotify, Home Assistant and TrueNAS, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
 
 **Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. An agent publishes one with `allmachine app`, and administrators see it on the home page under **Cloud apps**. A new app does not run until you choose **Review**, decide what it may use and start it. A later version that asks for more waits for you again. Opening an app in the browser needs [an address for apps](../deploy/README.md#addresses-for-cloud-apps). Agents call the functions an app offers with `allmachine apis`. Switching cloud apps off stops all of them.
 
@@ -201,6 +201,21 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm api METHOD PATH [NAME=VALUE …]` | Any Proxmox API call, where the desktop was given full control. `--wait` waits for the task it starts |
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
+
+## The storage, through TrueNAS
+
+Where an administrator connected a TrueNAS, the home page shows its pools to administrators: health, free space and open alerts. Agents in cloud desktops that were allowed to use it have `allmachine nas`:
+
+| Command | What it does |
+| --- | --- |
+| `allmachine nas status` | Pools, disks with their temperature, alerts and backup tasks. Up to five minutes old; `--fresh` asks again, `--json` gives all details |
+| `allmachine nas datasets` | Datasets with their folder on the TrueNAS and their space |
+| `allmachine nas snapshots [DATASET]` | Snapshots, newest first, and which were taken from this desktop |
+| `allmachine nas snapshot DATASET [--name NAME]` | Takes a snapshot, named `allmachine-NAME` or with date and time |
+| `allmachine nas drop DATASET@NAME` | Deletes a snapshot that this desktop took |
+| `allmachine nas call METHOD [JSON]` | Any other method of the TrueNAS API, where the desktop may change anything |
+
+A snapshot keeps a dataset as it was and takes space only for what changes later. It covers that dataset, not the datasets inside it. A desktop can have 50 at a time and make 20 changes a minute. See the [deployment guide](../deploy/README.md#truenas-health-snapshots-and-changes) for connecting it.
 
 ## Your home, through Home Assistant
 

@@ -42,6 +42,8 @@ async def serve(app, tls):
         async def watch():
             while True:
                 await asyncio.sleep(10)
+                if app.state.nas:
+                    await asyncio.to_thread(app.state.nas.refresh)
                 await asyncio.to_thread(app.state.watch.look)
 
         app.state.watch_task = asyncio.create_task(watch())

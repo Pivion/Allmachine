@@ -115,7 +115,7 @@ Map one host folder to `/config`. It must be a folder on a local disk: it holds 
 
 | Inside `/config` | Content |
 | --- | --- |
-| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, the Home Assistant address and token with earlier versions of changed automations, and the LAN certificate with its private key |
+| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, the Home Assistant address and token with earlier versions of changed automations, the TrueNAS address and key, and the LAN certificate with its private key |
 | `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
 | `workspace/` | Links and the socket that workspace cloud desktops use |
 | `run/` | Private sockets between the manager, the dashboard, each desktop and each cloud app |
@@ -193,7 +193,7 @@ How it is kept in bounds:
 - Each desktop reaches the dashboard through a socket in its own private bridge folder, so the dashboard knows which desktop is asking. The desktop never holds a password or a stored session; its tool only passes requests to a root-side relay.
 - The dashboard checks every request against the level's list of allowed actions, then runs it through the same API and validation the dashboard itself uses, as a service account named `desktop:<id>`. That account cannot sign in with a password and is not listed under Users.
 - Through its control channel or its own web session, a desktop below the Development level cannot change a control level, its own or another's, and a desktop it creates starts with control off. It cannot act on a desktop that has a higher level than its own, and it cannot change who may open a desktop that has any control level. Permanently deleting a home is refused to every desktop, Development included. A deleted desktop loses its control level, so restoring it starts from none.
-- Steps that raise privileges take the acting administrator's own password, which the dashboard asks for: raising a desktop's control level, creating an administrator, promoting someone to one or resetting an administrator's password, attaching an NFS share, connecting or changing a Proxmox host or giving a desktop more permissions there, connecting Home Assistant or letting more of it be used, and allowing a cloud app something marked high risk or its automatic updates. A desktop's service account has no password, so a desktop up to Full administration cannot do any of them, nor start or approve a cloud app or change where Gotify messages go. **A Development desktop does all of them without a password**, through `allmachine admin post` or its web session.
+- Steps that raise privileges take the acting administrator's own password, which the dashboard asks for: raising a desktop's control level, creating an administrator, promoting someone to one or resetting an administrator's password, attaching an NFS share, connecting or changing a Proxmox host or giving a desktop more permissions there, connecting Home Assistant or TrueNAS or letting more of them be used, and allowing a cloud app something marked high risk or its automatic updates. A desktop's service account has no password, so a desktop up to Full administration cannot do any of them, nor start or approve a cloud app or change where Gotify messages go. **A Development desktop does all of them without a password**, through `allmachine admin post` or its web session.
 - Full administration still covers server settings, storage, machine registrations and the accounts of operators and viewers, and Development can replace the dashboard's code on a host that opted in. Treat both as trusted.
 - Every change made this way is recorded with the desktop it came from. **Edit** on the desktop's card shows the latest ones and `allmachine admin log` lists them.
 - Lowering the level or deleting the desktop ends that desktop's own sessions at once, web sessions included. A dashboard restart ends them too. What a desktop created while it had Full administration or Development stays: accounts, machine registrations and their keys, and from Development also administrators, control levels of other desktops and permissions it gave. Review those when you take such a level away.
@@ -283,6 +283,7 @@ Treat these permissions as a grant to everyone who can open that desktop and to 
 | A command failed, or a long one finished | An agent's command on a registered computer failed, was interrupted or did not start, or one that took longer than the set minutes ended well. A command that somebody stopped is left out. Agents often run commands that are expected to fail, so this one can send many |
 | A cloud desktop failed | It could not be started or updated, or does not keep running |
 | A cloud app waits | A new app, or a version that asks for more, needs your approval |
+| TrueNAS raises an alert | A connected [TrueNAS](#truenas-health-snapshots-and-changes) has a new warning or worse |
 | A new version is available | The chosen update channel has a newer release. This one makes the server look once a day by itself |
 
 Messages are short. They name the computer, the project, the program and how it ended, and never hold output or arguments. While Gotify cannot be reached, a message is tried three times and then dropped, and the page shows why.
@@ -292,6 +293,29 @@ Under **Messages from agents**, tick the cloud desktops whose agents may send yo
 A cloud app can send messages as well, where you allowed it the permission `notify` on its card. Each carries the name of the app and "(app)", and an app can send 20 an hour too.
 
 The settings are for administrators on the HTTPS dashboard, and no cloud desktop can change them. The token stays in the data folder and is not shown again. It is sent only to the address it was entered for: another address asks for a token again. With an `http://` address it crosses the network unencrypted.
+
+### TrueNAS: health, snapshots and changes
+
+This is about the TrueNAS itself. To keep projects on one, you only need a share, as described under storage. It takes TrueNAS 25.04 or newer.
+
+1. In TrueNAS, make a user for this under **Credentials**, with access as an administrator, and an API key for that user. What the user may not do there, nobody can do from here. A read-only administrator is enough to look. Taking snapshots needs the roles `SNAPSHOT_WRITE` and `SNAPSHOT_DELETE`, changing anything a full administrator.
+2. In **Settings → Integrations → TrueNAS**, enter the address, such as `https://truenas.example.lan`, the user name and the key. It has to be HTTPS: TrueNAS revokes a key that arrives unencrypted. A TrueNAS usually has a certificate of its own making. You are shown its fingerprint to compare, and after that no other certificate is accepted.
+3. Choose what each cloud desktop may do, and save.
+
+| Level | With `allmachine nas` a desktop can |
+|-------|--------------------------------------|
+| See | Look at pools, disks, datasets, snapshots, alerts and backup tasks |
+| Take snapshots | Also take snapshots, up to 50 at a time, and delete the ones it took itself |
+| Change anything | Also call any other method of the TrueNAS API: datasets, shares, apps, virtual machines, and going back to a snapshot |
+
+- **What a desktop sees is picked out field by field.** The answers of TrueNAS hold passwords of backup targets, and those are never passed on. For **Change anything**, fields that are named like passwords and keys are blanked.
+- **Accounts, API keys, stored credentials, certificates, scheduled commands and SSH are refused** at every level. With **Change anything** a desktop can still install apps and virtual machines on the TrueNAS, and with them reach its files. Treat it as control over all your data there.
+- **What cannot be undone asks for its name again:** deleting datasets and snapshots, going back to a snapshot, exporting or wiping, changing permissions, restarting and updating. Going back to a snapshot discards everything written since, for everybody.
+- **Cloud apps** can be allowed `nas.read`, and `nas.snapshot` for one dataset. They cannot delete anything.
+- **What was changed is recorded** with the desktop or app, in the control log of the desktop (`allmachine admin log`) or the history of the app.
+- **Alerts on your phone:** tick TrueNAS under **Settings → Integrations → Gotify**. TrueNAS decides what is worth an alert, such as a pool in trouble, a failed disk or backup, or little space. The server asks every five minutes.
+
+Connecting and allowing a desktop more ask for your password. A desktop at the Development level can do both without. The key stays in the data folder, is not shown again and goes only to the address, user and certificate it was entered for.
 
 ### Home Assistant for agents and cloud apps
 

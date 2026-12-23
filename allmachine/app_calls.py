@@ -279,6 +279,7 @@ class Calls:
         self.queue, self.desktops = queue, desktops
         self.notify = None  # notify.Notify, set by the server
         self.home = None  # homeassistant.Home, likewise
+        self.nas = None  # truenas.TrueNAS, likewise
         self.path = queue.path
         with transaction(self.path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS app_jobs(id INTEGER PRIMARY KEY, app TEXT)")
@@ -322,6 +323,8 @@ class Calls:
             return "Agent commands are off under Settings → General, so this has no effect for now."
         if item["use"] == "notify" and not (self.notify and self.notify.saved):
             return "Gotify is not connected under Settings → Integrations, so this has no effect for now."
+        if item["use"].startswith("nas.") and not (self.nas and self.nas.saved):
+            return "TrueNAS is not connected under Settings → Integrations, so this has no effect for now."
         if item["use"].startswith("home."):
             if not self.home or not self.home.saved:
                 return "Home Assistant is not connected under Settings → Integrations, so this has no effect for now."
@@ -377,7 +380,7 @@ class Calls:
     def perform(self, app, name, item, body):
         """Use one permission. Returns the answer. Recorded without contents."""
         use, op = item["use"], body.get("op")
-        reading = use in ("machines.read", "files.read", "home.read") or (
+        reading = use in ("machines.read", "files.read", "home.read", "nas.read") or (
             use in ("commands.run", "desktops.control") and op == "status"
         )
         said = str(op)[:12]
@@ -396,6 +399,8 @@ class Calls:
             action, work = f" {said} {item['desktop']}", self.desktop
         elif use == "internet":
             action, work = f" {str(body.get('method', 'GET'))[:12]} {item['host']}", self.web
+        elif use.startswith("nas."):
+            action, work = f" {item['dataset']}" if use == "nas.snapshot" else "", self.storage
         elif use.startswith("home."):
             what = str(body.get("action"))[:20] + " " if use == "home.switch" else ""
             action, work = f" {what}{item['device']}", self.household
@@ -451,6 +456,12 @@ class Calls:
 
     def web(self, app, name, item, body):
         return fetch(item["host"], body)
+
+    def storage(self, app, name, item, body):
+        """The state of the TrueNAS, or a snapshot of the dataset a person allowed."""
+        if not self.nas or not self.nas.saved:
+            raise HTTPException(409, "TrueNAS is not connected.")
+        return self.nas.for_app(app, item)
 
     def household(self, app, name, item, body):
         """A device a person allowed this app, where it is chosen for use at all."""

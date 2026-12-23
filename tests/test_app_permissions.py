@@ -20,6 +20,8 @@ WANTS = [
     dict(use="desktops.control", desktop="Other", reason="Restart it at night"),
     dict(use="internet", host="api.example.com", reason="Weather"),
     dict(use="notify", reason="Say when it rains"),
+    dict(use="nas.read", reason="Show the space left"),
+    dict(use="nas.snapshot", dataset="tank/photos", reason="Before an import"),
     dict(use="home.read", device="sensor.hall", reason="Show it"),
     dict(use="home.switch", device="light.desk", reason="Blink when it rains"),
 ]
@@ -446,6 +448,27 @@ class Permissions(test_apps.Functions):
         # Taken back, it ends at once.
         self.permit(password=False)
         self.use("notify", dict(text="again"), 403)
+
+    def test_an_app_sees_the_storage_and_takes_snapshots_of_one_dataset(self):
+        from tests import test_truenas
+
+        nas, stand = self.app.state.nas, test_truenas.Stand()
+        nas.ask = stand
+        self.permit("nas.read", "nas.snapshot")
+        self.use("nas.read", None, 409)
+        nas.configure(dict(url="https://nas.example", user="app", key=test_truenas.KEY))
+        seen = self.use("nas.read")
+        self.assertEqual(set(seen), {"name", "pools", "datasets", "alerts", "tasks"})
+        self.assertNotIn("SECRET", json.dumps(seen))
+        made = self.use("nas.snapshot")["id"]
+        self.assertTrue(made.startswith("tank/photos@allmachine-"))
+        self.use("nas.snapshot", dict(dataset="tank"), 403)
+        # Not even a desktop with that level deletes what an app took, nor the app itself.
+        nas.choose("main", "snapshot", {"main"})
+        with self.assertRaises(Exception):  # noqa: B017
+            nas.from_desktop("main", dict(op="drop", id=made))
+        done = [d["action"] for d in self.post("apps", dict(op="history", id=self.key)).json()["history"]]
+        self.assertIn("nas.snapshot tank/photos", done)
 
     def test_a_device_needs_the_choice_in_settings_and_the_permission(self):
         home, calls = self.app.state.home, []

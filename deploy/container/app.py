@@ -89,6 +89,9 @@ what is allowed now, which can change at any time.
   desktops.control {"op": "start"}, also stop, restart and status
   internet         {"url": "https://api.example.com/x", "method": "GET",
                    "headers": {}, "text": "..."} for a request to that host
+  nas.read         {}: pools, datasets, alerts and tasks of the user's TrueNAS
+  nas.snapshot     {}: a snapshot of the dataset named in the manifest, as in
+                   {"use": "nas.snapshot", "dataset": "tank/photos", ...}
   home.read        {"device": "sensor.hall"}: its state. A manifest names each
                    device: {"use": "home.read", "device": "sensor.hall", ...}
   home.switch      {"device": "light.desk", "action": "on", "values":

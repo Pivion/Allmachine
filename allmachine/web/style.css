@@ -155,6 +155,8 @@ dialog::backdrop{background:#182f2c70}
 .wide,.disk span{grid-column:1/-1}
 .check{display:flex;align-items:center;gap:10px;font-weight:450}
 .check input{width:18px;height:18px;accent-color:var(--accent)}
+#gotifyForm .check{margin:6px 0}
+#gotifyForm .check input{flex:none}
 textarea{font:inherit;font-weight:400;border:1px solid var(--line);border-radius:9px;padding:12px;resize:vertical;min-width:0;color:inherit}
 #preferences .pane h2,dialog h2{font-size:19px;color:inherit;letter-spacing:-.4px;text-transform:none}
 #preferences .group h3{margin:0 0 6px}

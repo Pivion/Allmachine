@@ -225,9 +225,30 @@
   </section>
   <section class="pane" id="integrationsPane" hidden>
     <h2>Integrations</h2>
-    <p>Other systems Allmachine can act on for the cloud desktops you choose. Their credentials stay on this server and are never sent to a desktop or a browser.</p>
+    <p>Other systems that Allmachine works with. Their credentials stay on this server and are never sent to a desktop or a browser.</p>
     <div class="tabs" id="integrationTabs" role="tablist" aria-label="Kinds of integrations">
       <button type="button" role="tab" id="proxmoxTab" aria-controls="proxmoxPanel" aria-selected="true">Proxmox</button>
+      <button type="button" role="tab" id="gotifyTab" aria-controls="gotifyPanel" aria-selected="false">Gotify</button>
+    </div>
+    <div id="gotifyPanel" role="tabpanel" aria-labelledby="gotifyTab" hidden>
+    <form id="gotifyForm" class="group fields">
+      <h3 class="wide">Gotify server</h3>
+      <small class="wide">Messages on your phone, through a Gotify server of your own. In Gotify, create an application under Apps and copy its token here. It can only send messages.</small>
+      <label>Address<input name="url" required placeholder="https://gotify.example.com" autocapitalize="off" spellcheck="false"></label>
+      <label>Application token<input name="token" type="password" autocomplete="off"></label>
+      <small class="wide" id="gotifyState" role="status"></small>
+      <h3 class="wide">What to hear about</h3>
+      <div class="wide" id="gotifyEvents"></div>
+      <label>A computer counts as offline after (minutes)<input type="number" name="minutes" required min="1" max="1440"></label>
+      <label>A command counts as long after (minutes)<input type="number" name="long" required min="1" max="1440"></label>
+      <h3 class="wide">Computers to watch</h3>
+      <small class="wide">Tick those that should always be on, such as a server. A laptop would send a message every evening.</small>
+      <div class="wide" id="gotifyMachines"></div>
+      <h3 class="wide">Messages from agents</h3>
+      <small class="wide">Agents in the cloud desktops you tick can send you a message with <code>allmachine notify</code>, up to 20 an hour. So can everybody who can open the desktop.</small>
+      <div class="wide" id="gotifyDesktops"></div>
+      <div class="controls wide"><button class="primary">Save</button><button type="button" id="gotifyTest">Send a test message</button><button type="button" id="gotifyDisconnect" class="remove">Disconnect</button></div>
+    </form>
     </div>
     <div id="proxmoxPanel" role="tabpanel" aria-labelledby="proxmoxTab">
     <section class="group">

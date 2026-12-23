@@ -34,6 +34,14 @@ async def serve(app, tls):
     broker = await agent.listen(app.state.queue)
     # Kept referenced for as long as the server runs.
     app.state.tunnel_socket = await tunnels.listen(app.state.tunnels)
+    if getattr(app.state, "watch", None):
+
+        async def watch():
+            while True:
+                await asyncio.sleep(10)
+                await asyncio.to_thread(app.state.watch.look)
+
+        app.state.watch_task = asyncio.create_task(watch())
     if getattr(app.state, "control", None):
         # Keep a reference: the loop holds tasks only weakly.
         app.state.control_task = asyncio.create_task(app.state.control.run())

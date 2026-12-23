@@ -77,7 +77,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ### Settings
 
-**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations such as Proxmox, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
+**Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations with Proxmox and Gotify, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
 
 **Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. An agent publishes one with `allmachine app`, and administrators see it on the home page under **Cloud apps**. A new app does not run until you choose **Review**, decide what it may use and start it. A later version that asks for more waits for you again. Opening an app in the browser needs [an address for apps](../deploy/README.md#addresses-for-cloud-apps). Agents call the functions an app offers with `allmachine apis`. Switching cloud apps off stops all of them.
 
@@ -196,6 +196,17 @@ Where an administrator connected a Proxmox host and gave a cloud desktop permiss
 | `allmachine vm api METHOD PATH [NAME=VALUE …]` | Any Proxmox API call, where the desktop was given full control. `--wait` waits for the task it starts |
 
 Add `--json` before the action for machine-readable output. A command that is not allowed says which permission it needs.
+
+## Messages on your phone
+
+Where an administrator connected a Gotify server and allowed it for a cloud desktop, agents there can send a message to your phone:
+
+```sh
+allmachine notify "Build is done, 3 warnings."
+allmachine notify "Which of the two designs?" --title "My Game" --priority high
+```
+
+Each message carries the name of the desktop. A desktop can send 20 an hour. Allmachine itself sends messages about what was ticked, such as a computer that went offline. See the [deployment guide](../deploy/README.md#gotify-messages-on-your-phone) for connecting it.
 
 ## Notes
 

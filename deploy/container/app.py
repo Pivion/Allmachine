@@ -89,6 +89,9 @@ what is allowed now, which can change at any time.
   desktops.control {"op": "start"}, also stop, restart and status
   internet         {"url": "https://api.example.com/x", "method": "GET",
                    "headers": {}, "text": "..."} for a request to that host
+  notify           {"text": "It rains soon"}, also "title" and "priority" (low,
+                   normal, high): a message to the person's phone. 409 where no
+                   Gotify is connected, 429 after 20 in an hour
 
 Bytes come as "text" where they are text and as "data" in base64 otherwise, and
 can be sent either way. A long file comes in pieces: ask again with "offset" set

@@ -115,7 +115,7 @@ Map one host folder to `/config`. It must be a folder on a local disk: it holds 
 
 | Inside `/config` | Content |
 | --- | --- |
-| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, and the LAN certificate with its private key |
+| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, and the LAN certificate with its private key |
 | `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
 | `workspace/` | Links and the socket that workspace cloud desktops use |
 | `run/` | Private sockets between the manager, the dashboard, each desktop and each cloud app |
@@ -268,6 +268,30 @@ A new virtual machine can also be made empty, from an ISO on a storage: `allmach
 Registering is a choice made each time: `allmachine vm create … --register`, or `allmachine vm register ID` later. For a virtual machine with the guest agent running, the dashboard runs the Allmachine installer inside it as the Linux user you name (`ubuntu` by default), with agent commands and the remote terminal on and started at boot. For a container, or a virtual machine without the agent, it prints a command that works once, within 15 minutes, for the agent to run inside the guest, for example over SSH. Either way the guest then appears under **Machines**, and `allmachine run` works on it like on any machine. Treat **register** together with **create** as the ability to add machines that take commands.
 
 Treat these permissions as a grant to everyone who can open that desktop and to every program running in it.
+
+### Gotify: messages on your phone
+
+[Gotify](https://gotify.net) is a small server that you run yourself, with an app that shows its messages on a phone. Allmachine can send to one:
+
+1. In Gotify, open **Apps**, create an application and copy its token. Such a token can send messages and nothing else.
+2. In **Settings → Integrations → Gotify**, enter the address, such as `https://gotify.example.com`, and the token. The dashboard's container has to reach that address, so `localhost` does not work for a Gotify on the same host: use the host's own address.
+3. Tick what to hear about, save, and choose **Send a test message**.
+
+| Tick | A message when |
+|------|----------------|
+| A chosen computer goes offline | One of the computers ticked below was not seen for the set minutes, 5 to begin with, and again when it is back |
+| A command failed, or a long one finished | An agent's command on a registered computer failed, was interrupted or did not start, or one that took longer than the set minutes ended well. A command that somebody stopped is left out. Agents often run commands that are expected to fail, so this one can send many |
+| A cloud desktop failed | It could not be started or updated, or does not keep running |
+| A cloud app waits | A new app, or a version that asks for more, needs your approval |
+| A new version is available | The chosen update channel has a newer release. This one makes the server look once a day by itself |
+
+Messages are short. They name the computer, the project, the program and how it ended, and never hold output or arguments. While Gotify cannot be reached, a message is tried three times and then dropped, and the page shows why.
+
+Under **Messages from agents**, tick the cloud desktops whose agents may send you messages with `allmachine notify`. This is separate from the control level. A desktop needs an image from server 0.42.0 or later for the command. Everyone who can open the desktop, and every program in it, can then send messages in its name.
+
+A cloud app can send messages as well, where you allowed it the permission `notify` on its card. Each carries the name of the app and "(app)", and an app can send 20 an hour too.
+
+The settings are for administrators on the HTTPS dashboard, and no cloud desktop can change them. The token stays in the data folder and is not shown again. It is sent only to the address it was entered for: another address asks for a token again. With an `http://` address it crosses the network unencrypted.
 
 ### Updating the server from the dashboard
 

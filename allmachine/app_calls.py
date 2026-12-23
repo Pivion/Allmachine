@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException
 
 from .accounts import transaction
 from .agent import permitted
+from .notify import TooMany
 from .registry import key_hash
 from .share_fs import DIRECTORY, LIMIT, Folder
 
@@ -274,6 +275,7 @@ def fetch(host, body):
 class Calls:
     def __init__(self, queue, desktops):
         self.queue, self.desktops = queue, desktops
+        self.notify = None  # notify.Notify, set by the server
         self.path = queue.path
         with transaction(self.path) as db:
             db.execute("CREATE TABLE IF NOT EXISTS app_jobs(id INTEGER PRIMARY KEY, app TEXT)")
@@ -315,6 +317,8 @@ class Calls:
         """Why a permission would do nothing at the moment, for the person who decides."""
         if item["use"] == "commands.run" and not permitted(self.queue.sites):
             return "Agent commands are off under Settings → General, so this has no effect for now."
+        if item["use"] == "notify" and not (self.notify and self.notify.saved):
+            return "Gotify is not connected under Settings → Integrations, so this has no effect for now."
         try:
             self.bind(item)
         except ValueError as exc:
@@ -383,6 +387,8 @@ class Calls:
             action, work = f" {said} {item['desktop']}", self.desktop
         elif use == "internet":
             action, work = f" {str(body.get('method', 'GET'))[:12]} {item['host']}", self.web
+        elif use == "notify":
+            action, work = "", self.message
         else:
             raise ValueError("That cannot be called.")
         status = 200
@@ -433,6 +439,15 @@ class Calls:
 
     def web(self, app, name, item, body):
         return fetch(item["host"], body)
+
+    def message(self, app, name, item, body):
+        if not self.notify or not self.notify.saved:
+            raise HTTPException(409, "Gotify is not connected.")
+        try:
+            # Marked as an app, whose name could be that of a desktop.
+            return self.notify.message("app " + app, name + " (app)", body)
+        except TooMany as exc:
+            raise HTTPException(429, str(exc)) from None
 
     def job(self, app, body, op):
         number = body.get("id")

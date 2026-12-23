@@ -242,6 +242,7 @@ class Control:
         # Set by the server where Proxmox is available: the connection, and
         # how a new guest is registered as a machine.
         self.proxmox = None
+        self.notify = None
         self.registration = None
         # Cloud apps, set by the server too.
         self.apps = None
@@ -379,8 +380,23 @@ class Control:
             self.record(key, f"app {op} {name or data.get('id', '')}".strip(), status)
         return dict(status=status, data=data)
 
+    def notification(self, key, body):
+        """A message to the user, from a desktop that may send some."""
+        item = self.desktops.items.get(key)
+        try:
+            if not self.notify or not item or item.get("deleted"):
+                raise PermissionError("This server cannot send messages.")
+            return dict(status=200, data=self.notify.from_desktop(key, item["name"], body))
+        except PermissionError as exc:
+            return dict(status=403, data=dict(error=str(exc)))
+        except ValueError as exc:
+            return dict(status=400, data=dict(error=str(exc)))
+
     async def handle(self, key, request):
         level = self.level(key)
+        if isinstance(request, dict) and request.get("op") == "notify":
+            # Separate from the control level: a switch of its own decides.
+            return await run_in_threadpool(self.notification, key, request.get("body"))
         if isinstance(request, dict) and request.get("op") == "app":
             # Separate from the control level: a switch of its own decides.
             return await run_in_threadpool(self.publishing, key, request.get("body"))
@@ -452,10 +468,11 @@ class Control:
             publishes = bool(
                 self.apps and (self.apps.publishes(key) or self.apps.usable(key))
             )
-            if level != "off" or grants or publishes:
+            notifies = bool(self.notify and self.notify.allows(key) and not item.get("deleted"))
+            if level != "off" or grants or publishes or notifies:
                 # A desktop is connected to for any of these, and a change
                 # in one of them ends its sessions.
-                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes)
+                wanted[key] = (level, json.dumps(grants, sort_keys=True), publishes, notifies)
         keys = [
             key
             for key in {*self.levels, *wanted}

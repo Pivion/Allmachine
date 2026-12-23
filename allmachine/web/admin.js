@@ -90,12 +90,13 @@ function renderAdmin(data){
   const config=data.configuration;
   for(const link of document.querySelectorAll("#sections button")){
     const id=link.dataset.panel;
-    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!data.proxmox||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
+    link.hidden=id==="desktopPane"?!data.desktops:id==="integrationsPane"?!(data.proxmox||data.gotify)||!config:id==="experimentalPane"?!config:id==="myAccount"?false:id==="devicePane"?!current.desktop:!config||(id==="storagePane"&&!data.roots.length)||(id==="graphicsPane"&&!data.graphics);
   }
   configureBrowser(data);
   showPanel(panel);
   if(!config)return;
   if(data.proxmox)renderProxmox(data.proxmox,data.desktops?.items||[]);
+  if(data.gotify)renderGotify(data.gotify,data.desktops?.items||[]);
   $("#cloudAppsForm").hidden=!data.apps||!data.desktops;
   if(data.apps&&data.desktops)renderCloudAppsSettings(data.apps,data.desktops.items);
   renderTunnels(data.tunnels);
@@ -421,6 +422,54 @@ for(const tab of document.querySelectorAll("#integrationTabs button")){
     }
   };
 }
+// The Gotify tab: where messages go, and what is worth one.
+function gotifyTicks(box,name,items,chosen,none){
+  box.replaceChildren(...(items.length?items.map(([value,text])=>{
+    const label=el("label",undefined,"check"),input=el("input");
+    input.type="checkbox";
+    input.value=value;
+    input.dataset.list=name;
+    input.checked=chosen.includes(value);
+    label.append(input,document.createTextNode(text));
+    return label;
+  }):[el("small",none)]));
+}
+function renderGotify(gotify,desktops,again=false){
+  const form=$("#gotifyForm");
+  // The page is drawn again while somebody fills it in: keep what they typed.
+  if(!again&&form.dataset.loaded&&form.contains(document.activeElement))return;
+  loadValues("#gotifyForm",{url:gotify.url,token:"",minutes:gotify.minutes,long:gotify.long});
+  form.dataset.loaded="yes";
+  controls("#gotifyForm","token").placeholder=gotify.connected?"Leave empty to keep the stored one":"";
+  controls("#gotifyForm","token").required=!gotify.connected;
+  gotifyTicks($("#gotifyEvents"),"events",Object.entries(gotify.kinds),gotify.events);
+  gotifyTicks($("#gotifyMachines"),"machines",(current?.machines||[]).filter(m=>m.id!=="vm"&&!m.expires).map(m=>[m.id,m.name]),gotify.machines,"No computer is registered yet.");
+  gotifyTicks($("#gotifyDesktops"),"desktops",desktops.map(d=>[d.id,d.name]),gotify.desktops,"There are no cloud desktops yet.");
+  $("#gotifyState").textContent=!gotify.connected?"Not connected.":gotify.error?"Connected, but the last message did not arrive: "+gotify.error:gotify.sent?"Connected. Last message sent "+new Date(gotify.sent*1000).toLocaleString()+".":"Connected. No message was sent yet.";
+  $("#gotifyTest").hidden=$("#gotifyDisconnect").hidden=!gotify.connected;
+}
+async function gotifyAction(body,said){
+  try{
+    adminData.gotify=await request("gotify",body);
+    renderGotify(adminData.gotify,adminData.desktops?.items||[],true);
+    status(said);
+  }catch(error){
+    failure(error);
+    $("#gotifyState").textContent=error.message.replace(/^\{"detail":"|"\}$/g,"");
+  }
+}
+$("#gotifyForm").onsubmit=async event=>{
+  event.preventDefault();
+  const form=$("#gotifyForm"),values={op:"configure"},lists={events:[],machines:[],desktops:[]};
+  for(const name of ["url","token"])values[name]=controls("#gotifyForm",name).value.trim();
+  for(const name of ["minutes","long"])values[name]=controls("#gotifyForm",name).valueAsNumber;
+  for(const input of form.querySelectorAll("input[data-list]"))if(input.checked)lists[input.dataset.list].push(input.value);
+  await gotifyAction({...values,...lists},"Gotify saved. Send a test message to see that it arrives.");
+};
+$("#gotifyTest").onclick=()=>gotifyAction({op:"test"},"Test message sent. It should be on your phone now.");
+$("#gotifyDisconnect").onclick=async()=>{
+  if(await ask("Disconnect Gotify? No more messages are sent, and the stored token is deleted.","Disconnect"))await gotifyAction({op:"disconnect"},"Gotify disconnected.");
+};
 // The Proxmox tab: the Proxmox hosts, and what each cloud desktop may do on each.
 // proxmoxChosen is the host being edited: its name, "" for a new one, null for none.
 let proxmoxChosen=null;

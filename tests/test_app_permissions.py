@@ -19,6 +19,7 @@ WANTS = [
     dict(use="commands.run", machine="pc", project="", reason="Start the build", optional=True),
     dict(use="desktops.control", desktop="Other", reason="Restart it at night"),
     dict(use="internet", host="api.example.com", reason="Weather"),
+    dict(use="notify", reason="Say when it rains"),
 ]
 
 
@@ -414,6 +415,35 @@ class Permissions(test_apps.Functions):
             self.post("apps", dict(body, allowed=keys[:1]))
             self.use("internet", dict(url="https://b.example.com/x"), 403)
             self.assertEqual(fetch.call_count, 1)
+
+    def test_a_message_goes_to_the_phone_under_the_name_of_the_app(self):
+        sent = []
+        told = self.app.state.notify
+        told.send = lambda url, token, payload: sent.append(payload)
+        self.use("notify", dict(text="Rain"), 403)
+        self.assertIn("not connected", next(p for p in self.card()["permissions"] if p["use"] == "notify")["problem"])
+        self.permit("notify", password=False)
+        self.assertIn("not connected", self.use("notify", dict(text="Rain"), 409)["error"])
+        self.post("gotify", dict(
+            op="configure", url="https://gotify.example", token="Aexample.token-1",
+            events=[], machines=[], desktops=[], minutes=5, long=10,
+        ))  # fmt: skip
+        self.assertEqual(next(p for p in self.card()["permissions"] if p["use"] == "notify")["problem"], "")
+        self.assertEqual(self.use("notify", dict(text="Rain soon", title="Agent desktop"))["left"], 19)
+        until = time.monotonic() + 5
+        while not sent and time.monotonic() < until:
+            time.sleep(0.01)
+        self.assertEqual(sent, [dict(title=f"Agent desktop · {self.card()['name']} (app)", message="Rain soon", priority=5)])
+        self.use("notify", dict(text="x" * 1001), 400)
+        for _ in range(19):
+            self.use("notify", dict(text="more"))
+        self.assertIn("within an hour", self.use("notify", dict(text="too much"), 429)["error"])
+        done = json.dumps(self.post("apps", dict(op="history", id=self.key)).json())
+        self.assertIn('"notify"', done)
+        self.assertNotIn("Rain", done)
+        # Taken back, it ends at once.
+        self.permit(password=False)
+        self.use("notify", dict(text="again"), 403)
 
     def test_what_an_app_did_is_recorded_without_contents(self):
         self.permit("files.write", "commands.run", "files.read")

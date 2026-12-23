@@ -66,6 +66,10 @@ def main():
     if sys.argv[1:2] == ["notes"]:
         # What the agents of this server know and are doing.
         os.execv(NOTES, [NOTES, *sys.argv[2:]])
+    if sys.argv[1:2] == ["notify"]:
+        # A message to the user, where this desktop may send some.
+        tool = "/usr/local/bin/allmachine-notify"
+        os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
     if sys.argv[1:2] == ["tunnel"]:
         # Ports between this desktop and registered computers.
         tool = "/usr/local/bin/allmachine-tunnel"
@@ -101,6 +105,9 @@ def main():
     )
     commands.add_parser(
         "notes", help="Share notes and what you are doing with the other agents"
+    )
+    commands.add_parser(
+        "notify", help="Send the user a message on their phone, if this desktop may"
     )
     commands.add_parser(
         "tunnel", help="Reach ports of registered computers, or offer this desktop's"

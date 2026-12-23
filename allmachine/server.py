@@ -49,6 +49,7 @@ from .download import (
     wayland_helper,
 )
 from .notes import Notes
+from .notify import Notify, Watch
 from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
 from .proxmox import USER as PROXMOX_USER
 from .proxmox import Proxmox, Refused
@@ -414,6 +415,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     # Filled in once the application exists; the API reaches it through here.
     control = {}
     proxmox = Proxmox(Path(db_path).parent) if managed and not demo else None
+    notify = Notify(Path(db_path).parent) if not demo else None
 
     def guest_registration(session):
         """How a new Proxmox guest becomes an Allmachine machine.
@@ -542,16 +544,19 @@ rm -f "$f"
         def removed(desktop):
             apps.forget(desktop)
             proxmox.forget(desktop)
+            notify.forget(desktop)
 
         managed.removed = removed
         # Desktops deleted before this was taken from them.
         for key, item in managed.items.items():
             if item.get("deleted"):
                 proxmox.forget(key)
+                notify.forget(key)
     app_proxy = AppProxy(accounts, sites, apps) if apps else None
     if apps:
         apps.address = lambda: bool(sites.apps)
         apps.calls = Calls(queue, managed)
+        apps.calls.notify = notify
 
     def nfs_share(body):
         """Attach or detach an NFS share through the manager. Administrators only."""
@@ -1048,6 +1053,7 @@ rm -f "$f"
                         else {},
                         desktops=managed.describe(user) if admin and managed else None,
                         proxmox=proxmox.public() if admin and proxmox else None,
+                        gotify=notify.public() if admin and notify else None,
                         apps=await run_in_threadpool(apps.describe) if admin and apps else None,
                         tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
@@ -1457,6 +1463,19 @@ rm -f "$f"
             and site.origin not in local_origins
         ):
             raise HTTPException(403, "Use the HTTPS dashboard for this.")
+        if action == "gotify" and notify:
+            if not site.secure and site.origin not in local_origins:
+                raise HTTPException(403, "Use the HTTPS dashboard for this.")
+            if user["name"].startswith(SERVICE):
+                # Where messages go is a person's to choose, whatever a desktop may.
+                raise HTTPException(403, "A person has to do this on the dashboard.")
+            act = {"configure": lambda: notify.configure(body), "disconnect": notify.disconnect, "test": notify.test}
+            if body.get("op") not in act:
+                raise HTTPException(400, "Choose a valid action.")
+            try:
+                return JSONResponse(await run_in_threadpool(act[body["op"]]))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         if action == "proxmox" and proxmox:
             # Settings are a person's: a credential is stored, and a desktop
             # is given power over the virtual machines.
@@ -1597,11 +1616,15 @@ rm -f "$f"
 
     app.state.queue = queue
     app.state.tunnels = tunnels
+    app.state.notify = notify
+    if notify:
+        app.state.watch = Watch(notify, queue, managed, apps, releases)
     if managed and not demo:
         control["channel"] = app.state.control = Control(
             app, accounts, sites, managed
         )
         control["channel"].proxmox = proxmox
+        control["channel"].notify = notify
         control["channel"].apps = app.state.apps = apps
         app.state.abilities = abilities
         app.state.sites = sites

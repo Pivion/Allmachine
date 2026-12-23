@@ -64,6 +64,7 @@ What the suite covers:
 | `tests/test_self_deploy.py` | Redeploying from a Development desktop, with backup and rollback |
 | `tests/test_server_update.py` | Signed server releases and the update feed |
 | `tests/test_proxmox.py` | The Proxmox connection against a local TLS server, permissions and guest operations against a stand-in host |
+| `tests/test_notify.py` | Messages through a stand-in Gotify: the token, what counts as news and who may send |
 | `tests/test_windows_client.py` | What differs for the client on Windows; written to pass on Linux and on Windows itself |
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |
@@ -112,6 +113,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/apps.py`, `app_spec.py`, `app_calls.py`, `app_proxy.py`, `deploy/container/app.py`, `app_control.py`, `app_host.py` | Cloud apps |
 | `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
 | `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |
+| `allmachine/notify.py`, `deploy/container/notify.py` | Messages through Gotify and `allmachine notify` |
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
 | `deploy/base/` | The base of the image, without what may not be passed on |
 | `deploy/windows/` | A Windows virtual machine for testing, and the Windows runtime |

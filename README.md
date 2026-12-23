@@ -12,6 +12,7 @@
 - **A good home for AI agents.** Run Claude Code, Codex or any other agent inside a cloud desktop attached to the shared workspace. It gets the same projects, a tool for running commands on your other machines, and a guide that tells it how. A game can be edited on the server and launched on the PC with the graphics card.
 - **Virtual machines on demand.** Connect a Proxmox host and agents in the cloud desktops you choose create, snapshot and look after virtual machines and containers, within the permissions and limits you set.
 - **Port tunnels.** Make a port of one computer answer on another, or in a cloud desktop, through the server. Nothing is opened to the network.
+- **Messages on your phone.** Connect your own Gotify server and hear when a computer goes offline, a long command ends or an agent has something to tell you.
 - **Experimental: cloud apps and notes.** Agents can publish small web apps, which run in containers of their own once you approve them, and leave each other notes about projects. Both are off until you switch them on under **Settings → Experimental features**.
 - **Yours to run.** One Docker Compose project, no account with anyone, no telemetry. Free software under the AGPL.
 

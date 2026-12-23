@@ -223,7 +223,14 @@ def install_icon(base):
         if "Icon=folder-remote" in lines:
             at = lines.index("Icon=folder-remote")
             lines[at : at + 1] = [f"Icon={path}", "StartupWMClass=Allmachine"]
-            entry.write_text("\n".join(lines) + "\n")
+        elif entry.stat().st_mtime <= entry.parent.stat().st_mtime:
+            continue
+        # KDE keeps what it read until something in the folder is replaced. A file
+        # written in place, as the installer and 0.26.0 do, goes unnoticed.
+        new = entry.with_name(entry.name + ".new")
+        new.write_text("\n".join(lines) + "\n")
+        new.chmod(entry.stat().st_mode & 0o777)
+        new.replace(entry)
 
 
 def install_command():

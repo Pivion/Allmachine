@@ -1166,6 +1166,17 @@ class ServiceControlsTest(unittest.TestCase):
         self.assertEqual((base / "allmachine.svg").read_text(), linux.LOGO)
         after = before.replace("Icon=folder-remote", f"Icon={base}/allmachine.svg\nStartupWMClass=Allmachine")
         self.assertEqual(entries[0].read_text(), after)
+        # KDE only looks again when the folder changed, so the file has to be replaced.
+        folder, kept = entries[0].parent, entries[0].stat().st_ino
+        self.assertGreaterEqual(folder.stat().st_mtime, entries[0].stat().st_mtime)
+        self.assertEqual([path.name for path in folder.iterdir()], ["allmachine.desktop"])
+        linux.install_icon(base)
+        self.assertEqual(entries[0].stat().st_ino, kept)  # Once is enough.
+        # Written in place, by the installer or by 0.26.0: replaced once, as it is.
+        os.utime(folder, (1, 1))
+        linux.install_icon(base)
+        self.assertNotEqual(folder.stat().st_mtime, 1)
+        self.assertEqual(entries[0].read_text(), after)
         # One that somebody gave an icon of their own keeps it.
         entries[1].write_text(before.replace("folder-remote", "mine"))
         linux.install_icon(base)

@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.26.0"
+VERSION = "0.26.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.26.1",
+        (
+            "KDE shows the logo in the taskbar and the application menu right away. It kept the folder from before.",
+        ),
+    ),
     (
         "0.26.0",
         (

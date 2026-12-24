@@ -184,7 +184,7 @@ Treat the switch as granting system-level control of that one container to every
 | --- | --- |
 | Read only | Cloud desktops and their settings, machines and client versions, users, storage, settings, the manager's last error and the change lists |
 | Manage cloud desktops | Create, edit, start, stop, restart, recreate, apply an image update, update apps, restore, delete while keeping the home, and add catalog apps |
-| Manage cloud desktops and machines | Configure registered machines, request client updates, manage their folders, choose the default machine and cancel jobs |
+| Manage cloud desktops and machines | Configure registered machines, their port tunnels included, close tunnels, request client updates, manage their folders, choose the default machine and cancel jobs |
 | Full administration | Server settings, storage and NFS shares, graphics, server updates, machine registrations and users |
 | Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, and `allmachine admin deploy COMMIT` on a host that opted in, for developing Allmachine itself |
 
@@ -226,7 +226,19 @@ Cloud desktops are not recreated. `allmachine admin deploy` without a commit sho
 
 Understand what this grants before enabling it. The deployment container receives the Docker socket, so whoever can start a deployment decides what code runs as root on the Docker host. The checkout lives on shared storage that every workspace desktop can write to, so nothing is read from it in place: the commit is first fetched into a private repository, where each object is checked against its hash, and the build uses that copy with the checkout's own git settings, replacement refs and filters ignored. The hash therefore decides what is built. The desktop still chooses which commit. Enable it only on a host where a Development desktop is meant to have that reach, and keep the Development level for desktops only you can open. Keep independent host access for recovery: a release that starts but misbehaves is not rolled back automatically.
 
-Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `get state|settings|changes`, `post ACTION JSON`, `log`, `web` and `deploy`.
+Commands inside the desktop: `allmachine admin level`, `status`, `desktops`, `desktop start|stop|restart|apply|update-apps NAME`, `machine NAME`, `settings`, `get state|settings|changes|device-status`, `post ACTION JSON`, `log`, `web` and `deploy`.
+
+`machine` and `settings` show the current values, and change only what is named:
+
+```sh
+allmachine admin machine workstation                                    # its settings and port tunnels
+allmachine admin machine workstation commands=on timeout=600
+allmachine admin machine workstation tunnels=on --publish 8080:18080=web
+allmachine admin machine laptop tunnels=on --use workstation:18080      # --unpublish and --unuse take back
+allmachine admin settings session_hours=24                              # Settings → General
+```
+
+A computer's settings can be changed only where **remote configuration** was allowed on it, as in the dashboard. Its port tunnels can be changed only while it is connected.
 
 ### Proxmox: virtual machines and containers for agents
 

@@ -38,7 +38,15 @@ ADDS = dict(
     desktops=frozenset({("POST", "desktops")}),
     machines=frozenset(
         ("POST", action)
-        for action in ("device-config", "device-folders", "work-target", "cancel-job")
+        for action in (
+            # All that Configure on a machine's card holds, its port tunnels included.
+            "device-config",
+            "device-folders",
+            "tunnel-config",
+            "tunnel-close",
+            "work-target",
+            "cancel-job",
+        )
     ),
     admin=frozenset(
         ("POST", action)
@@ -533,6 +541,8 @@ class Control:
         )
         if method == "POST":
             label = action + (" " + str(body.get("op")) if body.get("op") else "")
+            if action in ("device-config", "tunnel-config"):
+                label += " " + str(body.get("machine"))
             await run_in_threadpool(self.record, key, label, reply["status"])
         return reply
 

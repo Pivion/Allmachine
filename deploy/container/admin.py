@@ -15,6 +15,8 @@ OFF = (
     "Allmachine control is off for this desktop. An administrator can choose a "
     "level in the dashboard: Home, this desktop's menu, Edit."
 )
+# What Configure on a computer's card can switch, as NAME=VALUE.
+SERVICES = ("autostart", "commands", "desktop", "folders", "metrics", "terminal", "timeout", "tunnels")
 LEVELS = dict(
     read="Read only",
     desktops="Manage cloud desktops",
@@ -109,6 +111,160 @@ def status():
         print(" ", m["name"], "(" + m["id"] + ")", "·", " · ".join(n for n in notes if n))
 
 
+def machine(name):
+    """A registered computer by ID or name: (id, what the server knows of it)."""
+    found = [
+        m for m in get("state").get("machines", [])
+        if m["id"] != "vm" and name in (m["id"], m["name"])
+    ]
+    exact = [m for m in found if m["id"] == name]
+    if len(exact or found) != 1:
+        raise SystemExit("No single machine is named " + name + ". Use an ID from 'allmachine admin status'.")
+    return (exact or found)[0]["id"], (exact or found)[0]
+
+
+def switch(name, text):
+    if text not in ("on", "off"):
+        raise SystemExit(f"Write {name}=on or {name}=off.")
+    return text == "on"
+
+
+def pairs(items, known):
+    """NAME=VALUE arguments as a dict, each name one that exists."""
+    result = {}
+    for item in items:
+        name, equals, value = item.partition("=")
+        if not equals or name not in known:
+            raise SystemExit("Write settings as NAME=VALUE. Names: " + ", ".join(sorted(known)) + ".")
+        result[name] = value
+    return result
+
+
+def port(text, least, most):
+    """PORT parts, protocol and name, written as the clients' tunnels command takes them."""
+    text, _, name = text.partition("=")
+    text, slash, proto = text.partition("/")
+    parts = text.split(":")
+    numbers = parts[1:] if least > 1 else parts
+    if (
+        not least <= len(parts) <= most
+        or (slash and proto not in ("tcp", "udp"))
+        or not all(n.isascii() and n.isdigit() and 1 <= int(n) <= 65535 for n in numbers)
+    ):
+        raise SystemExit("See 'allmachine admin machine --help' for how to write a port.")
+    return [*parts[: len(parts) - len(numbers)], *map(int, numbers)], proto or "tcp", name
+
+
+def tunnel_change(now, args, enabled=None):
+    """A computer's tunnel settings with only what was asked for changed."""
+    publish = [{k: p[k] for k in ("port", "public", "proto", "name")} for p in now["publish"]]
+    use = [{k: u[k] for k in ("machine", "public", "proto", "local")} for u in now["use"]]
+    for text in args.unpublish:
+        (public,), proto, _ = port(text, 1, 1)
+        kept = [p for p in publish if (p["public"], p["proto"]) != (public, proto)]
+        if len(kept) == len(publish):
+            raise SystemExit(f"Port {text} is not published there.")
+        publish = kept
+    for text in args.publish:
+        numbers, proto, name = port(text, 1, 2)
+        publish.append(dict(port=numbers[0], public=numbers[-1], proto=proto, name=name))
+    for text in args.unuse:
+        (source, public), proto, _ = port(text, 2, 2)
+        kept = [u for u in use if (u["machine"], u["public"], u["proto"]) != (source, public, proto)]
+        if len(kept) == len(use):
+            raise SystemExit(f"{text} is not used there.")
+        use = kept
+    for text in args.use:
+        (source, public, *local), proto, _ = port(text, 2, 3)
+        # Asked for again, it is the local port that changes.
+        use = [u for u in use if (u["machine"], u["public"], u["proto"]) != (source, public, proto)]
+        use.append(dict(machine=source, public=public, proto=proto, local=local[0] if local else public))
+    return dict(enabled=now["enabled"] if enabled is None else enabled, publish=publish, use=use)
+
+
+def machine_view(key, known, device, tunnels):
+    grants = (device or {}).get("grants", {})
+    result = dict(
+        id=key,
+        name=known["name"],
+        online=known.get("online"),
+        remote_config=grants.get("remote_config") is True,
+        remote_updates=grants.get("remote_updates") is True,
+        settings={k: v for k, v in (device or {}).get("desired", {}).items() if k != "worker"},
+        tunnels=None,
+    )
+    if type((device or {}).get("folder_service")) is bool:
+        result["settings"]["folders"] = device["folder_service"]
+    if tunnels and tunnels["known"]:
+        result["settings"]["tunnels"] = tunnels["enabled"]
+        result["tunnels"] = {k: tunnels[k] for k in ("publish", "use")}
+    return result
+
+
+def machine_command(args):
+    """Show one computer's settings, or change those that were named."""
+
+    def look():
+        settings = get("settings")
+        tunnels = (settings.get("tunnels") or {}).get("machines", [])
+        return (
+            (settings.get("installations") or {}).get(key),
+            next((t for t in tunnels if t["name"] == key), None),
+        )
+
+    key, known = machine(args.name)
+    device, tunnels = look()
+    wanted = pairs(args.settings, SERVICES)
+    ports = args.publish or args.unpublish or args.use or args.unuse
+    if not wanted and not ports:
+        return show(machine_view(key, known, device, tunnels))
+    if not device or device.get("grants", {}).get("remote_config") is not True:
+        raise SystemExit(
+            "That computer does not allow configuration from the dashboard. Its owner allows it in the client: Preferences, Remote configuration."
+        )
+    enabled = switch("tunnels", wanted.pop("tunnels")) if "tunnels" in wanted else None
+    change = None
+    if ports or enabled is not None:
+        if not tunnels or not tunnels["known"] or not tunnels["remote"]:
+            raise SystemExit(
+                "Port tunnels cannot be changed now: the computer has to be online with client 0.16.0 or newer, and tunnels allowed under Settings, General."
+            )
+        change = tunnel_change(tunnels, args, enabled)
+    if wanted:
+        body = dict(machine=key, op="configure", settings=dict(device["desired"]))
+        if "folders" in wanted:
+            body["folders"] = switch("folders", wanted.pop("folders"))
+        if "timeout" in wanted:
+            text = wanted.pop("timeout")
+            if not (text.isascii() and text.isdigit()):
+                raise SystemExit("Write timeout as seconds. 0 is no limit.")
+            body["settings"]["timeout"] = int(text)
+        body["settings"].update({name: switch(name, text) for name, text in wanted.items()})
+        post("device-config", body)
+    if change:
+        post("tunnel-config", dict(machine=key, settings=change))
+    show(machine_view(key, known, *look()))
+    print("Saved. The computer follows within about 15 seconds.", file=sys.stderr)
+
+
+def settings_command(items):
+    """Show the server's general settings, or change those that were named."""
+    now = (get("settings").get("configuration") or {}).get("general") or {}
+    wanted = pairs(items, now)
+    if wanted:
+        for name, text in wanted.items():
+            if type(now[name]) is bool:
+                now[name] = switch(name, text)
+            elif type(now[name]) is int:
+                if not (text.isascii() and text.isdigit()):
+                    raise SystemExit(f"Write {name} as a number.")
+                now[name] = int(text)
+            else:
+                now[name] = text
+        now = post("configure", dict(section="general", values=now))
+    show(now)
+
+
 def main(argv):
     top = argparse.ArgumentParser(
         prog="allmachine admin",
@@ -137,6 +293,27 @@ def main(argv):
         "operation", choices=["start", "stop", "restart", "apply", "update-apps"]
     )
     desk.add_argument("name")
+    box = sub.add_parser(
+        "machine",
+        help="Show or change the settings of one registered computer, its port tunnels included",
+        description="Without settings, show them. Only what is named changes. The computer has to allow remote "
+        "configuration. Settings: autostart, commands, desktop, folders, metrics, terminal and tunnels, each on "
+        "or off, and timeout in seconds.",
+        epilog="Example: allmachine admin machine laptop tunnels=on --use workstation:8080:18080",
+    )
+    box.add_argument("name", help="Machine ID or name")
+    box.add_argument("settings", nargs="*", metavar="NAME=VALUE")
+    for option, form, text in (
+        ("--publish", "PORT[:PUBLIC][/udp][=NAME]", "Publish a port of that computer, such as 8080:18080=web or 53/udp"),
+        ("--unpublish", "PUBLIC[/udp]", "Stop publishing the port others see under this number"),
+        ("--use", "MACHINE:PUBLIC[:LOCAL][/udp]", "Make a port another computer publishes answer on that computer"),
+        ("--unuse", "MACHINE:PUBLIC[/udp]", "Stop using that port"),
+    ):
+        box.add_argument(option, action="append", default=[], metavar=form, help=text)
+    general = sub.add_parser(
+        "settings", help="Show or change the server's general settings: Settings, General on the dashboard"
+    )
+    general.add_argument("settings", nargs="*", metavar="NAME=VALUE")
     sub.add_parser(
         "web", help="A single-use link that signs a browser in (Development level)"
     )
@@ -173,6 +350,10 @@ def main(argv):
     elif args.action == "desktop":
         target = find(args.name)
         show(post("desktops", dict(op=args.operation, id=target["id"])))
+    elif args.action == "machine":
+        machine_command(args)
+    elif args.action == "settings":
+        settings_command(args.settings)
     elif args.action == "deploy":
         if args.commit:
             code, data = ask(dict(op="deploy", commit=args.commit))

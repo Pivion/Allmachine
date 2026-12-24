@@ -548,6 +548,8 @@ class LauncherTest(unittest.TestCase):
             self.assertTrue(check.reviewed())
 
     def test_change_log_marks_newer_and_installed_versions(self):
+        from allmachine import release
+
         listed = [
             dict(version="9.0.0", notes=["Future feature."]),
             dict(version=updates.VERSION, notes=["Current feature."]),
@@ -562,3 +564,7 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(updates.news(URL), updates.CHANGES)
         self.assertEqual(updates.CHANGES[0][0], updates.VERSION)
         self.assertEqual(updates.news(), updates.CHANGES)
+        # Read on the dashboard and on other computers too, where "this PC" is another one.
+        for number, notes in (*updates.CHANGES, *release.SERVER_CHANGES):
+            for note in notes:
+                self.assertNotRegex(note, r"(?i)\b(this (pc|computer|machine)|here)\b", number)

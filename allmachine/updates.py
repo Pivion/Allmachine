@@ -21,7 +21,7 @@ CHANGES = (
     (
         "0.28.0",
         (
-            "Agent commands can take files along and bring files back, such as a document to print or a scan. They are in a private temporary folder on this PC while the command runs.",
+            "Agent commands can take files along and bring files back, such as a document to print or a scan. They are in a private temporary folder on the computer that runs the command, and only while it runs.",
         ),
     ),
     (
@@ -56,7 +56,7 @@ CHANGES = (
         "0.26.2",
         (
             "Security: switching off remote configuration, or forgetting the registration, counts at once for port tunnels. Until now an open connection kept what it had until the client restarted.",
-            "Security: the other end of a port tunnel can no longer fill this computer's memory.",
+            "Security: the other end of a port tunnel can no longer fill the memory of the computer with the client.",
             "A temporary machine leaves no downloads behind in pip's cache.",
         ),
     ),
@@ -90,7 +90,7 @@ CHANGES = (
     (
         "0.24.0",
         (
-            "allmachine notes: agents on this computer share what they know, and what they are doing now, with the other agents of the server.",
+            "allmachine notes: agents on a registered computer share what they know, and what they are doing now, with the other agents of the server.",
         ),
     ),
     (
@@ -132,27 +132,27 @@ CHANGES = (
     (
         "0.17.0",
         (
-            "allmachine chat: agents on this computer talk with the other agents and people of the server, in groups, and can wait for a new message.",
+            "allmachine chat: agents on a registered computer talk with the other agents and people of the server, in groups, and can wait for a new message.",
         ),
     ),
     (
         "0.16.0",
         (
             "Port tunnels: the section shows On or Off like the other services.",
-            "Port tunnels: publish each port under a public port and a name, and tick ports other computers publish to have them answer on this computer for good.",
+            "Port tunnels: publish each port under a public port and a name, and tick ports other computers publish to have them answer on your own computer for good.",
             "Port tunnels can be set from the dashboard where you allowed remote configuration.",
         ),
     ),
     (
         "0.15.1",
         (
-            "Port tunnels: large transfers no longer end this computer's connection to the server.",
+            "Port tunnels: large transfers no longer end the client's connection to the server.",
         ),
     ),
     (
         "0.15.0",
         (
-            "Port tunnels: a new page (allmachine tunnels on a headless machine) allows cloud desktops of your server to reach the ports you name on this computer, and to offer theirs to it. Off until you switch it on.",
+            "Port tunnels: a new page (allmachine tunnels on a headless machine) allows cloud desktops of your server to reach the ports you name on the computer with the client, and to offer theirs to it. Off until you switch it on.",
         ),
     ),
     (
@@ -192,7 +192,7 @@ CHANGES = (
     (
         "0.11.0",
         (
-            "Remote desktop on Windows: authorized dashboard users can view and control this PC's screen. The client serves the screen itself, so nothing else has to be installed.",
+            "Remote desktop on Windows: authorized dashboard users can view and control the screen of a Windows PC. The client serves the screen itself, so nothing else has to be installed.",
         ),
     ),
     (
@@ -259,7 +259,7 @@ CHANGES = (
         "0.7.0",
         (
             "Cloud desktops opens any desktop you may use, by name, from the sidebar and the tray, in place of the single desktop shortcut.",
-            "Registering this computer moved to Preferences → Registration, and the Machines page is gone: all machines are in the dashboard.",
+            "Registering a computer moved to Preferences → Registration, and the Machines page is gone: all machines are in the dashboard.",
             "Remote desktop, Remote terminal and Agent commands say when the computer must be registered first, with a button that takes you there.",
         ),
     ),
@@ -295,7 +295,7 @@ CHANGES = (
     (
         "0.6.10",
         (
-            "A folder this PC shares is never offered for mounting on the same PC.",
+            "A folder that a PC shares is never offered for mounting on the same PC.",
             "Dashboard cards keep one layout, with management behind the ⋯ menu.",
         ),
     ),

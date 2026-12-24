@@ -2641,6 +2641,8 @@ class Window(W.QWidget if W else object):
                     if x.get("share") and not self.own_share(x)
                 ],
             )
+        if op == "tunnels" and "settings" not in request:
+            return dict(settings=self.port_settings, catalog=self.port_catalog, uses=self.port_uses)
         box = W.QApplication.activeModalWidget()
         waiting = isinstance(box, W.QMessageBox)
         if op == "cancel":
@@ -2703,6 +2705,25 @@ class Window(W.QWidget if W else object):
                 desktop=values["desktop"] != previous["desktop"],
                 terminal=values["terminal"] != previous["terminal"],
             )
+            return
+        if op == "tunnels":
+            if not self.machine:
+                raise ValueError("Register this PC first.")
+            self.use_ports(request["settings"])
+            self.report("Port tunnels changed from the local CLI.")
+            return dict(settings=self.port_settings)
+        if op == "preferences":
+            wanted = request["values"]
+            if self.portal and {"server", "mode", "cert_path"} & set(wanted):
+                raise ValueError("Sign out to change the server or usage mode.")
+            self.use_prefs(client.changed_preferences(self.cfg, wanted))
+            self.show_prefs(wanted)
+            self.report("Preferences changed from the local CLI.")
+            return
+        if op == "forget":
+            if not self.machine or self.machine.get("machine") != request["machine"]:
+                raise ValueError("This PC is not registered as that machine.")
+            self.pause_for(self.forget_key, worker=True, desktop=True, terminal=True)
             return
         if op == "services":
             # From allmachine config-menu or set, which asked already.
@@ -4251,31 +4272,8 @@ class Window(W.QWidget if W else object):
         if not self.machine:
             return
 
-        def forget_key(_):
-            client.display_choice(self.machine).unlink(missing_ok=True)
-            self.key_path.unlink(missing_ok=True)
-            for place in self.cfg["places"]:
-                self.stop_publication(place)
-                place.pop("publication", None)
-            if self.machine_service("autostart"):
-                client.gui_autostart(False)
-            self.folder_generation += 1
-            self.apply_folders({}, {}, {})
-            self.machine = {}
-            self.follow_ports()
-            self.load_management()
-            self.auto_pending = False
-            self.refresh_places()
-            self.agent_work.setChecked(False)
-            self.cfg["agent_work"] = False
-            self.cfg.pop("tasks", None)
-            self.cfg.pop("worker_root", None)
-            self.save()
-            self.refresh_controls()
-            self.report("Registration forgotten on this PC.")
-
         self.pause_for(
-            forget_key,
+            self.forget_key,
             worker=True,
             desktop=True,
             terminal=True,
@@ -4284,6 +4282,29 @@ class Window(W.QWidget if W else object):
                 "Remove this PC’s local key, saved display and sharing permissions? To revoke it on the server use Home → Machines.",
             ),
         )
+
+    def forget_key(self, _):
+        client.display_choice(self.machine).unlink(missing_ok=True)
+        self.key_path.unlink(missing_ok=True)
+        for place in self.cfg["places"]:
+            self.stop_publication(place)
+            place.pop("publication", None)
+        if self.machine_service("autostart"):
+            client.gui_autostart(False)
+        self.folder_generation += 1
+        self.apply_folders({}, {}, {})
+        self.machine = {}
+        self.follow_ports()
+        self.load_management()
+        self.auto_pending = False
+        self.refresh_places()
+        self.agent_work.setChecked(False)
+        self.cfg["agent_work"] = False
+        self.cfg.pop("tasks", None)
+        self.cfg.pop("worker_root", None)
+        self.save()
+        self.refresh_controls()
+        self.report("Registration forgotten on this PC.")
 
     def save_worker_choices(self, *_):
         if self.machine.get("managed"):
@@ -4612,43 +4633,51 @@ class Window(W.QWidget if W else object):
 
     def save_prefs(self):
         try:
-            server = client.address(self.server.text())
-        except ValueError as exc:
-            self.failed(exc)
-            return
-        editor = self.editor.text().strip()
-        if editor and (
-            not Path(editor).is_absolute()
-            or not os.access(editor, os.X_OK)
-            or not Path(editor).is_file()
-        ):
-            self.report("Choose an executable on this PC.", True)
-            return
-        try:
-            parent = Path(self.link_parent.text()).expanduser()
             name = self.link_name.text()
-            if not parent.is_absolute() or not client.label(name):
+            if not client.label(name):
                 raise ValueError(
                     "Choose an absolute parent location and a single folder name."
                 )
-            folder = parent / name
-        except (RuntimeError, ValueError) as exc:
+            prefs = client.changed_preferences(
+                self.cfg,
+                dict(
+                    shortcut_folder=str(Path(self.link_parent.text()).expanduser() / name),
+                    server=self.server.text(),
+                    mode=self.mode.currentData(),
+                    cert_path=self.cert_path.text(),
+                    editor=self.editor.text(),
+                    route=self.mode_route.currentData(),
+                    check_updates=self.startup_check.isChecked(),
+                    tray=self.to_tray.isChecked(),
+                ),
+            )
+            self.use_prefs(prefs)
+        except (OSError, RuntimeError, ValueError) as exc:
             self.report(str(exc), True)
             return
-        prefs = dict(
-            self.cfg,
-            shortcut_folder=str(folder),
-            server=server,
-            mode=self.mode.currentData(),
-            cert_path=self.cert_path.text().strip()
-            if client.private_address(server)
-            else "",
-            editor=[editor] if editor else [],
-            route=self.mode_route.currentData(),
-            check_updates=self.startup_check.isChecked(),
-            tray=self.to_tray.isChecked(),
-        )
+        self.save_management()
+
+    def show_prefs(self, names):
+        """The window's fields for preferences that were changed from outside it."""
+        for name, box in (("theme", self.theme), ("mode", self.mode), ("route", self.mode_route)):
+            if name in names:
+                box.setCurrentIndex(max(0, box.findData(self.cfg[name])))
+        if "tray" in names:
+            self.to_tray.setChecked(self.cfg["tray"])
+        if "check_updates" in names:
+            self.startup_check.setChecked(self.cfg["check_updates"])
+        if "editor" in names:
+            self.editor.setText((self.cfg["editor"] or [""])[0])
+        if {"server", "cert_path"} & set(names):
+            self.server.setText(self.cfg["server"])
+            self.cert_path.setText(self.cfg.get("cert_path", ""))
+        if "shortcut_folder" in names:
+            self.link_name.setText(self.mount_links.folder.name)
+            self.link_parent.setText(str(self.mount_links.folder.parent))
+
+    def use_prefs(self, prefs):
         old = self.mount_links
+        folder = Path(prefs.get("shortcut_folder") or old.folder)
         moving = folder != old.folder
         staged = {}
         try:
@@ -4660,22 +4689,22 @@ class Window(W.QWidget if W else object):
                     staged[key] = links.add(key, place)
             client.private_json(self.path, prefs)
         except (OSError, ValueError, RuntimeError) as exc:
-            self.report(f"Could not save preferences. {exc}", True)
             for key in staged:
                 try:
                     links.remove(self.connections[key]["mount"])
                 except (OSError, ValueError) as cleanup:
-                    self.report(f"{exc} Could not remove new shortcut. {cleanup}", True)
-            return
+                    exc = f"{exc} Could not remove new shortcut. {cleanup}"
+            raise ValueError(f"Could not save preferences. {exc}") from None
         self.cfg.update(prefs)
+        self.apply_theme()
         self.refresh_route()
-        self.server.setText(server)
+        self.server.setText(prefs["server"])
         self.refresh_controls()
         self.report("Preferences saved.")
         if moving:
             self.mount_links = links
             self.shortcuts = staged
-            self.link_parent.setText(str(parent))
+            self.link_parent.setText(str(folder.parent))
             for place in self.connections.values():
                 try:
                     old.remove(place["mount"])
@@ -4684,7 +4713,6 @@ class Window(W.QWidget if W else object):
                         f"Preferences saved. Could not remove old shortcut. {exc}", True
                     )
         self.scan()
-        self.save_management()
 
     def update_origin(self):
         return self.site.get("updates_url", self.site["url"])

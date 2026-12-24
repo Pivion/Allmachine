@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import client, headless, updates
+from . import client, headless, updates, worker
 from .common import device_settings
 
 HOME = Path.home()
@@ -285,18 +285,22 @@ def read_status():
         return dict(running=False)
 
 
-def configure(machine, status, changes=None):
+def current(machine):
+    """Every setting that can be switched on this PC, as it is now."""
     saved = json.loads(PREFS.read_text()) if PREFS.exists() else {}
-    services = dict(folders=saved.get("folders", True), tunnels=client.tunnel_settings(CONFIG)["enabled"])
-    before = client.desktop_options(machine)
-    shown = dict(before, **services)
-    if changes is None:
-        from .console_menu import edit
+    return dict(
+        client.desktop_options(machine),
+        folders=saved.get("folders", True),
+        tunnels=client.tunnel_settings(CONFIG)["enabled"],
+    )
 
-        values = edit(machine, shown)
-    else:
-        values = dict(shown, **changes)
-    if values is None or values == shown:
+
+def configure(machine, status, changes):
+    shown = current(machine)
+    services = {key: shown[key] for key in ("folders", "tunnels")}
+    before = {key: value for key, value in shown.items() if key not in services}
+    values = dict(shown, **changes)
+    if values == shown:
         print("No changes.")
         return
     wanted = {key: values.pop(key) for key in services}
@@ -395,10 +399,222 @@ def change_folders(args, machine, profile, running):
     print("Folder choices sent to the graphical client.")
 
 
+def upgrade(site, active, check=False):
+    """Look for a newer client and install it after a yes. True once that was started."""
+    origin = site.get("updates_url", site["url"])
+    info = updates.check(origin)
+    if not info:
+        print("Up to date", updates.VERSION)
+        return False
+    print("Available", info["version"])
+    headless.print_news(origin)
+    if check:
+        return False
+    if (
+        input(
+            "Restart the client and disconnect folders, viewers and terminals? Type yes to update: "
+        )
+        .strip()
+        .lower()
+        != "yes"
+    ):
+        return False
+    if active:
+        request("update")
+        print("Update requested. Check the client for progress.")
+    else:
+        updates.install(origin, info, BASE)
+        subprocess.run(
+            [
+                command_path(),
+                "-c",
+                "from allmachine.linux import install_command; install_command()",
+            ],
+            cwd=BASE,
+            check=True,
+        )
+        print("Updated the graphical client.")
+    return True
+
+
+def site_file():
+    return json.loads((BASE / "site.json").read_text())
+
+
+class Local(headless.Local):
+    """The graphical client as the menu in console_menu.py sees it.
+
+    While it runs, the client itself makes every change, as it alone writes
+    its live state. Stopped, what needs no window is written to its files.
+    """
+
+    graphical = True
+
+    def command(self, *argv):
+        return dispatch(headless.parser(graphical=True).parse_args(argv))
+
+    def prefs(self):
+        return client.settings(PREFS, site_file())
+
+    def server(self):
+        return self.prefs()["server"]
+
+    def values(self):
+        return current(headless.key())
+
+    def apply(self, changes):
+        machine = headless.key()
+        configure(machine, read_status(), changes)
+        # The running client may first have to end what uses a service.
+        until = time.monotonic() + 8
+        while self.running() and time.monotonic() < until:
+            now = self.values()
+            if all(now[name] == value for name, value in changes.items()):
+                return
+            time.sleep(0.3)
+
+    def tunnels(self):
+        if self.running():
+            return request("tunnels")
+        return dict(settings=client.tunnel_settings(CONFIG), catalog=[], uses=[])
+
+    def save_tunnels(self, settings):
+        if self.running():
+            return request("tunnels", settings=worker.tunnel_config(settings))["settings"]
+        return client.save_tunnel_settings(CONFIG, settings)
+
+    def user(self):
+        status = read_status()
+        if status["running"]:
+            return status.get("signed_in_as")
+        return (client.saved_login(CONFIG, self.server()) or {}).get("user")
+
+    def folders(self):
+        status = read_status()
+        if not status["running"]:
+            return dict(user=None, reason="Start the client first, under Run and stop.")
+        user = status.get("signed_in_as")
+        if not user:
+            return dict(user=None)
+        machine = headless.key()
+        return dict(
+            user=user,
+            place=self.preferences()["shortcut_folder"],
+            offered=[(name, name in status["mounted"], "") for name in status["folders"]],
+            shared=[
+                (place["root"], place["publication"].get("desktop") is True)
+                for place in self.prefs()["places"]
+                if place.get("publication")
+            ],
+            parents=client.approved_roots(CONFIG, machine, user),
+        )
+
+    def connect(self, name, on):
+        if on:
+            headless.install_tools(mount=True)
+        request("mount" if on else "unmount", name=name)
+        print("The client connects it now." if on else "The client disconnects it now.")
+
+    def share(self, path, desktop):
+        self.command("run", "--publish-desktop" if desktop else "--publish", path)
+
+    def register(self, server, identity, name, certificate):
+        self.stopped(lambda: super(Local, self).register(server, identity, name, certificate))
+
+    def bring(self, path):
+        self.stopped(lambda: super(Local, self).bring(path))
+
+    def stopped(self, action):
+        """Registering needs the window closed. It opens again afterwards."""
+        was = self.running()
+        if was:
+            print("The client has to stop for this and starts again afterwards.")
+            lifecycle("quit")
+            if launcher_process():
+                raise ValueError("The client is still running. Try again once it has stopped.")
+        try:
+            action()
+        finally:
+            if was:
+                launch()
+
+    def forget(self):
+        machine = headless.key()
+        if not self.running():
+            raise ValueError("Start the client first, under Run and stop.")
+        if input("Type the machine ID to forget its local key: ").strip() != machine["machine"]:
+            print("Canceled.")
+            return
+        request("forget", machine=machine["machine"])
+        until = time.monotonic() + 15
+        while KEY.exists() and time.monotonic() < until:
+            time.sleep(0.3)
+        print(
+            "The client finishes its running work first. Look again in a moment."
+            if KEY.exists()
+            else "Local registration forgotten. Revoke the machine in Home → Machines."
+        )
+
+    def preferences(self):
+        saved = self.prefs()
+        return dict(
+            theme=saved.get("theme", "system"),
+            tray=saved.get("tray", True),
+            check_updates=saved["check_updates"],
+            editor=(saved.get("editor") or [""])[0],
+            shortcut_folder=saved.get("shortcut_folder") or str(HOME / client.DEFAULT_LINK_FOLDER),
+            route=saved["route"],
+            mode=saved.get("mode", "files"),
+            server=saved["server"],
+            cert_path=saved.get("cert_path", ""),
+        )
+
+    def prefer(self, wanted):
+        if self.running():
+            request("preferences", values=wanted)
+            return
+        saved = client.changed_preferences(self.prefs(), wanted)
+        if {"server", "mode", "cert_path"} & set(wanted) and self.user():
+            raise ValueError("Sign out to change the server or usage mode.")
+        if "shortcut_folder" in wanted:
+            client.MountLinks(CONFIG, HOME, saved["shortcut_folder"]).prepare()
+        client.private_json(PREFS, saved)
+
+    def tools(self):
+        return [
+            *super().tools(),
+            ("desktop", "Remote desktop", client.screen_requirements(), "What shares the screen of this PC."),
+        ]
+
+    def install_tool(self, name):
+        self.command("tools", "--" + name)
+        print("Ready.")
+
+    def update(self, check):
+        from .console_menu import QUIT
+
+        if upgrade(site_file(), self.running(), check):
+            print("This menu closes now, as the update replaces its own files.")
+            return QUIT
+
+    def running(self):
+        return bool(read_status()["running"])
+
+    def lifecycles(self):
+        return [
+            ("start", "Start", "Opens the client on this PC's desktop, also over SSH."),
+            ("restart", "Restart", "Ends folders, viewers and terminals first."),
+            ("quit", "Stop", "Ends folders, viewers and terminals."),
+        ]
+
+    def lifecycle(self, action):
+        lifecycle(action)
+
+
 def dispatch(args):
     headless.CONFIG = CONFIG
     headless.KEY = KEY
-    site = json.loads((BASE / "site.json").read_text())
+    site = site_file()
     prefs = client.settings(PREFS, site)
     action = args.action
     if action == "dashboard":
@@ -420,6 +636,12 @@ def dispatch(args):
         return lifecycle(
             action, getattr(args, "force", False), getattr(args, "yes", False)
         )
+    if action == "config-menu":
+        from .console_menu import edit
+
+        return edit(Local())
+    if action == "tunnels":
+        return headless.tunnels_command(args, Local())
     status = read_status()
     active = status["running"]
     if action == "status" or (action == "service" and args.operation == "status"):
@@ -450,39 +672,7 @@ def dispatch(args):
             return
         return lifecycle("quit" if op == "stop" else op)
     if action == "update":
-        origin = site.get("updates_url", site["url"])
-        info = updates.check(origin)
-        if not info:
-            print("Up to date", updates.VERSION)
-            return
-        print("Available", info["version"])
-        headless.print_news(origin)
-        if args.check:
-            return
-        if (
-            input(
-                "Restart the client and disconnect folders, viewers and terminals? Type yes to update: "
-            )
-            .strip()
-            .lower()
-            != "yes"
-        ):
-            return
-        if active:
-            request("update")
-            print("Update requested. Check the client for progress.")
-        else:
-            updates.install(origin, info, BASE)
-            subprocess.run(
-                [
-                    command_path(),
-                    "-c",
-                    "from allmachine.linux import install_command; install_command()",
-                ],
-                cwd=BASE,
-                check=True,
-            )
-            print("Updated the graphical client.")
+        upgrade(site, active, args.check)
         return
     if action in ("register", "import"):
         if active:
@@ -578,8 +768,6 @@ def dispatch(args):
         return change_folders(args, machine, status, active)
     if not KEY.exists():
         raise ValueError("Register this desktop in Preferences → Registration first.")
-    if action == "config-menu":
-        return configure(machine, status)
     if action == "set":
         return configure(
             machine, status, headless.setting_change(args.setting, args.value)

@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.28.0"
+VERSION = "0.29.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.29.0",
+        (
+            "allmachine config-menu now covers every setting: services, shared folders and approved parents, tunnel ports, sign-in, registration, tools, updates, and starting and stopping the client. On a graphical client also its preferences.",
+            "allmachine tunnels works on graphical clients too.",
+            "allmachine register accepts a display name that differs from the machine ID.",
+        ),
+    ),
     (
         "0.28.0",
         (

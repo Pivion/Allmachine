@@ -138,11 +138,29 @@ On a graphical install, `restart` and `quit` accept `--yes` to skip the confirma
 
 | Command | Effect |
 | --- | --- |
-| `allmachine config-menu` | Edit settings with the arrow keys: the services this client has, and how it starts and reports. |
+| `allmachine config-menu` | [A menu](#the-menu-in-a-terminal) for every setting of this client, also over SSH. |
 | `allmachine set SETTING VALUE` | Change one setting, for example `allmachine set commands on` or `allmachine set timeout 0`. |
 | `allmachine terminal-sudo enable\|disable\|status` | Headless only. Allow the account's normal sudo rules in the remote terminal. |
 
 Settings for `set`: `commands`, `timeout`, `terminal`, `tunnels`, `metrics`, `autostart`, `remote_config`, `remote_updates`, plus `folders` and `desktop` on a graphical install and `terminal_sudo` on a headless one. A graphical install asks you to type `yes` for every change, a headless one when you enable access.
+
+#### The menu in a terminal
+
+`allmachine config-menu` covers everything that can be set on a Linux computer. The arrow keys move, Enter chooses and Escape goes back.
+
+| Page | What it holds |
+| --- | --- |
+| First page | The services this client has, usage reports, automatic startup, remote configuration and remote updates. A star marks a change, and nothing applies until you press S or choose **Save changes**. |
+| Shared folders | Connect and disconnect folders, share folders of this computer, and approve parents that admins may share from. |
+| Tunnel ports | Publish ports of this computer and use ports that others publish. |
+| Sign-in | Sign in and out with your dashboard account. |
+| Registration | Register this computer, import a registration file or forget the registration. |
+| Preferences | Graphical client only: appearance, tray, update check, editor, folder shortcuts, connection route, usage mode, server address and LAN certificate. |
+| Tools | What folders, the terminal and the remote desktop need, and whether it is installed. |
+| Updates | Look for a newer client and install it. |
+| Run and stop | Start, restart or stop the client, and show its full status. |
+
+Changes on the other pages apply at once. Whatever gives others access still asks you to type `yes`, as the single commands do. On a graphical client, folders and forgetting the registration need it to be running, and the server address and usage mode can be changed only while signed out.
 
 ### Registration and sign-in
 
@@ -293,7 +311,7 @@ A port tunnel makes one port of one computer answer on `127.0.0.1` of another, t
 
 A computer publishes the ports others may reach. In the client, open **Port tunnels**, tick **Allow port tunnels**, add a row under **Published from this computer** and save. Each row is a port of this computer, the **public port** others see it under, TCP or UDP, and an optional name. The public port lets two computers both publish their port 8080 under different numbers, and keeps the real port the computer's own business. The marker beside **Port tunnels** in the client shows whether tunnels are on.
 
-On a headless machine:
+In a terminal, use **Tunnel ports** in `allmachine config-menu`, or:
 
 ```sh
 allmachine tunnels on --publish 8080:18080=web --publish 5432
@@ -305,7 +323,7 @@ allmachine tunnels --unpublish 18080
 
 **Any number of computers can use the same published port at the same time.** It is published once, and every computer that wants it chooses it for itself. What one computer chooses changes nothing for the others.
 
-The same page lists what other computers publish under **Published by other computers**. Tick a port and save, and it answers on `127.0.0.1` of this computer, on the local port shown. That number only matters on this computer: change it if another program here has it. It stays until you untick it: the tunnel comes back by itself after a restart of either computer or the server, and waits while the other computer is away. Headless: `allmachine tunnels --use build-box:18080` or `--use build-box:18080:8080` for another local port, and `--unuse build-box:18080`.
+The same page lists what other computers publish under **Published by other computers**. Tick a port and save, and it answers on `127.0.0.1` of this computer, on the local port shown. That number only matters on this computer: change it if another program here has it. It stays until you untick it: the tunnel comes back by itself after a restart of either computer or the server, and waits while the other computer is away. In a terminal: `allmachine tunnels --use build-box:18080` or `--use build-box:18080:8080` for another local port, and `--unuse build-box:18080`.
 
 ### From a cloud desktop
 

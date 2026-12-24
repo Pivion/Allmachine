@@ -371,20 +371,21 @@ def setting_change(name, text):
     return {name: choice in ("on", "yes", "true")}
 
 
-def configure(machine, changes=None):
-    before = dict(
+def current(machine):
+    """Every setting that can be switched on this machine, as it is now."""
+    values = dict(
         options(machine),
         terminal_sudo=machine.get("terminal_sudo") is True,
         tunnels=client.tunnel_settings(CONFIG)["enabled"],
     )
-    before.pop("desktop", None)
-    if changes is None:
-        from .console_menu import edit
+    values.pop("desktop", None)
+    return values
 
-        values = edit(machine, before)
-    else:
-        values = dict(before, **changes)
-    if values is None or values == before:
+
+def configure(machine, changes):
+    before = current(machine)
+    values = dict(before, **changes)
+    if values == before:
         print("No changes.")
         return
     terminal_sudo, tunnels = values.pop("terminal_sudo", False), values.pop("tunnels")
@@ -494,6 +495,31 @@ def remember_mounts(prefs, profile, names, machine):
         if len(matches) != 1:
             raise ValueError("Choose one available folder by its exact name: " + name)
         prefs["mounts"][matches[0]["share"]] = name
+
+
+def publication(machine, profile, path, desktop, lasting):
+    """A local folder to share, once the person here agreed. None if they did not."""
+    if desktop and not profile.get("desktop_mounts"):
+        raise ValueError("Desktop mounts are disabled.")
+    if not profile.get("can_publish"):
+        raise ValueError("Folder sharing is disabled.")
+    directory = client.local_folder(path)
+    print("Folder users can edit or delete files in", path)
+    if desktop:
+        print("Everyone on the shared desktop can edit these files too.")
+    if lasting:
+        print("Sharing will resume after restarts until you unpublish or sign out.")
+    if input("Type yes to share this folder: ").strip().lower() != "yes":
+        return None
+    opt = dict(
+        machine=machine["machine"],
+        server=machine["server"],
+        user=profile["me"]["name"],
+        desktop=desktop,
+        directory=directory,
+        id=secrets.token_hex(16),
+    )
+    return dict(root=str(path), publication=opt)
 
 
 def folder_command(machine, args):
@@ -638,30 +664,11 @@ class Folders:
             self.portal.remember(CONFIG, self.profile, "cli", self.machine)
         for value in args.publish + args.publish_desktop:
             path = Path(value).expanduser().absolute()
-            allow = value in args.publish_desktop
-            if allow and not self.profile.get("desktop_mounts"):
-                raise ValueError("Desktop mounts are disabled.")
-            if not self.profile.get("can_publish"):
-                raise ValueError("Folder sharing is disabled.")
-            directory = client.local_folder(path)
-            print("Folder users can edit or delete files in", path)
-            if allow:
-                print("Everyone on the shared desktop can edit these files too.")
-            if self.portal.saved:
-                print(
-                    "Sharing will resume after restarts until you unpublish or sign out."
-                )
-            if input("Type yes to share this folder: ").lower() != "yes":
-                continue
-            opt = dict(
-                machine=self.machine["machine"],
-                server=self.machine["server"],
-                user=self.user,
-                desktop=allow,
-                directory=directory,
-                id=secrets.token_hex(16),
+            item = publication(
+                self.machine, self.profile, path, value in args.publish_desktop, bool(self.portal.saved)
             )
-            prefs["publications"][str(path)] = dict(root=str(path), publication=opt)
+            if item:
+                prefs["publications"][str(path)] = item
         if self.portal.saved:
             client.private_json(CONFIG / "folders.json", prefs)
         else:
@@ -1439,6 +1446,185 @@ def run(machine, args):
         os.execv(str(BIN), [str(BIN), "run", "--route", args.route])
 
 
+class Local:
+    """This headless client as the menu in console_menu.py sees it."""
+
+    graphical = False
+    version = updates.VERSION
+
+    def command(self, *argv):
+        return dispatch(parser().parse_args(argv))
+
+    @property
+    def registered(self):
+        return KEY.exists()
+
+    def heading(self):
+        machine = key() if self.registered else {}
+        return machine.get("name") or machine.get("machine") or "Not registered", machine.get("server") or self.server()
+
+    def identity(self):
+        return key()["machine"]
+
+    def server(self):
+        with contextlib.suppress(ValueError, OSError):
+            return origin()
+        return ""
+
+    def host(self):
+        return socket.gethostname()
+
+    def suggested(self):
+        return parser().parse_args(["register"]).id
+
+    def values(self):
+        return current(key())
+
+    def apply(self, changes):
+        configure(key(), changes)
+
+    # Port tunnels: the running client looks at the file every second.
+
+    def tunnels(self):
+        try:
+            state = json.loads((CONFIG / "tunnel-state.json").read_text())
+        except (OSError, ValueError):
+            state = dict(catalog=[], uses=[])
+        return dict(settings=client.tunnel_settings(CONFIG), catalog=state["catalog"], uses=state["uses"])
+
+    def save_tunnels(self, settings):
+        return client.save_tunnel_settings(CONFIG, settings)
+
+    # Folders.
+
+    def user(self):
+        return (credentials(key()) or {}).get("user") if self.registered else None
+
+    def profile(self):
+        machine = key()
+        record = credentials(machine)
+        if not record:
+            raise ValueError("Sign in first.")
+        portal = client.Portal(machine["server"], machine.get("certificate"))
+        return machine, portal.restore(CONFIG, record)
+
+    def folders(self):
+        if not self.user():
+            return dict(user=None)
+        machine, profile = self.profile()
+        user = profile["me"]["name"]
+        prefs = preferences(machine, user)
+        return dict(
+            user=user,
+            place=str(HOME / client.DEFAULT_LINK_FOLDER),
+            offered=[
+                (x["name"], x["share"] in prefs["mounts"], "" if x.get("available") else "offline")
+                for x in profile["locations"]
+                if x.get("share") and not client.own_share(x, machine)
+            ],
+            shared=[(root, item["publication"]["desktop"]) for root, item in prefs["publications"].items()],
+            parents=client.approved_roots(CONFIG, machine, user),
+        )
+
+    def connect(self, name, on):
+        if not on:
+            return self.command("unmount", name)
+        install_tools(mount=True)
+        machine, profile = self.profile()
+        prefs = preferences(machine, profile["me"]["name"])
+        remember_mounts(prefs, profile, [name], machine)
+        client.private_json(CONFIG / "folders.json", prefs)
+        print("Saved. A running client connects it in a few seconds.")
+
+    def share(self, path, desktop):
+        path = Path(path).expanduser().absolute()
+        machine, profile = self.profile()
+        item = publication(machine, profile, path, desktop, True)
+        if item:
+            install_tools(publish=True)
+            prefs = preferences(machine, profile["me"]["name"])
+            prefs["publications"][str(path)] = item
+            client.private_json(CONFIG / "folders.json", prefs)
+            print("Saved. A running client shares it in a few seconds.")
+
+    def unshare(self, path):
+        self.quietly("unpublish", path)
+
+    def approve(self, path, desktop):
+        self.command("approve-root", path, *(["--desktop"] if desktop else []))
+
+    def withdraw(self, identity):
+        self.quietly("remove-root", identity)
+
+    def quietly(self, *argv):
+        with contextlib.redirect_stdout(None):
+            self.command(*argv)
+
+    # The account and the registration.
+
+    def sign_in(self):
+        self.command("login")
+
+    def sign_out(self):
+        self.command("logout")
+
+    def register(self, server, identity, name, certificate):
+        self.command(
+            "register", "--server=" + server, "--id=" + identity, "--name=" + name,
+            *(["--certificate=" + certificate] if certificate else []),
+        )  # fmt: skip
+
+    def bring(self, path):
+        self.command("import", str(Path(path).expanduser()))
+
+    def forget(self):
+        self.command("forget")
+
+    # The client itself.
+
+    def tools(self):
+        return [
+            ("mount", "Connect folders", client.requirements(headless=True), "SSHFS and FUSE, to connect shared folders."),
+            ("publish", "Share folders", client.publishing_tools(), "What serves a folder of this computer to others."),
+            ("terminal", "Remote terminal", client.terminal_requirements(), "What runs the shell in the browser."),
+        ]
+
+    def install_tool(self, name):
+        install_tools(**{name: True})
+        print("Ready.")
+
+    def update(self, check):
+        from .console_menu import QUIT
+
+        if upgrade(key() if self.registered else dict(server=origin()), check):
+            print("Restart the client to use the update. This menu closes now, as its own files were replaced.")
+            return QUIT
+
+    def running(self):
+        try:
+            return time.time() - json.loads((CONFIG / "state.json").read_text())["time"] < 45
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def lifecycles(self):
+        if not UNIT.is_file():
+            return [("install", "Install the service", "Runs the client in the background for this Linux user.")]
+        return [
+            ("start", "Start", "Starts the user service."),
+            ("restart", "Restart", "Ends folders, terminals and running commands first."),
+            ("stop", "Stop", "Ends folders, terminals and running commands."),
+            ("remove", "Remove the service", "Stops it and removes it from this Linux user. The registration stays."),
+        ]
+
+    def lifecycle(self, action):
+        failed = self.command("service", action)
+        if not failed and action in ("start", "restart", "stop"):
+            print(dict(start="Started.", restart="Restarted.", stop="Stopped.")[action])
+
+    def report(self):
+        self.command("status")
+
+
 def parser(*, graphical=False):
     top = argparse.ArgumentParser(
         prog="allmachine",
@@ -1472,7 +1658,7 @@ def parser(*, graphical=False):
     p = sub.add_parser("import", help="Import a private dashboard machine file")
     p.add_argument("file", type=Path)
     p.add_argument("--certificate", type=Path)
-    sub.add_parser("config-menu", help="Edit local settings with the arrow keys")
+    sub.add_parser("config-menu", help="Change every setting of this client with the arrow keys")
     p = sub.add_parser(
         "set", help="Change one local setting without the menu, for example: set commands on"
     )
@@ -1668,9 +1854,13 @@ def dispatch(args):
             result = portal.call(
                 "machine", dict(op="create", id=args.id, name=args.name)
             )
-            return register(url, result["id"], args.name, result["key"], cert)
+            return register(url, args.name, result["id"], result["key"], cert)
         finally:
             portal.logout()
+    if action == "config-menu":
+        from .console_menu import edit
+
+        return edit(Local())
     machine = key()
     if action == "forget":
         with (CONFIG / "lock").open("a") as lock:
@@ -1699,8 +1889,6 @@ def dispatch(args):
             print("Enabled" if machine.get("terminal_sudo") is True else "Disabled")
             return
         return set_terminal_sudo(machine, args.operation == "enable")
-    if action == "config-menu":
-        return configure(machine)
     if action == "set":
         return configure(machine, setting_change(args.setting, args.value))
     if action == "status":
@@ -1726,7 +1914,7 @@ def dispatch(args):
     if action == "dashboard":
         print(machine["server"] + "/", machine["server"] + "/?desktop=1", sep="\n")
     if action == "tunnels":
-        return tunnels_command(args)
+        return tunnels_command(args, Local())
     if action in (
         "login",
         "logout",
@@ -1771,7 +1959,7 @@ def dispatch(args):
             return code
 
 
-def tunnels_command(args):
+def tunnels_command(args, local):
     def split(text, least, most):
         text, _, name = text.partition("=")
         text, slash, proto = text.partition("/")
@@ -1785,7 +1973,8 @@ def tunnels_command(args):
             raise ValueError("Ports are numbers from 1 to 65535.")
         return int(text)
 
-    saved = client.tunnel_settings(CONFIG)
+    state = local.tunnels()
+    saved = state["settings"]
     changed = bool(args.state or args.publish or args.unpublish or args.use or args.unuse)
     if args.state:
         saved["enabled"] = args.state == "on"
@@ -1812,11 +2001,7 @@ def tunnels_command(args):
             dict(machine=parts[0], public=public, proto=proto, local=number(parts[2]) if len(parts) > 2 else public)
         )
     if changed:
-        saved = client.save_tunnel_settings(CONFIG, saved)
-    try:
-        state = json.loads((CONFIG / "tunnel-state.json").read_text())
-    except (OSError, ValueError):
-        state = dict(catalog=[], uses=[])
+        saved = local.save_tunnels(saved)
 
     def shown(public, proto):
         return str(public) + ("/udp" if proto == "udp" else "")

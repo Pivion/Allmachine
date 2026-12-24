@@ -227,6 +227,47 @@ def settings(path, site):
     return state
 
 
+def changed_preferences(cfg, wanted):
+    """The graphical client's preferences with the wanted ones in place, checked."""
+    choices = dict(
+        theme=("system", "light", "dark"),
+        mode=("files", "browser", "worker"),
+        route=("auto", "direct", "remote"),
+    )
+    new = dict(cfg)
+    for key, value in wanted.items():
+        if key in ("tray", "check_updates"):
+            good = type(value) is bool
+        elif key in choices:
+            good = value in choices[key]
+        else:
+            good = key in ("server", "cert_path", "editor", "shortcut_folder") and isinstance(value, str)
+        if not good:
+            raise ValueError("Check the preference " + str(key)[:40] + ".")
+        new[key] = value.strip() if isinstance(value, str) else value
+    if "server" in wanted:
+        new["server"] = address(wanted["server"])
+    if not private_address(new["server"]):
+        new["cert_path"] = ""
+    elif new.get("cert_path") and new["cert_path"] != cfg.get("cert_path") and not Path(new["cert_path"]).is_file():
+        raise ValueError("Choose the certificate's file on this PC.")
+    if "editor" in wanted:
+        editor = new["editor"]
+        if editor and (
+            not Path(editor).is_absolute()
+            or not os.access(editor, os.X_OK)
+            or not Path(editor).is_file()
+        ):
+            raise ValueError("Choose an executable on this PC.")
+        new["editor"] = [editor] if editor else []
+    if "shortcut_folder" in wanted:
+        folder = Path(new["shortcut_folder"] or Path.home() / DEFAULT_LINK_FOLDER).expanduser()
+        if not folder.is_absolute() or not label(folder.name):
+            raise ValueError("Choose an absolute parent location and a single folder name.")
+        new["shortcut_folder"] = str(folder)
+    return new
+
+
 def address(value):
     value = value.strip()
     if "://" not in value:

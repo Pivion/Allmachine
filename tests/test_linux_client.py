@@ -1545,6 +1545,95 @@ class ServiceControlsTest(unittest.TestCase):
             self.wait(lambda: not w.pausing and w.cfg["folders"])
             self.assertEqual((w.timeout.value(), w.port_settings["enabled"]), (60, False))
 
+    def terminal(self):
+        """The menu's side of this window: its requests arrive as from the socket."""
+        from allmachine import desktop_cli, headless
+
+        w = self.win
+        w.site = dict(url=self.url)
+        client.private_json(self.root / "site.json", w.site)
+        for name, value in dict(BASE=self.root, CONFIG=self.root, PREFS=w.path, KEY=w.key_path, HOME=self.root).items():
+            self.enterContext(patch.object(desktop_cli, name, value))
+        self.enterContext(patch.object(headless, "CONFIG", self.root))
+        self.enterContext(patch.object(headless, "KEY", w.key_path))
+        self.enterContext(
+            patch.object(
+                desktop_cli,
+                "request",
+                lambda op, **body: json.loads(json.dumps(w.local_command(json.loads(json.dumps(dict(body, op=op)))) or {})),
+            )
+        )
+        return desktop_cli.Local()
+
+    def test_the_terminal_menu_changes_every_preference_of_the_running_window(self):
+        from allmachine import console_menu
+
+        w, local = self.win, self.terminal()
+        w.save()
+        shown = local.preferences()
+        self.assertEqual(list(shown), [key for key, *_ in console_menu.PREFERENCES if key in shown])
+        self.assertEqual(set(shown), {key for key, *_ in console_menu.PREFERENCES})
+        links = self.root / "Places"
+        local.prefer(dict(theme="dark", tray=False, check_updates=True, editor="/bin/sh", route="direct", shortcut_folder=str(links)))
+        self.assertEqual(
+            (w.theme.currentData(), w.to_tray.isChecked(), w.startup_check.isChecked(), w.editor.text(), w.mode_route.currentData()),
+            ("dark", False, True, "/bin/sh", "direct"),
+        )
+        self.assertEqual((w.mount_links.folder, w.link_name.text()), (links, "Places"))
+        self.assertEqual(dict(local.preferences(), server=""), dict(shown, server="", theme="dark", tray=False, check_updates=True, editor="/bin/sh", route="direct", shortcut_folder=str(links)))
+        # Saving in the window goes on from there.
+        w.save_prefs()
+        self.assertEqual(local.preferences()["editor"], "/bin/sh")
+        for wrong in (dict(theme="pink"), dict(tray="no"), dict(editor="/nowhere"), dict(shortcut_folder="Places"), dict(token="x"), dict(mode="files")):
+            with self.assertRaises(ValueError, msg=wrong):
+                local.prefer(wrong)
+        w.portal = None
+        local.prefer(dict(mode="files", server="other.example.org"))
+        self.assertEqual((w.cfg["mode"], w.server.text(), w.cfg["server"]), ("files", "https://other.example.org", "https://other.example.org"))
+
+    def test_the_terminal_menu_sets_ports_folders_and_registration_of_the_window(self):
+        w, local = self.win, self.terminal()
+        w.save()
+        wanted = dict(enabled=True, publish=[dict(port=8080, public=18080, proto="tcp", name="web")], use=[])
+        with patch.object(client.TunnelShare, "serve", autospec=True, return_value=None):
+            local.save_tunnels(wanted)
+        self.assertEqual((w.port_settings, client.tunnel_settings(self.root)), (wanted, wanted))
+        w.port_catalog = [dict(machine="box", public=80, proto="tcp", name="")]
+        self.assertEqual(local.tunnels(), dict(settings=wanted, catalog=w.port_catalog, uses=w.port_uses))
+        with self.assertRaises(ValueError):
+            local.save_tunnels(dict(wanted, publish=[dict(port=0)]))
+        w.profile["locations"] = [dict(name="Projects", share="a" * 64, kind="nfs", available=True)]
+        w.cfg["places"] = [dict(kind="local", root="/srv/a", name="a", publication=dict(desktop=True)), dict(kind="local", root="/srv/b", name="b")]
+        w.save()
+        found = local.folders()
+        self.assertEqual((found["user"], found["offered"], found["shared"], found["parents"]), ("alice", [("Projects", False, "")], [("/srv/a", True)], {}))
+        # Forgetting asks for the ID first.
+        with patch("builtins.input", return_value="other"), patch("sys.stdout", io.StringIO()):
+            local.forget()
+        self.assertTrue(w.key_path.exists())
+        with self.assertRaises(ValueError):
+            w.local_command(dict(op="forget", machine="other"))
+        w.local_command(dict(op="forget", machine="pc"))
+        self.wait(lambda: not w.machine)
+        self.assertFalse(local.registered)
+
+    def test_the_terminal_menu_sets_a_client_that_is_not_running(self):
+        from allmachine import desktop_cli
+
+        w, local = self.win, self.terminal()
+        w.save()
+        with patch.object(desktop_cli, "request", side_effect=FileNotFoundError), patch.object(desktop_cli, "launcher_process", return_value=None):
+            self.assertFalse(local.running())
+            local.prefer(dict(theme="light", editor="/bin/sh"))
+            local.save_tunnels(dict(enabled=True, publish=[], use=[]))
+            self.assertTrue(local.tunnels()["settings"]["enabled"])
+            self.assertIn("Start the client", local.folders()["reason"])
+            with patch("builtins.input", return_value="yes"), patch("sys.stdout", io.StringIO()):
+                local.apply(dict(timeout=60, folders=False))
+        self.assertEqual((local.values()["timeout"], local.values()["folders"]), (60, False))
+        saved = json.loads(w.path.read_text())
+        self.assertEqual((saved["theme"], saved["editor"]), ("light", ["/bin/sh"]))
+
     def test_port_tunnels_are_switched_from_the_tray(self):
         w = self.win
         with patch.object(client.TunnelShare, "serve", autospec=True, side_effect=lambda share, *a: share.stop_event.wait(5) if hasattr(share, "stop_event") else None):

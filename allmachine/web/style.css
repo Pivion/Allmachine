@@ -510,3 +510,14 @@ header a.button{display:inline-block}
 #nasCards progress{width:100%;height:8px;accent-color:var(--accent)}
 .nasAlert{display:block;color:#923030}
 [data-theme=dark] .nasAlert{color:#ffb6a7}
+#arrange{position:absolute;z-index:2;top:14px;right:14px;padding:6px 12px;font-size:13px}
+#arrangeList{list-style:none;margin:16px 0;padding:0;display:grid;gap:8px}
+#arrangeList li{display:flex;align-items:center;gap:8px;padding:8px 8px 8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel,white);cursor:grab;user-select:none}
+#arrangeList li>span:nth-child(2){flex:1;min-width:0;font-weight:600}
+#arrangeList small{display:block;font-weight:400}
+#arrangeList .grip{color:var(--quiet);font-size:18px;touch-action:none;margin:-8px 0 -8px -12px;padding:8px 6px 8px 14px;align-self:stretch;display:flex;align-items:center}
+#arrangeList li.dragged{cursor:grabbing;border-color:var(--accent);box-shadow:0 6px 18px #182f2c30}
+#arrangeList button{min-width:44px;min-height:40px;padding:6px 10px}
+#arrangeList button[aria-disabled=true]{opacity:.35;cursor:default}
+#arrangeDialog .controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.unseen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

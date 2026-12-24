@@ -251,7 +251,112 @@ function link(text,href,cls){
   node.href=href;
   return node;
 }
+// The order of the home page's sections. Each account has its own.
+const HOME=["desktops","apps","machines","storage","projects","active","jobs"];
+// The chosen order with every section in it: one that it does not name, such as
+// a section that is new or hidden just now, follows the one it follows in usual.
+function fullOrder(chosen,usual=HOME){
+  const order=chosen.filter((name,index)=>usual.includes(name)&&chosen.indexOf(name)===index);
+  usual.forEach((name,index)=>{
+    if(!order.includes(name))order.splice(index?order.indexOf(usual[index-1])+1:0,0,name);
+  });
+  return order;
+}
+function placeSections(chosen){
+  const sections=[...document.querySelectorAll("[data-home]")];
+  const order=fullOrder(chosen||[]);
+  // Moving a section scrolls and closes what is open in it, so only when needed.
+  if(!sections.some((node,index)=>node.dataset.home!==order[index]))return;
+  const parent=sections[0].parentNode;
+  for(const name of order)parent.append(sections.find(node=>node.dataset.home===name));
+}
+function arrangeRow(name,title,note){
+  const row=el("li");
+  row.dataset.name=name;
+  const label=el("span",title);
+  if(note)label.append(el("small",note));
+  const grip=el("span","⠿","grip");
+  grip.setAttribute("aria-hidden","true");
+  const arrow=(text,step,where)=>{
+    const button=el("button",text);
+    button.type="button";
+    button.title="Move "+where;
+    button.setAttribute("aria-label","Move "+title+" "+where);
+    button.onclick=()=>{moveRow(row,step);button.focus();};
+    return button;
+  };
+  row.append(grip,label,arrow("↑",-1,"up"),arrow("↓",1,"down"));
+  row.onpointerdown=event=>{
+    // A finger drags by the dots only: anywhere else it scrolls the list.
+    if(event.button===0&&event.target.closest(event.pointerType==="touch"?".grip":"li")&&!event.target.closest("button"))dragRow(row,event);
+  };
+  return row;
+}
+function moveRow(row,step){
+  const rows=[...$("#arrangeList").children],to=rows.indexOf(row)+step;
+  if(!rows[to])return;
+  rows[to][step<0?"before":"after"](row);
+  rowsMoved(row);
+}
+function rowsMoved(row){
+  const rows=[...$("#arrangeList").children];
+  rows.forEach((node,index)=>{
+    const [up,down]=node.querySelectorAll("button");
+    // Not disabled: that would drop the focus of someone who holds the key.
+    up.setAttribute("aria-disabled",String(!index));
+    down.setAttribute("aria-disabled",String(index===rows.length-1));
+  });
+  if(row)$("#arrangeSaid").textContent=row.children[1].firstChild.textContent+" is now "+(rows.indexOf(row)+1)+" of "+rows.length;
+}
+function dragRow(row,event){
+  event.preventDefault();
+  const pointer=event.pointerId,list=$("#arrangeList"),before=[...list.children];
+  row.setPointerCapture(pointer);
+  row.classList.add("dragged");
+  const middle=node=>{const box=node.getBoundingClientRect();return box.top+box.height/2;};
+  row.onpointermove=move=>{
+    // The others step aside. Moved itself, the row would lose the pointer.
+    for(let other;(other=row.previousElementSibling)&&move.clientY<middle(other);)row.after(other);
+    for(let other;(other=row.nextElementSibling)&&move.clientY>middle(other);)row.before(other);
+  };
+  const end=done=>{
+    row.onpointermove=row.onpointerup=row.onpointercancel=null;
+    row.classList.remove("dragged");
+    if(!done)list.replaceChildren(...before);
+    rowsMoved(before.indexOf(row)!==[...list.children].indexOf(row)?row:null);
+  };
+  row.onpointerup=()=>end(true);
+  row.onpointercancel=()=>end(false);
+}
+function openArrange(chosen){
+  const sections=new Map([...document.querySelectorAll("[data-home]")].map(node=>[node.dataset.home,node]));
+  // Active jobs come and go, so they are always listed. Others that are hidden are switched off.
+  const order=fullOrder(chosen),shown=order.filter(name=>name==="active"||!sections.get(name).hidden);
+  $("#arrangeList").replaceChildren(...shown.map(name=>arrangeRow(name,sections.get(name).querySelector("h2").textContent,name==="active"?"Only while something runs":"")));
+  $("#arrangeSaid").textContent="";
+  rowsMoved();
+  $("#arrangeYes").onclick=async()=>{
+    const rows=[...$("#arrangeList").children].map(node=>node.dataset.name);
+    // Sections that are off keep their place after the one they followed.
+    const next=fullOrder(rows,order);
+    $("#arrangeYes").disabled=true;
+    try{
+      const {home}=await request("home-order",{order:next.join()===HOME.join()?[]:next});
+      if(current)current.home=home;
+      previous=null;
+      placeSections(home);
+      $("#arrangeDialog").close();
+    }catch(error){$("#arrangeDialog").close();showError(error.message);}
+    finally{$("#arrangeYes").disabled=false;}
+  };
+  if(!$("#arrangeDialog").open)$("#arrangeDialog").showModal();
+}
+$("#arrange").onclick=()=>openArrange(current?.home||[]);
+$("#arrangeReset").onclick=()=>openArrange([]);
+$("#arrangeNo").onclick=()=>$("#arrangeDialog").close();
 function draw() {
+  $("#arrange").hidden=!!current.demo;
+  placeSections(current.home);
   const focused=focusKey(document.activeElement);
   const {machines,jobs,demo}=current;
   const admin=current.me.role==="admin";

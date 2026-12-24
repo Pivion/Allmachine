@@ -1060,6 +1060,7 @@ rm -f "$f"
                     dict(
                         **state,
                         me=user,
+                        home=[] if demo else await run_in_threadpool(accounts.home, user["name"]),
                         desktop=current_desktop
                         if sites.permits("desktop_access", user)
                         else None,
@@ -1496,6 +1497,11 @@ rm -f "$f"
                 await run_in_threadpool(
                     queue.agents.choose, queue, body.get("machine"), key
                 )
+            )
+        if action == "home-order" and not demo:
+            # Everybody arranges the home page for themselves.
+            return JSONResponse(
+                dict(home=await run_in_threadpool(accounts.arrange, user["name"], body.get("order")))
             )
         if action == "client-app-action" and apps and not demo:
             service = user["name"].startswith(SERVICE) and not developer(user["name"])

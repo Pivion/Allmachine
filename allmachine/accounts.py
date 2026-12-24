@@ -29,6 +29,9 @@ def transaction(path):
             yield db
 
 
+# The sections of the dashboard's home page (data-home in index.html).
+HOME = ("desktops", "apps", "machines", "storage", "projects", "active", "jobs")
+
 # Unsuccessful sign-ins allowed in a minute: for one account from one address,
 # and for the whole server.
 ATTEMPTS = 10
@@ -99,6 +102,9 @@ class Accounts:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS preferences(name TEXT PRIMARY KEY, value TEXT)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS home_order(name TEXT PRIMARY KEY, sections TEXT)"
+            )
             db.execute("""CREATE TABLE IF NOT EXISTS launcher_logins(
                 id TEXT PRIMARY KEY, secret BLOB UNIQUE, name TEXT, origin TEXT,
                 kind TEXT, device TEXT, machine TEXT, last_used INT, expires INT)""")
@@ -156,6 +162,26 @@ class Accounts:
             ).fetchone()
         return dict(name=row[0], role=row[1]) if row else None
 
+    def home(self, name):
+        """The order of the home page's sections this person chose. Empty for the usual one."""
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            row = db.execute("SELECT sections FROM home_order WHERE name=?", (name,)).fetchone()
+        return [part for part in row[0].split(",") if part in HOME] if row else []
+
+    def arrange(self, name, order):
+        if (
+            not isinstance(order, list)
+            or not all(isinstance(part, str) and part in HOME for part in order)
+            or len(set(order)) != len(order)
+        ):
+            raise HTTPException(400, "Name each section of the home page once.")
+        with transaction(self.path) as db:
+            if order:
+                db.execute("INSERT OR REPLACE INTO home_order VALUES (?,?)", (name, ",".join(order)))
+            else:
+                db.execute("DELETE FROM home_order WHERE name=?", (name,))
+        return order
+
     def users(self):
         with transaction(self.path) as db:
             return [
@@ -196,6 +222,7 @@ class Accounts:
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
             db.execute("DELETE FROM launcher_logins WHERE name=?", (name,))
             db.execute("DELETE FROM users WHERE name=?", (name,))
+            db.execute("DELETE FROM home_order WHERE name=?", (name,))
 
     def drop_services(self, prefix):
         if ":" not in prefix:
@@ -424,6 +451,7 @@ class Accounts:
                         raise HTTPException(404, "User not found.")
                     if op == "delete":
                         db.execute("DELETE FROM users WHERE name=?", (name,))
+                        db.execute("DELETE FROM home_order WHERE name=?", (name,))
                     elif op in ("create", "reset"):
                         self._save(
                             db,

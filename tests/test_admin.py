@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,6 +70,36 @@ class AdminTest(unittest.TestCase):
 
     def settings(self):
         return self.c.get("/api/settings").json()
+
+    def test_everybody_arranges_the_home_page_for_themselves(self):
+        from allmachine.accounts import HOME
+
+        page = (Path(__file__).parents[1] / "allmachine/web/index.html").read_text()
+        self.assertEqual(tuple(re.findall(r'data-home="([a-z]+)"', page)), HOME)
+        script = (Path(__file__).parents[1] / "allmachine/web/app.js").read_text()
+        self.assertIn("const HOME=" + json.dumps(HOME, separators=(",", ":")), script)
+        home = lambda client: client.get("/api/state").json()["home"]  # noqa: E731
+        self.assertEqual(home(self.c), [])
+        mine = list(reversed(HOME))
+        self.assertEqual(self.post("home-order", dict(order=mine)).json()["home"], mine)
+        for bad in (None, "jobs", ["jobs", "jobs"], ["jobs", "x"], [["jobs"]], [1], ["jobs,apps"]):
+            self.post("home-order", dict(order=bad), 400)
+        self.assertEqual(home(self.c), mine)
+        # A viewer has an order of their own, which goes with the account.
+        reader = dict(name="reader", password="only for reading here")
+        self.post("manage", dict(reader, op="create", role="viewer"))
+        other = self.client(URL)
+        self.post("home-order", dict(order=["jobs"]), 401, other)
+        self.post("login", reader, client=other)
+        self.assertEqual(home(other), [])
+        self.post("home-order", dict(order=["jobs"]), client=other)
+        self.assertEqual((home(other), home(self.c)), (["jobs"], mine))
+        self.post("manage", dict(op="delete", name="reader"))
+        self.post("manage", dict(reader, op="create", role="viewer"))
+        self.post("login", reader, client=other)
+        self.assertEqual(home(other), [])
+        self.post("home-order", dict(order=[]))
+        self.assertEqual(home(self.c), [])
 
     def test_active_launcher_renewal_and_revocation(self):
         import time

@@ -749,3 +749,17 @@ test("chosen devices without a desktop that may use them are pointed out", () =>
   assert.equal(show({"light.desk": "switch"}, {}), false);
   assert.equal(show({"light.desk": "switch"}, {main: "switch"}), true);
 });
+
+test("a chosen order of the home page holds every section once", () => {
+  const web = page("app.js");
+  const full = (chosen, usual) => [...web.run(`fullOrder(${JSON.stringify(chosen)}${usual ? "," + JSON.stringify(usual) : ""})`)];
+  const usual = ["desktops", "apps", "machines", "storage", "projects", "active", "jobs"];
+  assert.deepEqual(full([]), usual);
+  assert.deepEqual(full([...usual].reverse()), [...usual].reverse());
+  // One that is new to the server follows the one it usually follows.
+  assert.deepEqual(full(["jobs", "machines", "desktops"]), ["jobs", "machines", "storage", "projects", "active", "desktops", "apps"]);
+  assert.deepEqual(full(["jobs", "gone", "jobs"]), ["desktops", "apps", "machines", "storage", "projects", "active", "jobs"].filter(name => name !== "jobs").concat("jobs"));
+  // Those switched off keep their place in the order from before.
+  assert.deepEqual(full(["c", "a"], ["a", "b", "c"]), ["c", "a", "b"]);
+  assert.deepEqual(full(["b", "c"], ["a", "b", "c"]), ["a", "b", "c"]);
+});

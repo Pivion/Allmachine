@@ -406,6 +406,13 @@
   <textarea id="askCopy" readonly rows="5" aria-labelledby="askTitle" hidden></textarea>
   <div class="controls"><button type="button" id="askNo">Cancel</button><button type="button" id="askYes" class="primary">Continue</button></div>
 </dialog>
+<dialog id="arrangeDialog" aria-labelledby="arrangeTitle" aria-describedby="arrangeText">
+  <h2 id="arrangeTitle">Arrange the home page</h2>
+  <p id="arrangeText">Drag a section by its dots, or move it with its arrows. The order is yours alone and is the same in every browser you sign in with.</p>
+  <ol id="arrangeList"></ol>
+  <span id="arrangeSaid" class="unseen" role="status"></span>
+  <div class="controls"><button type="button" id="arrangeReset">Usual order</button><span class="space"></span><button type="button" id="arrangeNo">Cancel</button><button type="button" id="arrangeYes" class="primary">Save</button></div>
+</dialog>
 <dialog id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
   <form id="confirmForm">
   <h2 id="confirmTitle">Confirm with your password</h2>
@@ -663,6 +670,7 @@
         <span id="serverWarnings" class="hero-line" role="alert"></span>
         <div class="controls" id="serverActions" hidden></div>
       </div>
+      <button type="button" id="arrange" title="Change the order of the sections on this page" hidden>Arrange</button>
       <svg viewBox="0 0 380 160" aria-hidden="true" preserveAspectRatio="xMaxYMid slice">
         <defs>
           <linearGradient id="wash"><stop stop-color="#e2efe9"/><stop offset="1" stop-color="#e2efe9" stop-opacity="0"/></linearGradient>
@@ -677,7 +685,7 @@
         <path fill="url(#wash)" d="M0 0h178v160H0z"/>
       </svg>
     </div>
-    <section>
+    <section data-home="desktops">
       <div class="sectionHead"><h2>Cloud desktops</h2>
         <div class="controls" id="desktopAdmin" hidden><button type="button" id="showCatalog">App catalog</button><button type="button" id="newDesktop" class="primary">+ New cloud desktop</button></div>
       </div>
@@ -695,12 +703,12 @@
         <p>The Allmachine manager runs beside this dashboard. Only the manager has the Docker socket. Keep it running to create, change, restore or delete desktops.</p>
       </details>
     </section>
-    <section id="cloudAppsSection" hidden>
+    <section id="cloudAppsSection" data-home="apps" hidden>
       <h2>Cloud apps</h2>
       <p class="section-note" id="cloudAppsHint" hidden></p>
       <div id="cloudApps" class="cards"></div>
     </section>
-    <section>
+    <section data-home="machines">
       <h2>Machines</h2>
       <div id="machines" class="cards"></div>
       <p class="section-note" id="machineHint" hidden>To add a computer, open Clients and run the install command on it, or register it under Preferences → Registration in its client.</p>
@@ -716,19 +724,19 @@
       </form>
       </div>
     </section>
-    <section id="nasSection" hidden>
+    <section id="nasSection" data-home="storage" hidden>
       <h2>Storage</h2>
       <div id="nasCards" class="cards"></div>
     </section>
-    <section>
+    <section data-home="projects">
       <h2>Projects</h2>
       <div id="list" class="cards"></div>
     </section>
-    <section id="activeSection" hidden>
+    <section id="activeSection" data-home="active" hidden>
       <h2>Active jobs</h2>
       <div id="activeJobs" aria-live="polite"></div>
     </section>
-    <section>
+    <section data-home="jobs">
       <div class="sectionHead"><h2>Jobs</h2><small id="jobNote"></small></div>
       <div id="history" aria-live="polite"></div>
     </section>

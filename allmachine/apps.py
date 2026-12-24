@@ -59,6 +59,7 @@ ANSWER = 1024 * 1024  # bytes of what a function of an app answers
 PATIENCE = 30  # seconds
 CALLS = 600  # calls of one app in a minute
 STARTS = 20  # commands and desktop changes of one app in a minute
+PIECES = 1200  # of files that go with commands, in a minute: enough for the largest file
 # Not called by itself: it is told with a visit.
 TOLD = ("viewer.read",)
 
@@ -303,8 +304,10 @@ class Apps:
         try:
             if not isinstance(function, str) or not self.exists(key):
                 raise refusal("", "This app may not use that.")
-            self.pace(key, "calls", CALLS)
-            data = self.answer(key, function, request.get("body"))
+            body = request.get("body")
+            carries = function == "commands.run" and isinstance(body, dict) and body.get("op") in ("put", "get")
+            self.pace(key, "pieces" if carries else "calls", PIECES if carries else CALLS)
+            data = self.answer(key, function, body)
             return dict(status=200, data=data)
         except Refused as exc:
             return dict(status=exc.status, data=exc.data)
@@ -345,7 +348,9 @@ class Apps:
             # The address says it, so that an app does not have to twice.
             body = dict(body, host=asked_host(body.get("url")) or body.get("host"))
         item = self.held(key, function, body)
-        if function in ("commands.run", "desktops.control", "nas.snapshot") and body.get("op") != "status":
+        if function in ("commands.run", "desktops.control", "nas.snapshot") and body.get("op") not in (
+            "status", "put", "get",
+        ):  # fmt: skip
             self.pace(key, "starts", STARTS)
         return self.calls.perform(key, self.items[key]["name"], item, body)
 

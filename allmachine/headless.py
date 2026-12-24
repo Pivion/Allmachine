@@ -810,6 +810,7 @@ class Runtime:
         self.worker_thread = None
         self.term_thread = None
         self.work_options = None
+        self.scratch = None
         self.terminal_status = "Off"
         self.worker_status = "Off"
         self.tunnels_status = "Off"
@@ -895,6 +896,7 @@ class Runtime:
             timeout=settings["timeout"],
             available_shares=self.folders.available,
             mount_share=self.folders.mount,
+            scratch=self.scratch,
         )
         self.worker_stop = threading.Event()
         self.worker_thread = threading.Thread(
@@ -1087,6 +1089,8 @@ class TemporaryRuntime(Runtime):
     def __init__(self, machine, expires):
         self.machine = machine
         self.expires = expires
+        # Files that come with a command stay in the folder that is thrown away.
+        self.scratch = str(Path.cwd())
         self.folders = NoFolders()
         self.stop = threading.Event()
         self.worker_thread = None

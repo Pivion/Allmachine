@@ -74,6 +74,7 @@ def retire(queue, db, machine):
         (machine,),
     ).fetchall():
         queue.agents.pending.pop(row["id"], None)
+        queue.agents.files.end(row["id"])
         db.execute(
             "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
             (now, row["id"]),

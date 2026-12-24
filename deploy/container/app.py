@@ -85,7 +85,13 @@ what is allowed now, which can change at any time.
   files.write      {"op": "write", "path": "a.txt", "text": "..."}, also mkdir,
                    remove, and rename with "to"
   commands.run     {"argv": ["make", "all"]} gives an id, then
-                   {"op": "status", "id": 7} and {"op": "stop", "id": 7}
+                   {"op": "status", "id": 7} and {"op": "stop", "id": 7}.
+                   Files go along: {"op": "put", "data": "...", "offset": 0}, in
+                   pieces of up to 1 MB, gives a "file" to name in the next piece
+                   and in "files": {"a.pdf": "..."} of the command. "returns":
+                   ["b.jpg"] brings back what it wrote. {files} in an argument is
+                   the folder of both. {"op": "get", "id": 7, "name": "b.jpg",
+                   "offset": 0} reads it, for an hour
   desktops.control {"op": "start"}, also stop, restart and status
   internet         {"url": "https://api.example.com/x", "method": "GET",
                    "headers": {}, "text": "..."} for a request to that host

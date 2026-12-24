@@ -40,7 +40,7 @@ from .accounts import (
 from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
-from .common import PROTOCOL, PROTOCOL_HEADER, label, web_url
+from .common import PIECE, PROTOCOL, PROTOCOL_HEADER, label, web_url
 from .control import SERVICE, Control, guard, raises, rank
 from .desktop_spec import prefix
 from .desktops import Desktops as ManagedDesktops
@@ -54,6 +54,7 @@ from .download import (
 )
 from .homeassistant import Home
 from .homeassistant import Refused as HomeRefused
+from .job_files import number
 from .notes import Notes
 from .notify import Notify, Watch
 from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
@@ -239,6 +240,7 @@ class Queue:
                 machine,
                 body.get("work_session") if agent.permitted(self.sites) else None,
                 body.get("shares"),
+                body.get("carries") is True,
             )
             self.live[machine] = (
                 (0 if body.get("stopped") is True else now),
@@ -293,6 +295,8 @@ class Queue:
                         "UPDATE agent_jobs SET exit_code=? WHERE id=?",
                         (report["exit_code"], report["id"]),
                     )
+                if report["status"] != "running":
+                    self.agents.files.end(report["id"])
                 return self.agents.handle_stop(db, report) if updated.rowcount else {}
             if body.get("stopped") is True:
                 return {}
@@ -309,6 +313,7 @@ class Queue:
                 WHERE machine=? AND status='running'""",
                 (now, machine),
             )
+            self.agents.files.end_all(machine)
             item = db.execute(
                 """SELECT id,machine,project,task FROM jobs WHERE machine=?
                 AND status='queued' ORDER BY id LIMIT 1""",
@@ -649,6 +654,50 @@ rm -f "$f"
             samesite="strict",
         )
         return response
+
+    async def job_file(request):
+        """A piece of a file that belongs to the job a computer is running.
+
+        Its key and the job are checked before anything is read, as a piece is
+        larger than any other request may be.
+        """
+        asked = request.query_params
+        machine = asked.get("machine")
+        try:
+            job, which, at = (number(asked.get(name)) for name in ("job", "file", "offset"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        key = request.headers.get("authorization")
+
+        def allowed():
+            with transaction(db_path) as db:
+                return (
+                    label(machine)
+                    and registry.authorized(queue.machines.get(machine), key)
+                    and agent.permitted(sites)
+                    and db.execute(
+                        "SELECT 1 FROM jobs WHERE id=? AND machine=? AND status='running'", (job, machine)
+                    ).fetchone()
+                )
+
+        if not await run_in_threadpool(allowed):
+            raise HTTPException(403, "This computer runs no such job.")
+        files = queue.agents.files
+        try:
+            if asked.get("to") != "server":
+                data, size = await run_in_threadpool(files.given, job, machine, which, at)
+                return Response(data, media_type="application/octet-stream", headers={"X-Size": str(size)})
+            data = bytearray()
+            async for part in request.stream():
+                data.extend(part)
+                if len(data) > PIECE:
+                    raise HTTPException(413)
+            await run_in_threadpool(
+                files.taken, job, machine, which, at, bytes(data), asked.get("last") == "1"
+            )
+            return JSONResponse({})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
 
     def package(kind, user, origin):
         primary = sites.network["primary"]
@@ -1178,6 +1227,8 @@ rm -f "$f"
             # Clients before 0.23.0 still have the command. This ends it, with a reason.
             # They read it from JSON.
             return JSONResponse(dict(detail="The chat was removed from Allmachine."), 410)
+        if action == "job-file" and not demo:
+            return await job_file(request)
         # A registered computer's own calls carry its key, not a browser's
         # session, so there is no page whose origin could be checked.
         if action not in ("worker", "notes-machine") and request.headers.get("origin") != site.origin:

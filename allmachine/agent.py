@@ -1,6 +1,8 @@
 """Local broker for the shared desktop. No HTTP command endpoint."""
 
 import asyncio
+import base64
+import binascii
 import json
 import os
 import socket
@@ -13,6 +15,7 @@ from starlette.exceptions import HTTPException
 
 from .accounts import transaction
 from .common import label
+from .job_files import Full, JobFiles
 
 SOCKET = Path("/opt/allmachine/workspace/agent.sock")
 
@@ -38,6 +41,9 @@ class AgentJobs:
         self.pending = {}
         self.shares = {}
         self.targets = {}
+        # Files that go with a command, and the computers whose client can take them.
+        self.files = JobFiles(Path(path).parent / "job-files")
+        self.carries = set()
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
@@ -55,9 +61,11 @@ class AgentJobs:
             )
 
     def expire(self, db):
+        self.files.sweep()
         for job, (_, _, deadline, _) in list(self.pending.items()):
             if time.monotonic() > deadline:
                 self.pending.pop(job)
+                self.files.end(job)
                 db.execute(
                     "UPDATE jobs SET status='unavailable',updated=? WHERE id=? AND status='queued'",
                     (int(time.time()), job),
@@ -78,6 +86,7 @@ class AgentJobs:
             status = row["status"]
             if status == "queued":
                 self.pending.pop(job_id, None)
+                self.files.end(job_id)
                 db.execute(
                     "UPDATE jobs SET status='interrupted',updated=? WHERE id=?",
                     (int(time.time()), job_id),
@@ -152,7 +161,8 @@ class AgentJobs:
                 result[key] = dict(share=item["identity"], folder=item["project"])
         return result
 
-    def observe(self, machine, value, shares=None):
+    def observe(self, machine, value, shares=None, carries=False):
+        (self.carries.add if carries else self.carries.discard)(machine)
         if isinstance(value, str) and 24 <= len(value) <= 96 and value.isalnum():
             self.sessions[machine] = value
             self.shares[machine] = (
@@ -173,7 +183,11 @@ class AgentJobs:
             return None
         if self.sessions.get(job["machine"]) != session:
             return None
+        along = self.files.told(job["id"])
+        if along is None:
+            return None
         return dict(
+            along,
             id=job["id"],
             project=job["project"],
             task=job["task"],  # Display title for older workers.
@@ -256,7 +270,30 @@ class AgentJobs:
             project_folders={k: item["project"] for k, item in catalog.items()},
         )
 
-    def request(self, queue, body, who="Agent"):
+    def carry(self, queue, body, owner):
+        """A piece of a file for a command, or of one that a command brought back."""
+        try:
+            if body["action"] == "put":
+                data = body.get("data")
+                if not isinstance(data, str):
+                    raise ValueError("Send the piece as data, in base64.")
+                try:
+                    data = base64.b64decode(data, validate=True)
+                except binascii.Error:
+                    raise ValueError("Send the piece as data, in base64.") from None
+                return self.files.add(owner, data, body.get("file"), body.get("offset"))
+            at = body.get("offset", 0)
+            data, size = self.files.result(body.get("id"), owner, body.get("name"), at)
+            end = at + len(data)
+            return dict(
+                data=base64.b64encode(data).decode(), size=size, next=end if end < size else None
+            )
+        except Full as exc:
+            raise HTTPException(507, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    def request(self, queue, body, who="Agent", owner="desktops"):
         desktop = body.get("desktop_id", "main") if isinstance(body, dict) else "main"
         if isinstance(body, dict) and body.get("action") == "context":
             return self.context(queue, desktop)
@@ -282,6 +319,8 @@ class AgentJobs:
         action = body.get("action")
         if action == "stop":
             return self.cancel(queue, body.get("id"))
+        if action in ("put", "get"):
+            return self.carry(queue, body, owner)
         if action in ("run", "list"):
             project = body.get("project")
             queue.storage.refresh(
@@ -316,7 +355,8 @@ class AgentJobs:
                     (body["id"],),
                 ).fetchone()
                 if item:
-                    return dict(item)
+                    back = self.files.results(item["id"], owner)
+                    return dict(item, **(dict(files=back) if back else {}))
                 raise HTTPException(404, "Unknown agent job.")
             machine = body.get("machine")
             project = body.get("project", "")
@@ -346,6 +386,14 @@ class AgentJobs:
                 (machine, project),
             ).fetchone():
                 raise HTTPException(409, "This machine or project already has a job.")
+            try:
+                plan = self.files.plan(owner, body.get("files"), body.get("returns"))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            if plan and machine not in self.carries:
+                raise HTTPException(
+                    409, "The client on this machine is too old to take files along. Update it first."
+                )
             binary = Path(argv[0]).name
             title = who + " · " + (binary[:80] if binary.isprintable() else "Command")
             job = db.execute(
@@ -353,6 +401,8 @@ class AgentJobs:
                 (machine, project, title, now, now),
             ).lastrowid
             db.execute("INSERT INTO agent_jobs(id) VALUES (?)", (job,))
+            if plan:
+                self.files.attach(job, machine, plan)
             self.pending[job] = (
                 self.sessions[machine],
                 argv,
@@ -384,7 +434,8 @@ async def listen(queue, path=SOCKET, uid=1000, gid=1000):
             writer.close()
 
     path.unlink(missing_ok=True)
-    listener = await asyncio.start_unix_server(client, path=str(path))
+    # A line can hold a piece of a file, in base64.
+    listener = await asyncio.start_unix_server(client, path=str(path), limit=2 * 1024 * 1024)
     os.chown(path, -1, gid)
     path.chmod(0o660)
     return listener

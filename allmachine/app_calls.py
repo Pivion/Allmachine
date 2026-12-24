@@ -374,6 +374,7 @@ class Calls:
         with transaction(self.path) as db:
             db.execute("DELETE FROM app_log WHERE app=?", (app,))
             db.execute("DELETE FROM app_jobs WHERE app=?", (app,))
+        self.queue.agents.files.forget("app " + app)
 
     # What an app can do
 
@@ -381,7 +382,7 @@ class Calls:
         """Use one permission. Returns the answer. Recorded without contents."""
         use, op = item["use"], body.get("op")
         reading = use in ("machines.read", "files.read", "home.read", "nas.read") or (
-            use in ("commands.run", "desktops.control") and op == "status"
+            use in ("commands.run", "desktops.control") and op in ("status", "get")
         )
         said = str(op)[:12]
         if use == "machines.read":
@@ -393,7 +394,9 @@ class Calls:
         elif use == "commands.run":
             program = body.get("argv")
             program = Path(str(program[0])).name if isinstance(program, list) and program else ""
-            what = {"stop": "stop a command", "status": "status"}.get(op, program[:60])
+            what = {
+                "stop": "stop a command", "status": "status", "put": "send a file", "get": "take a file",
+            }.get(op, program[:60])  # fmt: skip
             action, work = f" {what} on {item['machine']}", self.command
         elif use == "desktops.control":
             action, work = f" {said} {item['desktop']}", self.desktop
@@ -492,19 +495,28 @@ class Calls:
                 "SELECT 1 FROM app_jobs WHERE id=? AND app=?", (number, app)
             ).fetchone():
                 raise ValueError("This app started no command with that ID.")
-        return self.queue.agents.request(self.queue, dict(action=op, id=number))
+        return self.queue.agents.request(
+            self.queue, dict(action=op, id=number, name=body.get("name"), offset=body.get("offset", 0)), owner="app " + app
+        )
 
     def command(self, app, name, item, body):
         op = body.get("op", "run")
-        if op in ("status", "stop"):
+        if op in ("status", "stop", "get"):
             return self.job(app, body, op)
+        if op == "put":
+            piece = {part: body.get(part) for part in ("data", "file", "offset")}
+            return self.queue.agents.request(self.queue, dict(piece, action="put"), owner="app " + app)
         if op != "run":
-            raise ValueError("commands.run can run, status and stop.")
+            raise ValueError("commands.run can run, status, stop, put and get.")
         started = self.queue.agents.request(
             self.queue,
-            dict(action="run", machine=item["machine"], project=item["project"], argv=body.get("argv")),
+            dict(
+                action="run", machine=item["machine"], project=item["project"], argv=body.get("argv"),
+                files=body.get("files"), returns=body.get("returns"),
+            ),
             name + " (app)",
-        )
+            owner="app " + app,
+        )  # fmt: skip
         with transaction(self.path) as db:
             db.execute("INSERT OR REPLACE INTO app_jobs VALUES(?,?)", (started["id"], app))
         return started

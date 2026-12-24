@@ -15,12 +15,14 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
 from contextlib import suppress
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import (
     HTTPRedirectHandler,
     HTTPSHandler,
@@ -29,7 +31,15 @@ from urllib.request import (
     build_opener,
 )
 
-from .common import PROTOCOL, PROTOCOL_HEADER, label, projects, web_url
+from .common import (
+    PIECE,
+    PROTOCOL,
+    PROTOCOL_HEADER,
+    job_file_name,
+    label,
+    projects,
+    web_url,
+)
 
 WINDOWS = os.name == "nt"
 # What a command is given from this program's environment, and no more.
@@ -348,6 +358,83 @@ def machine_post(url, action, token, body, certificate=None):
         raise ValueError(said or f"The server answered {exc.code}.") from None
 
 
+def job_piece(config, job, query, data=b"", *, demo=False, cancel=None):
+    """One piece of a file of this job, to or from the server. A lost connection is tried again."""
+    request = Request(
+        web_url(config["url"], origin=True, demo=demo)
+        + "/api/job-file?"
+        + urlencode(dict(query, machine=config["machine"], job=job["id"])),
+        data,
+        {
+            "Content-Type": "application/octet-stream",
+            "User-Agent": f"Allmachine-Worker ({'Windows' if WINDOWS else 'Linux'})",
+            PROTOCOL_HEADER: str(PROTOCOL),
+            "Authorization": "Bearer " + config["token"],
+        },
+    )
+    handlers = [NoRedirect()]
+    if config.get("certificate"):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cadata=config["certificate"])
+        handlers += [ProxyHandler({}), HTTPSHandler(context=context)]
+    for attempt in range(4):
+        if cancel and cancel.is_set():
+            raise ValueError("Stopped while a file was on its way.")
+        try:
+            with build_opener(*handlers).open(request, timeout=30) as response:
+                return response.read(PIECE + 1)
+        except HTTPError as exc:
+            with exc:
+                said = exc.read(300).decode("utf-8", "replace").strip()
+            if exc.code < 500 or exc.code == 507 or attempt == 3:
+                plain = said if said.isprintable() and not said.startswith("<") else ""
+                raise ValueError(plain or f"The server answered {exc.code}.") from None
+        except OSError:
+            if attempt == 3:
+                raise
+        time.sleep(1 + 2 * attempt)
+
+
+def fetch_job_files(config, job, folder, *, demo=False, cancel=None):
+    """The files that came with a command, into its own folder."""
+    for number, item in enumerate(job.get("files") or []):
+        name, size = item["name"], item["size"]
+        if not job_file_name(name):
+            raise ValueError("The server sent a file with an unusable name.")
+        with (folder / name).open("xb") as target:
+            while target.tell() < size:
+                data = job_piece(
+                    config, job, dict(file=number, offset=target.tell()), demo=demo, cancel=cancel
+                )
+                if not data or target.tell() + len(data) > size:
+                    raise ValueError("A file for this command did not arrive in full.")
+                target.write(data)
+
+
+def return_job_files(config, job, folder, output, *, demo=False, cancel=None):
+    """What the command wrote and was asked to bring back. Says which are not there."""
+    for number, name in enumerate(job.get("returns") or []):
+        if not job_file_name(name):
+            raise ValueError("The server asked for a file with an unusable name.")
+        path = folder / name
+        if path.is_symlink() or not path.is_file():
+            output.append(f"\nThe command wrote no file {name}.".encode())
+            continue
+        with path.open("rb") as source:
+            size = os.fstat(source.fileno()).st_size
+            at = 0
+            while True:
+                data = source.read(PIECE)
+                last = at + len(data) >= size or not data
+                job_piece(
+                    config, job, dict(file=number, offset=at, to="server", last=int(last)), data,
+                    demo=demo, cancel=cancel,
+                )  # fmt: skip
+                at += len(data)
+                if last:
+                    break
+
+
 # Notes of agents. One command for every place an agent works: a cloud desktop
 # asks over the desktop tool's socket, a registered computer with its key. ask
 # takes a request and returns the server's answer.
@@ -543,6 +630,18 @@ def notes_show(reply, action, out):
 
 def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
     """Keep only a bounded tail, independent of dashboard availability."""
+    if not job.get("files") and not job.get("returns"):
+        return run_command(config, job, output, demo=demo, exit_codes=exit_codes, cancel=cancel)
+    # Only this user can open the folder, and it goes when the command is over.
+    with tempfile.TemporaryDirectory(
+        prefix="allmachine-job-", dir=config.get("scratch"), ignore_cleanup_errors=True
+    ) as folder:
+        return run_command(
+            config, job, output, demo=demo, exit_codes=exit_codes, cancel=cancel, folder=Path(folder)
+        )
+
+
+def run_command(config, job, output, *, demo=False, exit_codes=None, cancel=None, folder=None):
     try:
         args = job.get("argv")
         if (
@@ -580,6 +679,9 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
                 if job["project"]
                 else Path.home()
             )
+        if folder:
+            fetch_job_files(config, job, folder, demo=demo, cancel=cancel)
+            args = [part.replace("{files}", str(folder)) for part in args]
         if cancel and cancel.is_set():
             raise ValueError("Job stopped before launch.")
         proc = start(args, cwd)
@@ -622,6 +724,8 @@ def run_job(config, job, output, *, demo=False, exit_codes=None, cancel=None):
         if timed_out.is_set():
             output.append(b"\nTime limit reached")
             return False
+        if folder:
+            return_job_files(config, job, folder, output, demo=demo, cancel=cancel)
         return code == 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         output.append(str(error).encode())
@@ -669,6 +773,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
         )
         if config.get("work_session") and not stop.is_set():
             body["work_session"] = config["work_session"]
+            body["carries"] = True  # Files can go with a command.
             if callable(config.get("available_shares")):
                 body["shares"] = config["available_shares"]()
         if config.get("metrics", True):

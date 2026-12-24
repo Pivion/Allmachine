@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.27.0"
+VERSION = "0.28.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.28.0",
+        (
+            "Agent commands can take files along and bring files back, such as a document to print or a scan. They are in a private temporary folder on this PC while the command runs.",
+        ),
+    ),
     (
         "0.27.0",
         (

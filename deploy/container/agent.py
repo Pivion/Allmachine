@@ -2,6 +2,7 @@
 """Run development jobs from the Allmachine desktop."""
 
 import argparse
+import base64
 import json
 import os
 import socket
@@ -21,6 +22,37 @@ def request(body):
     if "error" in data:
         raise SystemExit(data["error"])
     return data
+
+
+PIECE = 512 * 1024
+
+
+def send(path):
+    """Hand a file to the server for the next command. Returns what to call it there."""
+    known = {}
+    with path.open("rb") as source:
+        while True:
+            at = source.tell()
+            data = source.read(PIECE)
+            if known and not data:
+                return known["file"]
+            piece = base64.b64encode(data).decode()
+            known["file"] = request(dict(action="put", data=piece, offset=at, **known))["file"]
+
+
+def bring(job, name, path):
+    """Fetch a file that a command brought back, whole or not at all."""
+    part = path.with_name(path.name + ".part")
+    try:
+        with part.open("wb") as target:
+            at = 0
+            while at is not None:
+                piece = request(dict(action="get", id=job, name=name, offset=at))
+                target.write(base64.b64decode(piece["data"]))
+                at = piece["next"]
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 NOTES = "/usr/local/bin/allmachine-notes"
@@ -138,8 +170,19 @@ def main():
     status.add_argument("id", type=int)
     run = commands.add_parser(
         "run",
-        usage="allmachine run MACHINE [--project PROJECT] [--wait SECONDS] -- PROGRAM [ARG ...]",
+        usage="allmachine run MACHINE [--project PROJECT] [--wait SECONDS] [--send FILE] [--bring NAME] -- PROGRAM [ARG ...]",
+        description="With --send or --bring the command gets a folder of its own for the time it runs. "
+        "Write {files} where its path belongs: allmachine run pc --send a.pdf -- lp {files}/a.pdf",
     )
+    run.add_argument("--send", action="append", default=[], metavar="FILE", help="a file to send along")
+    run.add_argument(
+        "--bring", action="append", default=[], metavar="NAME[=PATH]",
+        help="a file the command writes to {files}, saved here when it is done",
+    )  # fmt: skip
+    fetch = commands.add_parser("fetch", help="Save a file that a command brought back, within an hour")
+    fetch.add_argument("id", type=int)
+    fetch.add_argument("name")
+    fetch.add_argument("path", nargs="?", type=Path)
     run.add_argument("machine")
     run.add_argument("--project", default="")
     run.add_argument("--wait", type=int, default=60)
@@ -151,6 +194,20 @@ def main():
         args["argv"] = parts[sep + 1 :]
         if not args["argv"]:
             run.error("Supply a command after --")
+        sent, wanted = [Path(name) for name in args.pop("send")], {}
+        for item in args.pop("bring"):
+            name, _, path = item.partition("=")
+            wanted[name] = Path(path or name)
+        for path in sent:
+            if not path.is_file():
+                run.error(f"{path} is no file")
+        for path in wanted.values():
+            if path.exists():
+                run.error(f"{path} exists already")
+        if len({path.name for path in sent}) != len(sent):
+            run.error("Two files to send have the same name")
+        if sent or wanted:
+            args.update(files={path.name: send(path) for path in sent}, returns=list(wanted))
     if args["action"] in ("guide", "brief"):
         live = None if os.environ.get("SHARED_WORKSPACE") == "0" else snapshot()
         print(guide(live))
@@ -184,6 +241,13 @@ def main():
             )
         )
         return
+    if args["action"] == "fetch":
+        path = args["path"] or Path(args["name"])
+        if path.exists():
+            raise SystemExit(f"{path} exists already")
+        bring(args["id"], args["name"], path)
+        print(path)
+        return
     reply = request(args)
     until = time.monotonic() + wait
     if wait and "id" in reply:
@@ -191,6 +255,9 @@ def main():
     while reply.get("status") in ("queued", "running") and time.monotonic() < until:
         time.sleep(1)
         reply = request(dict(action="status", id=reply["id"]))
+    if args["action"] == "run":
+        for name in reply.get("files", {}):
+            bring(reply["id"], name, wanted[name])
     print(json.dumps(reply, ensure_ascii=False))
     if args["action"] != "stop" and reply.get("status") in (
         "failed",

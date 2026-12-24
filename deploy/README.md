@@ -115,7 +115,7 @@ Map one host folder to `/config`. It must be a folder on a local disk: it holds 
 
 | Inside `/config` | Content |
 | --- | --- |
-| `data/` | Accounts, settings, job history, notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, the Home Assistant address and token with earlier versions of changed automations, the TrueNAS address and key, and the LAN certificate with its private key |
+| `data/` | Accounts, settings, job history, files on their way with a command (for an hour at most), notes, graphics settings, Proxmox connections with their token secrets, the Gotify address and token, the Home Assistant address and token with earlier versions of changed automations, the TrueNAS address and key, and the LAN certificate with its private key |
 | `projects/` | Projects kept on the server, if you choose "Server folder" as a location |
 | `workspace/` | Links and the socket that workspace cloud desktops use |
 | `run/` | Private sockets between the manager, the dashboard, each desktop and each cloud app |

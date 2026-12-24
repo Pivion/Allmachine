@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tomllib
 from ipaddress import IPv4Address, IPv4Network
@@ -13,6 +14,21 @@ from urllib.parse import urlsplit
 # fits together. Every request from a program carries it in this header.
 PROTOCOL = 1
 PROTOCOL_HEADER = "Allmachine-Protocol"
+
+# Files that go with a command and come back from it travel in pieces.
+PIECE = 512 * 1024
+
+
+def job_file_name(name):
+    """Whether a file may have this name beside a command, on Linux and on Windows."""
+    return (
+        isinstance(name, str)
+        and 0 < len(name) <= 120
+        and len(name.encode("utf-8", "replace")) <= 200
+        and name.isprintable()
+        and not re.search(r'[/\\:*?"<>|]|^[ .]|[ .]$', name)
+        and not re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name)
+    )
 
 
 def load(path):

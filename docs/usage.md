@@ -107,6 +107,8 @@ The graphical client runs on a Linux PC and connects it to the server. Closing t
 
 **Services** in the sidebar are folders, agent commands, the remote terminal, the remote desktop and port tunnels. Each shows **On** or **Off** and has a switch on its page and in the tray menu. Turning folders off disconnects the shared folders and stops sharing the ones of this PC; they come back when you turn it on again.
 
+A command can bring files along and hand files back, such as a document to print or a scan. They lie in a temporary folder that only your user can open and that is deleted when the command ends; the server keeps a result for an hour after it was last used.
+
 Agent commands, remote terminal, remote desktop and port tunnels are independent and off by default. Folders are on, and connect only what you chose. A registered PC shows as online in the dashboard whenever its client is running; that needs none of them. **Preferences → Client → Report system details, CPU, memory and disk usage** controls whether usage figures and the system description are sent.
 
 When an action must stop services first, such as installing an update or signing out, the client asks you to confirm:

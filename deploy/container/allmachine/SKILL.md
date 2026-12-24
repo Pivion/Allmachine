@@ -32,6 +32,7 @@ You are in one of the Allmachine server's Linux desktop containers. Commands you
 allmachine list                                                         # machines that take work now
 allmachine run desktop --project "My Game" -- cmake --build build
 allmachine run desktop --project "My Game" --wait 0 -- ./build/game     # do not wait
+allmachine run desktop --send a.pdf --bring b.png -- pdftoppm -singlefile -png {files}/a.pdf {files}/b
 allmachine status 42                                                    # state and output of job 42
 allmachine stop 42
 ```
@@ -44,6 +45,7 @@ allmachine stop 42
 - Only the last 8 KB of output are kept. Write longer logs, screenshots and reports to a file in the project and read them here.
 - The machine can run Windows: check `system` in `context`. Use its programs and paths. `.cmd` and `.bat` files, such as `npm`, go through `cmd.exe`, where `&`, `|`, `%` and the like in an argument can be read as part of a command: put such a command in a script in the project and run that.
 - A game or preview uses that machine's screen and GPU. Start it with `--wait 0` and keep it in the foreground. Stop it, and see that it ended, before you go on elsewhere. Capture only the app you were asked about.
+- `--send FILE` and `--bring NAME[=PATH]` carry single files without a shared folder. The command finds and leaves them in a folder of its own, written `{files}`, which goes when it ends. What it left is saved here, or later with `allmachine fetch ID NAME`, for an hour. A client older than 0.28.0 refuses.
 - If no machine fits, say so: it has to be online, allow agent commands, and allow server folders for a project.
 
 Report the machine, the project, the result and the output that matters.

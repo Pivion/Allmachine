@@ -54,6 +54,7 @@ What the suite covers:
 | --- | --- |
 | `tests/test_admin.py` | Accounts, settings, the update feed and change log |
 | `tests/test_agent.py` | The desktop tool and worker jobs |
+| `tests/test_job_files.py` | Files that go with a command and come back |
 | `tests/test_desktops.py` | Desktop settings and the manager protocol |
 | `tests/test_integrations.py` | Enrollment, the headless CLI and its updates |
 | `tests/test_linux_client.py` | The Qt client, the graphical CLI, pause and prompt behaviour |
@@ -113,7 +114,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/headless.py`, `console_menu.py`, `desktop_cli.py` | The `allmachine` command for headless and graphical installs |
 | `allmachine/updates.py`, `download.py` | Client version, client change log, client update verification and the client packages |
 | `allmachine/storage.py`, `shares.py`, `machine_folders.py`, `share_fs.py` | Server and client folders |
-| `allmachine/agent.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
+| `allmachine/agent.py`, `job_files.py`, `worker.py`, `deploy/container/agent.py` | The desktop tool and worker jobs |
 | `allmachine/apps.py`, `app_spec.py`, `app_calls.py`, `app_proxy.py`, `deploy/container/app.py`, `app_control.py`, `app_host.py` | Cloud apps |
 | `allmachine/tunnels.py`, `deploy/container/tunnel.py` | Port tunnels |
 | `allmachine/proxmox.py`, `deploy/container/vm.py` | Proxmox connections and `allmachine vm` |

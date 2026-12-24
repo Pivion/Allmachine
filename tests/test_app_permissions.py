@@ -378,6 +378,35 @@ class Permissions(test_apps.Functions):
         self.app.state.sites.general["agent_commands"] = False
         self.use("commands.run", dict(argv=["true"]), 403)
 
+    def test_a_command_takes_a_file_along_and_brings_one_back(self):
+        self.permit("commands.run")
+        data = base64.b64encode(b"a page").decode()
+        key = self.use("commands.run", dict(op="put", data=data))["file"]
+        run = dict(argv=["lp", "{files}/a.pdf"], files={"a.pdf": key}, returns=["b.jpg"])
+        self.use("commands.run", run, 409)  # The client there is too old.
+        self.tick(carries=True)
+        job = self.use("commands.run", run)["id"]
+        given = self.tick(carries=True)["job"]
+        self.assertEqual((given["files"], given["returns"]), ([dict(name="a.pdf", size=6)], ["b.jpg"]))
+        self.queue.agents.files.taken(job, "pc", 0, 0, b"a scan", True)
+        self.tick(carries=True, report=dict(id=job, status="success", log=""))
+        self.assertEqual(self.use("commands.run", dict(op="status", id=job))["files"], {"b.jpg": 6})
+        piece = self.use("commands.run", dict(op="get", id=job, name="b.jpg"))
+        self.assertEqual((base64.b64decode(piece["data"]), piece["next"]), (b"a scan", None))
+        self.use("commands.run", dict(op="get", id=job, name="c.jpg"), 400)
+        self.use("commands.run", dict(op="get", id=job + 1, name="b.jpg"), 400)
+        self.assertNotIn("a page", str(self.apps.calls.history(self.key)))
+        # A long file has many pieces, which do not count as calls.
+        self.apps.recent.clear()
+        long = self.use("commands.run", dict(op="put", data=data))["file"]
+        with patch("allmachine.apps.CALLS", 3), patch("allmachine.apps.STARTS", 3):
+            for _ in range(8):
+                long = self.use("commands.run", dict(op="put", data=data, file=long))["file"]
+        self.use("commands.run", dict(op="status", id=job))
+        # What desktops handed in is not for an app.
+        theirs = self.queue.agents.request(self.queue, dict(action="put", data=data))["file"]
+        self.use("commands.run", dict(run, files={"a.pdf": theirs}), 400)
+
     def test_an_app_reaches_no_job_of_others(self):
         self.permit("commands.run")
         job = self.queue.agents.request(self.queue, dict(action="run", machine="pc", argv=["true"]))["id"]

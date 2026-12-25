@@ -254,55 +254,64 @@ def when(value):
     return int(value / 1000) if isinstance(value, (int, float)) else None
 
 
+def secret(name):
+    """Whether a field is named like a password or key: DB_PASS, api-key and dbPass alike."""
+    return bool(SECRET.fullmatch(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).replace("-", "_")))
+
+
 def hidden(value, name="", more=()):
     """An answer without the passwords and keys in it, told by the names of its fields."""
-    if name and (name in more or SECRET.fullmatch(name)) and value not in (None, "", False, True):
+    if name and (name in more or secret(name)) and value not in (None, "", False, True):
         return "(hidden)"
     if isinstance(value, dict):
         # Settings of an app come as pairs: {"name": "DB_PASSWORD", "value": ...}.
         named = next((value[k] for k in ("name", "key", "variable") if isinstance(value.get(k), str)), "")
-        pair = ("value",) if "value" in value and SECRET.fullmatch(named) else ()
+        pair = ("value",) if "value" in value and secret(named) else ()
         return {key: hidden(one, str(key), (*more, *pair)) for key, one in value.items()}
     if isinstance(value, str):
-        match = re.match(r"-{0,2}([A-Za-z_][A-Za-z0-9_-]*)=.", value)
-        if match and SECRET.fullmatch(match[1].replace("-", "_")):
-            return value[: match.end() - 1] + "(hidden)"
-        # And in an address: postgres://name:password@host
-        return re.sub(r"(\w://[^/\s:@]*:)[^/\s@]+@", r"\1(hidden)@", value)
+        match = re.match(r"([A-Za-z_][A-Za-z0-9_-]*)=.", value)
+        if match and secret(match[1]):
+            return match[1] + "=(hidden)"
+        # In a command line, and in an address: postgres://name:password@host
+        value = re.sub(
+            r"(?<!\S)(--?)([A-Za-z][A-Za-z0-9_-]*)=\S+", lambda m: f"{m[1]}{m[2]}=(hidden)" if secret(m[2]) else m[0], value
+        )
+        return re.sub(r"(\w://[^/\s:@]*:)[^/\s]+@", r"\1(hidden)@", value)
     if isinstance(value, list):
         return [hidden(one, "", more) for one in value]
     return value
 
 
-def plainly(value, more=()):
+def plainly(value, more=(), compared=()):
     """Refuse a question that gives a secret another name or compares with one.
 
     hidden() goes by names, so a field has to come back under its own, and
     nothing may lead past its name: no place in a list, and no list or object
-    compared as a whole.
+    compared as a whole. more: other fields that are secret here. compared:
+    those that can be read, blanked, but not compared with.
     """
-    def field(path):
+    def field(path, also=()):
         if not isinstance(path, str):
             raise ValueError("Name fields as they are: a field cannot be given another name.")
         path = re.sub(r"^(-|nulls_first:|nulls_last:)*", "", path)
-        if any(part == "*" or part.isdigit() or part in more or SECRET.fullmatch(part) for part in path.split(".")):
+        if any(part == "*" or part.isdigit() or part in (*more, *also) or secret(part) for part in path.split(".")):
             raise Refused("Passwords and keys that TrueNAS stores cannot be asked for from a desktop.")
 
     if isinstance(value, dict):
         for name, one in value.items():
             if name in ("select", "order_by", "group_by") and isinstance(one, list):
                 for path in one:
-                    field(path)
+                    field(path, () if name == "select" else compared)
             else:
-                plainly(one, more)
+                plainly(one, more, compared)
     elif isinstance(value, list):
         if len(value) == 3 and isinstance(value[0], str) and isinstance(value[1], str) and value[1] in COMPARES:
-            field(value[0])
+            field(value[0], compared)
             whole = isinstance(value[2], dict) or isinstance(value[2], list) and value[1].lstrip("C") not in ("in", "nin")
             if whole or isinstance(value[2], list) and any(isinstance(one, (dict, list)) for one in value[2]):
                 raise Refused("Compare a field with a single value. A list or an object can hold a password.")
         for one in value:
-            plainly(one, more)
+            plainly(one, more, compared)
 
 
 def rows(value):
@@ -662,7 +671,8 @@ class TrueNAS:
         # The address of a chat's webhook is all that is needed to write there.
         more = ("url",) if method.startswith("alertservice.") else ()
         if LOOKS.fullmatch(method):
-            plainly(params, more)
+            # An app's own settings have passwords inside addresses and commands.
+            plainly(params, more, ("config",) if method.startswith("app.") else ())
         result = self.one(method, *params)
         if isinstance(result, Running):
             return dict(result=None, running=True)

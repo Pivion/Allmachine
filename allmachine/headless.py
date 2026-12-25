@@ -1098,6 +1098,22 @@ def adopt():
             pass
 
 
+def collect():
+    """Let go of adopted programs that have ended, or they would pile up.
+
+    One that this client started itself is left alone, since somebody waits
+    for its result: it leads its own group or is in the client's.
+    """
+    for path in Path("/proc").glob("[0-9]*/stat") if sys.platform == "linux" else ():
+        try:
+            state, parent, group = path.read_text().rpartition(")")[2].split()[:3]
+            pid = int(path.parent.name)
+            if state == "Z" and int(parent) == os.getpid() and int(group) not in (pid, os.getpgrp()):
+                os.waitpid(pid, os.WNOHANG)
+        except (OSError, ValueError):
+            continue
+
+
 def descendants():
     """Programs started by this one and by those, still running. Windows ends them itself."""
     parents = {}
@@ -1204,6 +1220,7 @@ class TemporaryRuntime(Runtime):
         while not self.stop.wait(1):
             if time.monotonic() >= next_poll:
                 next_poll = time.monotonic() + 12
+                collect()
                 try:
                     self.poll()
                 except (OSError, ValueError, KeyError) as exc:
@@ -1241,6 +1258,14 @@ class TemporaryRuntime(Runtime):
         # still holds its output would be waited for without this.
         time.sleep(8)
         self.end_rest()
+        if self.worker_thread:
+            self.worker_thread.join(5)
+            if self.worker_thread.is_alive():
+                # Something out of reach holds on to it, such as a program that
+                # detached itself on Windows. There it ends with this process.
+                print("A command could not be ended in the ordinary way.", self.ended, flush=True)
+                self.goodbye()
+                os._exit(0)
 
     @staticmethod
     def end_rest():

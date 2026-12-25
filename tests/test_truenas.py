@@ -277,7 +277,9 @@ class Changing(Base):
         ]
         self.stand.box["nvmet.host.query"] = [dict(hostnqn="nqn", dhchap_key="SECRET-5", dhchap_ctrl_key="SECRET-6", bindpw="SECRET-7")]
         self.stand.box["app.config"] = dict(env=[dict(name="DB_PASSWORD", value="SECRET-8"), dict(name="TZ", value="UTC")], lines=["MYSQL_PASSWORD=SECRET-9", "TZ=UTC", "--password=SECRET-B", "SMTP_PASS=SECRET-C"], application_key="SECRET-A", REDIS_PW="SECRET-D",
-            DATABASE_URL="postgres://app:SECRET-E@db/app")
+            DATABASE_URL="postgres://app:SECRET-E@SECRET-F@db/app",
+            command="run --db-pass=SECRET-G --port=80", dbPass="SECRET-H", **{"api-key": "SECRET-I"})
+        self.assertIn("--port=80", json.dumps(self.desk("call", method="app.config")))
         kept = json.dumps(self.desk("call", method="app.config"))
         self.assertNotIn("SECRET", kept)
         self.assertEqual(kept.count("UTC"), 2)
@@ -304,9 +306,13 @@ class Changing(Base):
             [[["config.app.envs.0.value", "^", "H"]], dict(count=True)],
             [[["config.app.environment", ">", ["MYSQL_PASSWORD=S"]]]],
             [[["config.app", "=", {"a": 1}]]],
+            [[["credentials-key", "=", "x"]]],
         ):
             with self.assertRaises((ValueError, Refused), msg=params):
                 self.desk("call", method="cloudsync.query", params=params)
+        for params in ([[["config.DATABASE_URL", "^", "postgres://"]]], [[], dict(order_by=["config.command"])]):
+            with self.assertRaises(Refused):
+                self.desk("call", method="app.query", params=params)
         with self.assertRaises(Refused):
             self.desk("call", method="alertservice.query", params=[[["attributes.url", "^", "h"]]])
         self.assertEqual(len(self.stand.seen), asked)

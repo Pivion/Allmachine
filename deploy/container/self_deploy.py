@@ -24,19 +24,35 @@ import tempfile
 import time
 from pathlib import Path
 
+from allmachine import deploys
+
 STATUS = Path("/run/allmachine-desktops/deploy.json")
 state = dict(state="running", step="Starting", log=[])
+BACK = "Putting the previous release back"
+
+
+def history(change, *args):
+    """Change the history of deployments. Nothing about it may stop one."""
+    try:
+        change(STATUS.parent, *args)
+    except Exception as exc:
+        print("The history of deployments was not written:", type(exc).__name__, flush=True)
 
 
 def report(step=None, **more):
+    state.setdefault("started", int(time.time()))
     if step:
         state["step"] = step
         print(step, flush=True)
     state.update(more)
+    if step and state["state"] == "running" and step != BACK:
+        # Kept apart from the last words of one that fails.
+        state["at"] = step
     tmp = STATUS.with_name("deploy.tmp")
     tmp.write_text(json.dumps(dict(state, log=state["log"][-40:])))
     tmp.chmod(0o644)
     tmp.replace(STATUS)
+    history(deploys.note, state)
 
 
 # Git is only ever run with this environment: no user or system settings, no
@@ -127,6 +143,38 @@ def private(source, wanted, reader, also=()):
     return repo
 
 
+def described(source, commit, reader):
+    """What a commit is, from the verified copy. Empty where it is not known."""
+
+    def git(*args):
+        return run("git", "-C", source, *args, reader=reader, capture=True, timeout=30).decode(
+            "utf-8", "replace"
+        )
+
+    try:
+        whole, _, subject = git("log", "-1", "--format=%H%n%s", commit, "--").partition("\n")
+        result = dict(commit=whole, change=deploys.tidy(subject.strip()))
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return {}
+    try:
+        found = re.search(
+            r'^SERVER_VERSION = "([0-9A-Za-z.+-]{1,40})"',
+            git("show", whole + ":allmachine/release.py"),
+            re.M,
+        )
+        result["version"] = found[1] if found else ""
+    except (RuntimeError, subprocess.TimeoutExpired):
+        pass  # From before the server had a version of its own.
+    return result
+
+
+def remember(source, commit, reader, backups, prefix=""):
+    """Note what is being deployed, and complete what the history lacks."""
+    report(**dict(described(source, commit, reader), commit=commit))
+    history(deploys.seed, backups, prefix)
+    history(deploys.fill, lambda past: described(source, past, reader))
+
+
 def tracked(source, commit, reader):
     out = run(
         "git", "-C", source, "ls-tree", "-r", "--name-only",
@@ -187,7 +235,7 @@ def replace(workdir, owner, backup, tag, build):
         report("Replacing the dashboard and manager")
         compose(workdir, "up", "-d", "--no-build", "--wait", timeout=600)
     except (RuntimeError, subprocess.TimeoutExpired):
-        report("Putting the previous release back")
+        report(BACK)
         run("docker", "tag", tag, "allmachine:local")
         for path in backup.rglob("*"):
             name = path.relative_to(backup)
@@ -226,7 +274,12 @@ def update():
         base64.b64decode(os.environ["UPDATE_SIGNATURE"]),
     )
     version, image = release["version"], release["image"]
-    report("Checking the release", version=version, started=int(time.time()))
+    report(
+        "Checking the release",
+        version=version,
+        change=deploys.tidy((release["notes"] or [""])[0]),
+        started=int(time.time()),
+    )
     if not selfupdate.newer(version):
         # A signed but older release is still not a way to go backwards.
         report(
@@ -321,7 +374,7 @@ def single_switch(workdir, image, dashboard, tag, previous, done, marker):
         if not healthy(dashboard, image_id(image)):
             raise RuntimeError("dashboard not healthy")
     except (RuntimeError, subprocess.TimeoutExpired):
-        report("Putting the previous release back")
+        report(BACK)
         run("docker", "tag", tag, image)
         try:
             compose(workdir, "up", "-d", "--wait", timeout=600)
@@ -365,7 +418,12 @@ def single_update():
         base64.b64decode(os.environ["UPDATE_SIGNATURE"]),
     )
     version, published = release["version"], release["image"]
-    report("Checking the release", version=version, started=int(time.time()))
+    report(
+        "Checking the release",
+        version=version,
+        change=deploys.tidy((release["notes"] or [""])[0]),
+        started=int(time.time()),
+    )
     if not selfupdate.newer(version):
         # A signed but older release is still not a way to go backwards.
         report(
@@ -428,6 +486,7 @@ def single():
     )
     report("Checking the commit", commit=commit, started=int(time.time()))
     source = private(source, commit, reader)
+    remember(source, commit, reader, Path("/config/backups"), "backups/")
     single_backup(workdir, "before-deploy-" + commit[:8])
     tag = "allmachine:before-deploy-" + commit[:8]
     previous = image_id(image)
@@ -469,6 +528,7 @@ def main():
     previous = marker.read_text().strip() if marker.is_file() else ""
     older = [previous] if re.fullmatch("[0-9a-f]{40}", previous) else []
     source = private(source, commit, reader, older)
+    remember(source, commit, reader, workdir)
     backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=workdir))
     tag = "allmachine:before-deploy-" + commit[:8]
     report("Backing up the running release", backup=backup.name)
@@ -488,6 +548,8 @@ def main():
 
 def start():
     """Do the one thing this container was started for."""
+    if os.environ.get("DEPLOY_BY"):
+        state["by"] = os.environ["DEPLOY_BY"]
     if not os.environ.get("UPDATE_MANIFEST"):
         return main()
     if os.environ.get("DEPLOY_SINGLE") == "1":

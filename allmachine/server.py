@@ -611,7 +611,7 @@ rm -f "$f"
         abilities["until"] = 0
         return {k: v for k, v in host_abilities().items() if k != "until"}
 
-    def server_update(body):
+    def server_update(body, user):
         op = body.get("op")
         try:
             if op == "channel":
@@ -626,6 +626,8 @@ rm -f "$f"
                     )
                 request = releases.request(body.get("version"))
                 managed.check_jobs()
+                if host_abilities().get("history") and control:
+                    request["by"] = control["channel"].called(user["name"])
                 managed.call(request)
             else:
                 raise ValueError("Invalid update action.")
@@ -893,6 +895,10 @@ rm -f "$f"
                 if not found:
                     raise HTTPException(404)
                 return Response(found[1], media_type=found[0])
+            if action == "deployments" and control:
+                if not admin:
+                    raise HTTPException(403, "Only an administrator sees the deployments.")
+                return JSONResponse(await run_in_threadpool(control["channel"].deployments))
             if action == "changes":
                 # What's new for anyone signed in: version notes only.
                 return JSONResponse(
@@ -1708,7 +1714,7 @@ rm -f "$f"
                 )
             return JSONResponse(await run_in_threadpool(nfs_share, body))
         if action == "server-update" and releases:
-            return JSONResponse(await run_in_threadpool(server_update, body))
+            return JSONResponse(await run_in_threadpool(server_update, body, user))
         if action == "configure":
             return JSONResponse(await run_in_threadpool(sites.save, body, site))
         if action == "machine":

@@ -32,6 +32,8 @@ Where an administrator has chosen a level under **Edit → Allmachine control fr
 
 Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and lists its notes. Where the host set `SELF_UPDATE=1`, the same panel installs it with one button; otherwise update on the host with `docker compose pull` and `docker compose up -d`. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
 
+Under **Server updates**, open **Deployment history** to see what was put on the server when: the version, what changed, who started it, how it went and the name of its backup. One that failed names the step it stopped at. Deployments from before server 0.50.0 are listed from their backups and say **Not recorded** where the result is unknown. The newest 500 are kept.
+
 **What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
 
 ![The What’s new dialog listing server and client changes](images/dashboard-whats-new.png)

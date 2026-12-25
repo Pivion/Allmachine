@@ -707,6 +707,7 @@ async function updateAction(body){
 function showUpdates(){
   drawUpdates();
   $("#updateDialog").showModal();
+  if($("#deployHistory").open)loadDeployments();
   if(!adminData.server_update.checked)updateAction({op:"check"});
 }
 $("#updateClose").onclick=()=>$("#updateDialog").close();
@@ -720,14 +721,44 @@ $("#updateInstall").onclick=async()=>{
   $("#updateDialog").showModal();
   if(sure)await updateAction({op:"install",version:found.version});
 };
+// Every deployment and update of this server, newest first. The words are
+// those of allmachine admin deploy --history.
+const OUTCOMES={running:"Running",succeeded:"Deployed",failed:"Failed","rolled back":"Rolled back",interrupted:"Interrupted",unknown:"Not recorded"};
+function deployRow(entry){
+  const row=el("li"),head=el("div",undefined,"deployHead"),bad=["failed","rolled back","interrupted"].includes(entry.state);
+  const commit=(entry.commit||"").slice(0,7);
+  head.append(
+    el("strong",[entry.version||"Commit "+commit,entry.change].filter(Boolean).join(" · ")),
+    el("span",OUTCOMES[entry.state]||OUTCOMES.unknown,"status "+(bad?"failed":entry.state==="succeeded"?"success":entry.state==="running"?"running":"unknown")));
+  const took=entry.finished?Math.max(0,Math.round(entry.finished-entry.started)):null;
+  row.append(head,el("small",[
+    new Date(entry.started*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}),
+    entry.version&&commit,entry.by,
+    took!==null&&"took "+(took>=60?Math.floor(took/60)+" min ":"")+took%60+" s",
+  ].filter(Boolean).join(" · ")));
+  if(bad&&entry.at)row.append(el("small","Stopped at: "+entry.at));
+  if(entry.backup)row.append(el("small","Backup: "+entry.backup));
+  return row;
+}
+async function loadDeployments(){
+  let past=[],problem="";
+  try{past=await request("deployments");}
+  catch{problem="The history could not be loaded.";}
+  $("#deployList").replaceChildren(...past.map(deployRow));
+  $("#deployEmpty").textContent=problem||"No deployment has been recorded yet.";
+  $("#deployEmpty").hidden=!!past.length;
+}
+$("#deployHistory").ontoggle=()=>{if($("#deployHistory").open)loadDeployments();};
 // Follow an installation, which outlives the dashboard that started it.
 setInterval(async()=>{
   if(!$("#updateDialog").open||document.hidden)return;
   try{
     const next=await request("settings");
     adminData.server_update=next.server_update;
+    const before=adminData.deployment;
     adminData.deployment=next.deployment;
     drawUpdates();
+    if($("#deployHistory").open&&(before?.state!==next.deployment?.state||before?.started!==next.deployment?.started))loadDeployments();
   }catch{}
 },4000);
 $("#logout").onclick=async()=>{

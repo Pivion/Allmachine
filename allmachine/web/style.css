@@ -458,6 +458,15 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #updateDialog label{display:block;margin:10px 0}
 #updateNotes{margin:6px 0 10px;padding-left:20px;font-size:14px;line-height:1.4}
 #updateNotes:empty{display:none}
+#deployHistory{margin:16px 0}
+#deployHistory summary{cursor:pointer;font-weight:550}
+#deployList{list-style:none;margin:8px 0 0;padding:0;max-height:max(180px,calc(100vh - 450px));overflow-y:auto}
+#deployList li{padding:9px 0;border-top:1px solid var(--line)}
+#deployList li:first-child{border-top:0}
+#deployList small{display:block;color:var(--quiet);overflow-wrap:anywhere}
+.deployHead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.deployHead strong{font-weight:550;overflow-wrap:anywhere}
+#deployList .unknown{color:var(--quiet);background:none}
 #updateState{font-weight:550;margin:10px 0 4px}
 #newsLicense{font-size:12px;opacity:.75;margin:0 0 10px}
 .tabs{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent)}

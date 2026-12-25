@@ -91,6 +91,56 @@ class DeploymentSpec(unittest.TestCase):
         self.assertTrue(mounts["/usr/local/bin/docker"]["ReadOnly"])
 
 
+class ManagerSide(unittest.TestCase):
+    def setUp(self):
+        from deploy.container import manager
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.bus = Path(tmp.name)
+        self.sent = []
+
+        def engine(method, path, body=None):
+            self.sent.append((method, path, body))
+            return dict(ME, Id="new")
+
+        self.c = object.__new__(manager.Controller)
+        self.c.single, self.c.project, self.c.image, self.c.bus = False, "sample", "image", "bus"
+        for patcher in (
+            patch.object(manager, "engine", engine),
+            patch.object(manager, "series", lambda labels: []),
+            patch.object(manager, "BUS", self.bus),
+            patch.object(self.c, "dashboard", lambda: SERVER, create=True),
+            patch.dict(os.environ, SETTINGS),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_last_result_is_kept_before_the_next_one_clears_it(self):
+        from allmachine import deploys
+
+        last = dict(state="succeeded", step="Deployed", started=5, finished=9, commit="b" * 40)
+        (self.bus / "deploy.json").write_text(json.dumps(last))
+        self.c.perform(dict(op="deploy", commit=COMMIT, by="Agent desktop"))
+        self.assertFalse((self.bus / "deploy.json").exists())
+        (entry,) = deploys.describe(self.bus)
+        self.assertEqual((entry["state"], entry["finished"]), ("succeeded", 9))
+        created = next(body for _, path, body in self.sent if "create" in path)
+        self.assertIn("DEPLOY_BY=Agent desktop", created["Env"])
+
+    def test_who_started_it_is_optional_and_only_text(self):
+        self.c.perform(dict(op="deploy", commit=COMMIT))
+        created = next(body for _, path, body in self.sent if "create" in path)
+        self.assertFalse([v for v in created["Env"] if v.startswith("DEPLOY_BY")])
+        count = len(self.sent)
+        for by in ("x" * 81, "a\nb", 5, None, ["x"]):
+            with self.assertRaises(ValueError):
+                self.c.perform(dict(op="deploy", commit=COMMIT, by=by))
+        with self.assertRaises(ValueError):
+            self.c.perform(dict(op="deploy", commit=COMMIT, image="x"))
+        self.assertEqual(len(self.sent), count)
+
+
 class DeployRun(unittest.TestCase):
     """The real script against a real repository, with Docker replaced."""
 
@@ -222,6 +272,44 @@ class DeployRun(unittest.TestCase):
                 "docker compose up -d --no-build --wait",
             ],
         )
+
+    def test_every_result_is_kept_in_the_history(self):
+        from allmachine import deploys
+
+        folder = self.source.parent
+        with patch.dict(os.environ, dict(DEPLOY_BY="Agent desktop")):
+            self_deploy.start()
+        (entry,) = deploys.describe(folder)
+        self.assertEqual(
+            (entry["state"], entry["commit"], entry["change"], entry["by"]),
+            ("succeeded", self.new, "Two", "Agent desktop"),
+        )
+        self.assertEqual(entry["backup"], self.status()["backup"])
+        self.assertGreaterEqual(entry["finished"], entry["started"])
+
+    def test_the_step_a_deployment_failed_at_is_kept(self):
+        from allmachine import deploys
+
+        self.breaks.add("compose build")
+        with self.assertRaises(SystemExit):
+            self_deploy.main()
+        (entry,) = deploys.describe(self.source.parent)
+        self.assertEqual((entry["state"], entry["at"]), ("rolled back", "Building the image"))
+
+    def test_a_history_that_cannot_be_written_stops_nothing(self):
+        (self.source.parent / "deploys.lock").mkdir()
+        self_deploy.main()
+        self.assertEqual(self.status()["state"], "succeeded")
+        self.assertEqual((self.work / "RELEASE").read_text().strip(), self.new)
+
+    def test_past_deployments_are_told_apart_by_what_they_changed(self):
+        from allmachine import deploys
+
+        (self.work / ("before-deploy-" + self.old[:8] + ".abc")).mkdir()
+        self_deploy.main()
+        entries = {e["commit"]: e for e in deploys.describe(self.source.parent)}
+        self.assertEqual(entries[self.old]["change"], "One")
+        self.assertEqual(entries[self.old]["state"], "unknown")
 
     def test_unknown_commit_changes_nothing(self):
         with patch.dict(os.environ, dict(DEPLOY_COMMIT="b" * 40)):

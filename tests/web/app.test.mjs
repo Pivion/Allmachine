@@ -763,3 +763,22 @@ test("a chosen order of the home page holds every section once", () => {
   assert.deepEqual(full(["c", "a"], ["a", "b", "c"]), ["c", "a", "b"]);
   assert.deepEqual(full(["b", "c"], ["a", "b", "c"]), ["a", "b", "c"]);
 });
+
+test("the history of deployments shows each with its result, as plain text", async () => {
+  const web = page("app.js");
+  const past = [
+    {started: 1000, finished: 1095, state: "rolled back", at: "Building the image", version: "0.50.0", commit: "a".repeat(40), change: "A <b>list</b>", by: "Agent desktop", backup: "backups/x"},
+    {started: 900, state: "unknown", commit: "bbbbbbbb"},
+  ];
+  web.run("request=async()=>(" + JSON.stringify(past) + ")");
+  await web.run("loadDeployments()");
+  const [failed, older] = web.$("#deployList").children;
+  for (const words of ["0.50.0", "A <b>list</b>", "aaaaaaa", "Agent desktop", "Rolled back", "1 min 35 s", "Stopped at: Building the image", "backups/x"])
+    assert.ok(failed.textContent.includes(words), words);
+  assert.ok(older.textContent.includes("Not recorded"));
+  assert.ok(older.textContent.includes("bbbbbbb"));
+  web.run("request=async()=>[]");
+  await web.run("loadDeployments()");
+  assert.equal(web.$("#deployList").children.length, 0);
+  assert.equal(web.$("#deployEmpty").hidden, false);
+});

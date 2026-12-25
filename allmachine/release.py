@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.49.2"
+SERVER_VERSION = "0.50.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,13 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.50.0",
+        (
+            "Server updates has a deployment history: every deployment and update of the server, when it was, what changed, who started it and how it went. Earlier ones are filled in from their backups, without a result.",
+            "Agents in a cloud desktop at the Development level see the same with allmachine admin deploy --history, which comes with the new desktop image.",
+        ),
+    ),
     (
         "0.49.2",
         (

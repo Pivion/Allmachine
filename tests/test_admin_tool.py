@@ -75,6 +75,32 @@ class Command(unittest.TestCase):
         self.assertEqual(self.server.sent, [], argv)
         return str(stopped.exception)
 
+    def test_the_history_of_deployments(self):
+        past = [
+            dict(started=1000, finished=1095, state="rolled back", at="Building the image", version="0.50.0",
+                 commit="a" * 40, change="A list", by="Agent desktop", backup="backups/before-deploy-aaaaaaaa.x"),
+            dict(started=900, state="unknown", commit="bbbbbbbb"),
+        ]  # fmt: skip
+        asked = []
+
+        def ask(request):
+            asked.append(request)
+            return 200, past
+
+        def shown(*argv):
+            with patch.object(admin, "ask", ask), contextlib.redirect_stdout(io.StringIO()) as out:
+                admin.main(["deploy", *argv])
+            return out.getvalue()
+
+        text = shown("--history")
+        self.assertEqual(asked, [dict(op="deploy-history")])
+        for word in ("0.50.0", "aaaaaaa", "A list", "Agent desktop", "Rolled back", "1 min 35 s",
+                     "Building the image", "backups/before-deploy-aaaaaaaa.x", "bbbbbbb", "Not recorded"):  # fmt: skip
+            self.assertIn(word, text)
+        self.assertNotIn("bbbbbbb", shown("--history", "1"))
+        past.clear()
+        self.assertIn("No deployment", shown("--history"))
+
     def test_showing_changes_nothing(self):
         for name in ("laptop", "XPS"):  # An ID goes before another computer's name.
             shown = self.run_it("machine", name)

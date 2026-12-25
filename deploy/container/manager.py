@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlencode
 
+from allmachine import deploys
 from allmachine.desktop_spec import (
     BRIDGE,
     BUS,
@@ -133,6 +134,13 @@ def dashboards(containers):
         and DESK not in (c.get("Labels") or {})
         and OWNER not in (c.get("Labels") or {})
     ]
+
+
+def starter(name):
+    """Who asked for a deployment, as the history shows it. Only ever text."""
+    if not isinstance(name, str) or len(name) > 80 or not name.isprintable():
+        raise ValueError("Invalid name of who started this.")
+    return ["DEPLOY_BY=" + name] if name else []
 
 
 SAFE_PATH = r"/[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*"
@@ -752,11 +760,13 @@ class Controller:
             self.profile,
         )
 
-    def release(self, build):
+    def release(self, build, by=""):
         """Start the one release container. build receives the dashboard and this container."""
+        named = starter(by)
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         server = self.dashboard()
         payload = build(server, me)
+        payload["Env"] += named
         if self.single:
             # One container to replace: this one. The runner rebuilds the image
             # this container was started from, under the same name, and asks
@@ -778,22 +788,24 @@ class Controller:
             if old["State"] in ("running", "created", "restarting"):
                 raise ValueError("A deployment is already running.")
             engine("DELETE", "/containers/" + old["Id"])
+        remember(deploys.settle, BUS)
         (BUS / "deploy.json").unlink(missing_ok=True)
         name = self.project + "-deploy"
         new = engine("POST", "/containers/create?name=" + name, payload)["Id"]
         engine("POST", "/containers/" + new + "/start")
         return {}
 
-    def deploy(self, commit):
+    def deploy(self, commit, by=""):
         result = self.release(
             lambda server, me: deployment(
                 self.project, self.image, server, me, commit, os.environ, self.bus
-            )
+            ),
+            by,
         )
         print("Deployment started for", commit, flush=True)
         return result
 
-    def update(self, manifest, signature):
+    def update(self, manifest, signature, by=""):
         result = self.release(
             lambda server, me: updating(
                 self.project,
@@ -804,7 +816,8 @@ class Controller:
                 signature,
                 os.environ,
                 self.bus,
-            )
+            ),
+            by,
         )
         print("Update started", flush=True)
         return result
@@ -814,14 +827,14 @@ class Controller:
             raise ValueError("Invalid desktop request.")
         if str(request.get("op")).startswith("app-"):
             return self.apps.perform(request, stream)
-        if request.get("op") == "deploy" and set(request) == {"op", "commit"}:
-            return self.deploy(request["commit"])
-        if request.get("op") == "update" and set(request) == {
+        if request.get("op") == "deploy" and set(request) - {"by"} == {"op", "commit"}:
+            return self.deploy(request["commit"], request.get("by", ""))
+        if request.get("op") == "update" and set(request) - {"by"} == {
             "op",
             "manifest",
             "signature",
         }:
-            return self.update(request["manifest"], request["signature"])
+            return self.update(request["manifest"], request["signature"], request.get("by", ""))
         if request == {"op": "abilities"}:
             # What the host operator switched on, for the dashboard to explain.
             result = dict(
@@ -831,6 +844,8 @@ class Controller:
                 limits=True,
                 # It runs cloud apps.
                 apps=True,
+                # It takes who started a deployment, for the history.
+                history=True,
                 single=self.single,
                 warnings=self.warnings,
                 nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",
@@ -989,9 +1004,19 @@ def layout():
         path.chmod(0o755)
 
 
+def remember(change, *args):
+    """Change the history of deployments. Nothing depends on it."""
+    try:
+        change(*args)
+    except Exception as exc:
+        print("The history of deployments was not written:", type(exc).__name__, flush=True)
+
+
 def serve():
     controller = Controller()
     if controller.single:
+        # Deployments from before the history left their backups.
+        remember(deploys.seed, BUS, CONFIG / "backups", "backups/")
         threading.Thread(target=controller.supervise, daemon=True).start()
     with socket.socket(socket.AF_UNIX) as server:
         CONTROL.unlink(missing_ok=True)

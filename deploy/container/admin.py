@@ -9,6 +9,7 @@ import argparse
 import json
 import socket
 import sys
+import time
 
 SOCKET = "/run/allmachine-admin/admin.sock"
 OFF = (
@@ -24,6 +25,40 @@ LEVELS = dict(
     admin="Full administration",
     development="Development: full administration and a web session",
 )
+
+# How a deployment ended, in the words the dashboard uses too.
+OUTCOMES = {
+    "running": "Running",
+    "succeeded": "Deployed",
+    "failed": "Failed",
+    "rolled back": "Rolled back",
+    "interrupted": "Interrupted",
+    "unknown": "Not recorded",
+}
+
+
+def history(entries, count):
+    """Print the newest deployments, each with a line of details."""
+    if not entries:
+        print("No deployment has been recorded yet.")
+    for e in entries[:count]:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(e["started"]))
+        print(
+            f"{when}  {OUTCOMES.get(e.get('state'), 'Not recorded'):<12}  {e.get('version', '-'):<8}"
+            f"  {e.get('commit', '')[:7]:<7}  {e.get('change', '')}".rstrip()
+        )
+        more = ["by " + e["by"]] if e.get("by") else []
+        if e.get("finished"):
+            took = max(0, int(e["finished"] - e["started"]))
+            more.append("took " + (f"{took // 60} min " if took >= 60 else "") + f"{took % 60} s")
+        if e.get("state") in ("failed", "rolled back", "interrupted") and e.get("at"):
+            more.append("stopped at: " + e["at"])
+        if e.get("backup"):
+            more.append("backup " + e["backup"])
+        if more:
+            print("    " + " · ".join(more))
+    if len(entries) > count:
+        print(f"{len(entries) - count} older: allmachine admin deploy --history {len(entries)}")
 
 
 def ask(request):
@@ -324,6 +359,14 @@ def main(argv):
     ship.add_argument(
         "commit", nargs="?", help="Full commit hash. Leave out to see the last deployment"
     )
+    ship.add_argument(
+        "--history",
+        nargs="?",
+        type=int,
+        const=20,
+        metavar="COUNT",
+        help="List the newest deployments and how they went, 20 unless you say how many",
+    )
     args = top.parse_args(argv)
     if args.action == "level":
         code, data = ask(dict(op="level"))
@@ -355,7 +398,14 @@ def main(argv):
     elif args.action == "settings":
         settings_command(args.settings)
     elif args.action == "deploy":
-        if args.commit:
+        if args.history is not None:
+            if args.commit:
+                raise SystemExit("--history only lists deployments. Leave out the commit.")
+            code, data = ask(dict(op="deploy-history"))
+            if code != 200:
+                fail(data)
+            history(data, max(1, args.history))
+        elif args.commit:
             code, data = ask(dict(op="deploy", commit=args.commit))
             if code != 200:
                 fail(data)

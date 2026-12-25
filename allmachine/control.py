@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
+from . import deploys
 from .accounts import digest, transaction
 from .desktop_spec import BUS, CONTROL_LEVELS, bridge_socket, read_small
 from .sites import Site
@@ -330,7 +331,11 @@ class Control:
     def deploy(self, key, commit):
         """Ask the manager to rebuild and replace the dashboard from one commit."""
         self.desktops.check_jobs()
-        self.desktops.call(dict(op="deploy", commit=commit))
+        request = dict(op="deploy", commit=commit)
+        # A manager from before the history refuses what it does not know.
+        if self.desktops.call(dict(op="abilities")).get("history"):
+            request["by"] = self.called(service_name(key))
+        self.desktops.call(request)
         self.record(key, "deploy " + str(commit)[:12], 200)
 
     @staticmethod
@@ -339,6 +344,22 @@ class Control:
             return json.loads(read_small(BUS / "deploy.json", 65536))
         except (OSError, ValueError):
             return dict(state="none", step="No deployment has run since the last one was cleared.")
+
+    def called(self, user):
+        """An account as the history names it: a desktop by its name, not its key."""
+        if not user.startswith(SERVICE):
+            return user
+        key = user[len(SERVICE) :]
+        return self.desktops.items.get(key, {}).get("name", key)
+
+    def deployments(self):
+        """Every deployment there was, newest first."""
+        starts = [
+            dict(time=e["time"], action=e["action"], by=self.called(service_name(e["desktop"])))
+            for e in self.recent(500)
+            if e["action"].startswith("deploy ") and e["status"] == 200
+        ]
+        return deploys.describe(BUS, starts)
 
     def virtual(self, key, body):
         """A desktop's request to Proxmox, held to the permissions it was given."""
@@ -516,7 +537,11 @@ class Control:
                     ),
                 )
             return dict(status=200, data=dict(url=self.ticket(key)))
-        if isinstance(request, dict) and request.get("op") in ("deploy", "deploy-status"):
+        if isinstance(request, dict) and request.get("op") in (
+            "deploy",
+            "deploy-status",
+            "deploy-history",
+        ):
             if level != "development":
                 return dict(
                     status=403,
@@ -524,6 +549,8 @@ class Control:
                 )
             if request["op"] == "deploy-status":
                 return dict(status=200, data=self.deploy_status())
+            if request["op"] == "deploy-history":
+                return dict(status=200, data=await run_in_threadpool(self.deployments))
             try:
                 await run_in_threadpool(self.deploy, key, request.get("commit"))
             except HTTPException as exc:

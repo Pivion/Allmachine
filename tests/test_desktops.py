@@ -1239,6 +1239,38 @@ class DesktopIntegration(unittest.TestCase):
             self.assertEqual(busy["status"], 409)
             self.assertEqual(len(sent), count)
 
+    def test_the_history_of_deployments(self):
+        from allmachine import control, deploys
+
+        create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        sent = []
+        commit = "c" * 40
+
+        def call(request):
+            sent.append(request)
+            return dict(history=True) if request["op"] == "abilities" else {}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(control, "BUS", Path(tmp)):
+            (Path(tmp) / "backups" / "before-deploy-cccccccc.x").mkdir(parents=True)
+            with patch.object(self.d, "call", side_effect=call):
+                # Below the Development level nothing is shown.
+                self.give(key, "admin", "Dev")
+                self.assertEqual(self.control(key, op="deploy-history")["status"], 403)
+                self.assertEqual(
+                    self.control(key, method="GET", action="deployments")["status"], 403
+                )
+                self.give(key, "development", "Dev")
+                self.assertEqual(self.control(key, op="deploy-history")["data"], [])
+                self.control(key, op="deploy", commit=commit)
+                # The manager is told who asked, by name.
+                self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev"))
+            deploys.seed(Path(tmp), Path(tmp) / "backups")
+            (entry,) = self.control(key, op="deploy-history")["data"]
+            self.assertEqual((entry["state"], entry["by"]), ("unknown", "Dev"))
+            self.assertEqual(self.c.get("/api/deployments").json(), [entry])
+            self.assertEqual(self.op.get("/api/deployments").status_code, 403)
+
     def test_relay_passes_requests_between_desktop_and_dashboard(self):
         import json
         import os

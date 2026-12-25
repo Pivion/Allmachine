@@ -282,6 +282,14 @@ class Installing(unittest.TestCase):
             ],
         )
 
+    def test_updates_are_kept_in_the_history(self):
+        from allmachine import deploys
+
+        self_deploy.update()
+        (entry,) = deploys.describe(self.work.parent)
+        self.assertEqual((entry["state"], entry["version"]), ("succeeded", "99.0.0"))
+        self.assertTrue(entry["change"])
+
     def test_failed_update_is_rolled_back(self):
         self.breaks.add("compose up")
         with self.assertRaises(SystemExit):

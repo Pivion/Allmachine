@@ -246,7 +246,7 @@ Before 1.0 the protocol, the container's settings and the data folder layout may
 
 ## Deploying
 
-The running application is separate from the checkout; committing, or pushing to `main`, publishes nothing. Pushing to `stable` or `edge` publishes a release. In outline:
+The running application is separate from the checkout; committing publishes nothing. Work is pushed to `edge`, which publishes a build on the edge channel; pushing to `stable` publishes a stable release. `main` is what people see first in the repository and moves only when the maintainer decides. In outline:
 
 1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
 2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes, the data volumes of cloud apps and the previous image.

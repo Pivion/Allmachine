@@ -54,6 +54,8 @@ With SSHFS, FUSE and a private runtime directory, set `TEST_FUSE=1` for real mou
 
 ## Release and recovery
 
+Branch policy: push finished work to `edge`, never to `main`. `main` is what people see first when they open the repository, so it moves only when the maintainer says so. Every push to `edge` publishes a build for everybody on the edge channel: push once, when the work is complete, after the tests passed on Python 3.12 as well, which GitHub uses. Name the branch in full, `git push origin HEAD:refs/heads/edge`, because a tag has the same name.
+
 Documentation policy: a stable release is published only after the guides and their pictures were reviewed for that version. The edge channel has no documentation check. `deploy/release/check_docs.py` checks links, anchors and pictures on every run of the tests, and `--release` requires `docs/review.json` to match the versions and pictures being released. Read the guides against the product, retake pictures that no longer match using the demo or a test installation, then run `--approve`. Never approve without reviewing.
 
 Security policy: a stable release is published only after a security review of exactly the code in it, by someone who did not write it. `deploy/release/check_security.py` lists what changed since the last review, `--release` stops the stable workflow without one, and `deploy/release/README.md` says what to review. Do it before `--approve`, never the other way round, and review again what you change afterwards. The edge channel has no such check.

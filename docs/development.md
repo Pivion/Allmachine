@@ -73,6 +73,9 @@ What the suite covers:
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |
 | `tests/test_apps.py`, `test_app_manager.py`, `test_app_open.py`, `test_app_permissions.py` | Cloud apps: publishing and approval, their containers, their own addresses, and what they may use |
+| `tests/test_admin_tool.py` | `allmachine admin`: settings of computers and of the server |
+| `tests/test_console_menu.py` | The client's menu in a terminal |
+| `tests/test_bridge.py` | The sockets in a desktop's bridge folder |
 | `tests/test_presence.py` | What agents do and the message for all, from the server to the `allmachine` command in a desktop and on a computer |
 | `tests/test_parallel_jobs.py` | Several jobs at once, and older clients and servers beside newer ones |
 | `tests/test_deploys.py` | The history of deployments |
@@ -149,7 +152,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 - **Never block the Qt thread.** Run slow work through `self.background(job, ok, fail)`.
 - **Stop services before disruptive actions with `pause_for()`.** It pauses the worker, remote desktop and terminal, asks, and resumes on cancel or failure. Prompts that paused something expire after `PROMPT_SECONDS`.
 - **Errors are sentences with a next step.** Raise `ValueError` or `OSError` with text the user can act on; connection failures go through `client.network_failure()`.
-- **The graphical and headless clients share most features.** When you add a setting or command, add it to both parsers in `headless.parser()` and test both.
+- **The graphical and headless clients share most features.** When you add a setting or command, add it to both parsers in `headless.parser()` and to the menu in `console_menu.py`, and test all three.
 - **Keep the update contract.** Installed clients accept exactly the files in `updates.MODULES`. `download.py` folds extra modules into those files; do not add a seventh file.
 - **Keep consent local.** Remote access defaults to off, and enabling it asks on the machine itself.
 

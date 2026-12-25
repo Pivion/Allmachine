@@ -295,6 +295,24 @@ class JobFilesTest(unittest.TestCase):
         self.assertFalse(worker.run_job(dict(self.config, work_session=None), job, deque()))
         self.assertEqual(self.asked, [])
 
+    def test_what_a_computer_brings_back_leaves_room_for_the_desktops(self):
+        with patch.object(job_files, "OWN", 1000):
+            job = self.begin({}, ["a", "b"])
+            files = self.q.agents.files
+            files.taken(job["id"], "pc", 0, 0, b"x" * 900, True)
+            with self.assertRaises(job_files.Full):
+                files.taken(job["id"], "pc", 1, 0, b"x" * 200, True)
+            self.assertTrue(self.put(b"y" * 900))
+            # Only who asked for it can read it.
+            self.assertEqual(files.results(job["id"], "desktops"), {"a": 900})
+            self.assertEqual(files.results(job["id"], "app x"), {})
+
+    def test_empty_files_are_counted_too(self):
+        with patch.object(job_files, "FILES", 3):
+            for _ in range(3):
+                self.ask(action="put", data="")
+            self.refused(507, action="put", data="")
+
     @unittest.skipIf(os.name == "nt", "The desktop tool runs on Linux")
     def test_the_command_in_a_desktop(self):
         """allmachine run --send --bring, over the broker's own socket."""

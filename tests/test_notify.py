@@ -236,6 +236,33 @@ class News(Base):
             ],
         )
 
+    def name_job(self, number, task):
+        with transaction(self.jobs.path) as db:
+            db.execute("UPDATE jobs SET task=? WHERE id=?", (task, number))
+
+    def test_a_program_name_is_no_way_to_write_to_the_phone(self):
+        self.connect()
+        self.later(20)
+        self.job(2, code=2)
+        self.name_job(2, "Agent · Your bank: call +44 000 now")
+        self.job(3, code=1)
+        self.name_job(3, "Agent · x-build_2.sh")
+        self.assertEqual([title for title, *_ in self.later(60)], ["Agent · a command failed", "Agent · x-build_2.sh failed"])
+
+    def test_many_jobs_do_not_fill_the_phone(self):
+        self.connect()
+        self.later(20)
+        for number in range(2, 50):
+            self.job(number, code=1)
+        told = [title for title, *_ in self.later(60)]
+        self.assertEqual(len(told), notify.JOBS + 1)
+        self.assertIn("More commands ended", told[-1])
+        self.job(60, code=1)
+        self.assertEqual(self.later(60), [])
+        self.assertEqual(len(self.later(3700)), 0)
+        self.job(61, code=1)
+        self.assertEqual(len(self.later(60)), 1)
+
     def test_desktops_and_apps_that_need_somebody(self):
         self.connect()
         self.assertEqual(self.later(60), [])  # The old error and the app that waits already.

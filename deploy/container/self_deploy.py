@@ -19,6 +19,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -577,14 +578,12 @@ def only_tools():
         os.chmod(folder, 0o755)
         root = Path(folder) / "files"
         root.mkdir()
-        files = {}
         for name in tools.FILES:
-            files[name] = run(
-                "git", "-C", source, "cat-file", "blob", f"{commit}:{name}", reader=reader, capture=True
-            )  # fmt: skip
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(files[name])
+            path.write_bytes(
+                run("git", "-C", source, "cat-file", "blob", f"{commit}:{name}", reader=reader, capture=True)
+            )
         run("chmod", "-R", "a+rX", str(root))
         report("Trying the commands")
         home = Path(folder) / "home"
@@ -596,10 +595,15 @@ def only_tools():
                 cwd="/", env=dict(HOME=str(home), PATH="/usr/bin:/bin"), check=True, timeout=30,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **reader,
             )  # fmt: skip
-    report("Publishing the command")
-    owner = (19001, 19001) if os.getuid() == 0 else None
-    about = dict(commit=commit, version=known.get("version", ""), change=known.get("change", ""), by=state.get("by", ""))
-    tools.publish(files, about, Path(WORKSPACE), owner)
+        report("Publishing the command")
+        about = dict(commit=commit, version=known.get("version", ""), change=known.get("change", ""), by=state.get("by", ""))
+        # As the dashboard's account, which owns the folder: root would follow
+        # whatever link that account can place there.
+        dashboard = dict(user=19001, group=19001, extra_groups=[]) if os.getuid() == 0 else {}
+        subprocess.run(
+            [sys.executable, "-m", "allmachine.tools", str(root), WORKSPACE], input=json.dumps(about).encode(),
+            cwd=Path(tools.__file__).resolve().parents[1], check=True, timeout=120, **dashboard,
+        )  # fmt: skip
     report("Published. Desktops use it with their next command.", state="succeeded", finished=int(time.time()))
 
 

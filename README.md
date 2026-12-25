@@ -123,7 +123,7 @@ You start one container. It starts the others and keeps them running:
 | `allmachine-desktop-<id>` | One per cloud desktop: a Linux desktop streamed to the browser, with its own home volume. | No |
 | `allmachine-app-<id>` | One per cloud app you started, without network access. | No |
 | `allmachine-nfs-probe-<name>` | Exists for a few seconds while an NFS share is tried before it is attached. | No |
-| `allmachine-deploy` | Started only to install a release from the dashboard or to redeploy from a Development desktop, on hosts that set `SELF_UPDATE` or `SELF_DEPLOY_SOURCE`. Replaces the manager. | Yes, while it runs |
+| `allmachine-deploy` | Started only to install a release from the dashboard or to redeploy from a Development desktop, on hosts that set `SELF_UPDATE` or `SELF_DEPLOY_SOURCE`. Replaces the manager. Also started, without the Docker socket and without a network, to give running desktops the command of a commit. | Yes, while it runs |
 
 `docker compose ps` shows only the first, because the manager creates the rest directly. `docker ps --filter label=lt.allmachine.project=allmachine` shows them all. Stopping the manager leaves the dashboard, desktops and cloud apps running; `docker compose down` followed by removing the listed containers stops everything, and the data stays in `/config`, in the desktops' home volumes and in the volumes of cloud apps.
 
@@ -147,7 +147,7 @@ The client runs on each computer you add, on Linux and Windows, with a window on
 
 Everything a machine offers is a separate switch on that machine. Agent commands, the browser terminal, remote desktop, port tunnels, remote configuration and remote updates are off until you turn them on. Folders are on, but nothing is connected or shared until you choose it. A registered machine shows as online whenever its client runs. The [usage guide](docs/usage.md#the-linux-client) walks through each page and every `allmachine` command.
 
-To use a computer once without installing anything on it, **Clients → Linux → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
+To use a computer once without installing anything on it, **Clients → Linux** or **Windows → Temporary** gives one command that registers it for an hour or a few days: terminal, remote desktop and agent commands, no access to your dashboard or cloud desktops, and nothing left behind when it ends. See [a temporary machine](docs/usage.md#a-temporary-machine).
 
 ### Staying up to date
 

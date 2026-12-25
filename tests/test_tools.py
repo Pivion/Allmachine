@@ -84,6 +84,15 @@ class Published(unittest.TestCase):
             self.start()
         self.assertTrue((self.current / "allmachine/worker.py").is_file())
 
+    def test_somebody_who_holds_the_lock_does_not_stop_it_for_ever(self):
+        import fcntl
+
+        self.start()
+        with open(self.folder / "tools/.lock") as held, patch.object(tools, "WAIT", 0.3):
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaises(OSError):
+                tools.publish(dict(tools.collect(self.root), extra=b"x"), {}, self.folder)
+
     def test_the_image_has_the_same_files_in_other_places(self):
         image = self.root.parent / "image"
         shutil.copytree(self.root / "allmachine", image / "allmachine")

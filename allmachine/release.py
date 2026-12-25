@@ -6,7 +6,7 @@ same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
 """
 
-SERVER_VERSION = "0.51.1"
+SERVER_VERSION = "0.51.2"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -44,6 +44,17 @@ def running_version():
     return text or SERVER_VERSION
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.51.2",
+        (
+            "Security: a registered computer could delete the files that go with another computer's commands, though not read them. Only builds on the edge channel had this.",
+            "Security: a cloud desktop that may change anything on a TrueNAS could get passwords stored there by asking for them under another name. More fields are blanked too.",
+            "Security: a cloud desktop without permission to send messages could put a text of its own on your phone as the name of a failing command. At most 20 commands an hour are reported one by one now.",
+            "Security: cloud desktops can no longer use io_uring, which has had many flaws in the kernel. This needs the new desktop image.",
+            "Server updates says when running desktops use the allmachine command of a commit, and has a button to go back to the server's own.",
+            "allmachine -x alone shows the message for all agents. Until now it counted as seen without being shown.",
+        ),
+    ),
     (
         "0.51.1",
         (

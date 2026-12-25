@@ -818,6 +818,7 @@ class Runtime:
         self.term_thread = None
         self.work_options = None
         self.scratch = None
+        self.give_up = None
         self.terminal_status = "Off"
         self.worker_status = "Off"
         self.tunnels_status = "Off"
@@ -904,6 +905,7 @@ class Runtime:
             available_shares=self.folders.available,
             mount_share=self.folders.mount,
             scratch=self.scratch,
+            give_up=self.give_up,
         )
         self.worker_stop = threading.Event()
         self.worker_thread = threading.Thread(
@@ -1098,6 +1100,8 @@ class TemporaryRuntime(Runtime):
         self.expires = expires
         # Files that come with a command stay in the folder that is thrown away.
         self.scratch = str(Path.cwd())
+        # Set when its time is over: a running command does not outlast it.
+        self.give_up = threading.Event()
         self.folders = NoFolders()
         self.stop = threading.Event()
         self.worker_thread = None
@@ -1134,6 +1138,7 @@ class TemporaryRuntime(Runtime):
     def poll(self):
         if time.time() >= self.expires:
             self.ended = "The time set for this session is over."
+            self.give_up.set()
             self.stop.set()
             return
         try:
@@ -1144,6 +1149,7 @@ class TemporaryRuntime(Runtime):
             self.expires = min(self.expires, int(reply["expires"]))
         except PermissionError:
             self.ended = "The session was ended from the dashboard."
+            self.give_up.set()
             self.stop.set()
 
     def run(self):

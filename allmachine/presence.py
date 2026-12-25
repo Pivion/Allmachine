@@ -12,7 +12,9 @@ nothing: whoever wrote it decides what happens next.
 """
 
 import re
+import threading
 import time
+from collections import deque
 
 from starlette.exceptions import HTTPException
 
@@ -22,6 +24,8 @@ from .notes import NAME, clean
 WHY, MESSAGE = 200, 500  # characters
 ACTIVE = 3600  # seconds an agent is listed after its last command
 AGENTS = 200  # listed at most
+PLACE = 50  # of one desktop or computer
+RATE = 120  # commands remembered of one place in a minute
 LONGEST = 7 * 24 * 60  # minutes a message may stand
 # Tools of the desktop command that count as something an agent does.
 TOOLS = ("admin", "apis", "app", "home", "nas", "notes", "notify", "software", "tunnel", "vm")
@@ -51,6 +55,8 @@ class Presence:
         self.path = path
         self.project = project  # callable: a project's ID as it is kept, or ''
         self.now = now
+        self.recent = {}
+        self.lock = threading.Lock()  # for recent; requests run in threads
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_message(id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -95,20 +101,44 @@ class Presence:
 
     # What agents do
 
+    def busy(self, place):
+        """Whether one desktop or computer says hello more often than any agent does."""
+        now = self.now()
+        with self.lock:
+            times = self.recent.setdefault(place, deque())
+            while times and now - times[0] >= 60:
+                times.popleft()
+            if len(times) >= RATE:
+                return True
+            times.append(now)
+        return False
+
     def touch(self, db, who):
         """This agent is there, and is shown the message. Returns it."""
         message, now = self.current(db), int(self.now())
-        db.execute(
+        made = db.execute(
             "INSERT OR IGNORE INTO agent_presence(kind,origin,name,session,at,seen) VALUES(?,?,?,?,?,?)", (*who, now, now)
-        )
+        ).rowcount
         db.execute(
             f"UPDATE agent_presence SET seen=?, message=? WHERE {SAME}", (now, message["id"] if message else 0, *who)
         )
+        if made:
+            # Invented names must not push out the agents of other places.
+            db.execute(
+                "DELETE FROM agent_presence WHERE kind=? AND origin=? AND rowid NOT IN "
+                "(SELECT rowid FROM agent_presence WHERE kind=? AND origin=? ORDER BY seen DESC, rowid DESC LIMIT ?)",
+                (*who[:2], *who[:2], PLACE),
+            )
+            self.forget(db)
         return message
 
     def hello(self, body, kind, origin):
         """The start of any command: remember it and hand out the message."""
         who = identity(body, kind, origin)
+        if self.busy(who[:2]):
+            # The command goes on and gets the message. It is only not remembered.
+            with transaction(self.path) as db:
+                return dict(message=self.current(db), now=int(self.now()))
         with transaction(self.path) as db:
             message = self.touch(db, who)
             if "doing" in body:
@@ -151,8 +181,12 @@ class Presence:
             "AND p.origin=agent_ran.origin AND p.name=agent_ran.name AND p.session=agent_ran.session)"
         )
 
-    def overview(self, names=lambda kind, origin: origin):
-        """Everybody there, the one who did something last first, and the message."""
+    def overview(self, names=lambda kind, origin: origin, open_to=lambda kind, origin: True):
+        """Everybody there, the one who did something last first, and the message.
+
+        names: what a place is called. open_to: whether who asks may know of
+        it; of an agent in another one it is only said that it is there.
+        """
         with transaction(self.path) as db:
             self.forget(db)
             message = self.current(db)
@@ -165,6 +199,15 @@ class Presence:
                 jobs.setdefault(tuple(row[part] for part in WHO), []).append(dict(row))
         result = []
         for agent in agents:
+            if not open_to(agent["kind"], agent["origin"]):
+                result.append(
+                    dict(
+                        name=agent["name"], kind=agent["kind"], origin="", session="", origin_name="A private desktop",
+                        project="", doing="", running=[], last=None, seen=agent["seen"],
+                        told=bool(message and agent["message"] == message["id"]),
+                    )
+                )  # fmt: skip
+                continue
             mine = jobs.get(tuple(agent[part] for part in WHO), [])
             work = [
                 dict(

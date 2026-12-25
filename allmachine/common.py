@@ -74,6 +74,17 @@ def web_url(value, *, demo=False, origin=False, lan=False):
     return value.rstrip("/")
 
 
+def printable(value):
+    """Text from another system without what could take over a terminal."""
+    if isinstance(value, str):
+        return "".join(c for c in value if c.isprintable())
+    if isinstance(value, dict):
+        return {printable(key): printable(one) for key, one in value.items()}
+    if isinstance(value, list):
+        return [printable(one) for one in value]
+    return value
+
+
 def label(name):
     return (
         isinstance(name, str)

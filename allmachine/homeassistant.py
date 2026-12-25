@@ -25,6 +25,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .common import printable
+
 LEVELS = ("read", "switch", "setup")
 # What the setup level changes with a copy of the version before.
 KINDS = ("automation", "script", "scene")
@@ -219,10 +221,10 @@ def shown(entity):
     details = entity.get("attributes") or {}
     result = dict(
         device=entity["entity_id"],
-        name=str(details.get("friendly_name") or entity["entity_id"])[:200],
-        state=str(entity.get("state"))[:255],
+        name=printable(str(details.get("friendly_name") or entity["entity_id"]))[:200],
+        state=printable(str(entity.get("state")))[:255],
     )
-    kept = {name: details[name] for name in SHOWN if details.get(name) is not None}
+    kept = {name: printable(details[name]) for name in SHOWN if details.get(name) is not None}
     if len(json.dumps(kept)) <= 8000:
         result.update(kept)
     return result
@@ -332,7 +334,8 @@ class Home:
                     return True
         return False
 
-    def configure(self, body, desktops=()):
+    def configure(self, body, desktops=(), sure=True):
+        """Save the settings. sure: a person confirmed that somebody may do more."""
         url, token = address(body.get("url")), body.get("token") or ""
         if not token:
             # The stored one was given for the stored address, and goes to no other.
@@ -353,6 +356,13 @@ class Home:
         except (KeyError, TypeError):
             raise ValueError("The address answered, but not like Home Assistant.") from None
         with self.lock:
+            if not sure and self.raises(body):
+                # While it was asked, somebody took back what this would give again.
+                raise PermissionError()
+            if "devices" not in body:
+                devices = self.saved.get("devices", {})
+            if "desktops" not in body:
+                chosen = self.saved.get("desktops", {})
             self.save(dict(url=url, token=token, name=name, devices=devices, desktops=chosen))
             self.error = ""
         return self.public()
@@ -397,8 +407,8 @@ class Home:
         found = [
             dict(
                 device=entity["entity_id"],
-                name=str((entity.get("attributes") or {}).get("friendly_name") or entity["entity_id"])[:200],
-                state=str(entity.get("state"))[:60],
+                name=printable(str((entity.get("attributes") or {}).get("friendly_name") or entity["entity_id"]))[:200],
+                state=printable(str(entity.get("state")))[:60],
                 switch=entity["entity_id"].split(".")[0] in ACTIONS,
                 risk=risky(entity["entity_id"], entity.get("attributes")),
             )

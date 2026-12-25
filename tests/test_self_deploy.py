@@ -139,6 +139,14 @@ class ManagerSide(unittest.TestCase):
             ["/opt/allmachine/workspace", "/run/allmachine-desktops", "/storage/nas"],
         )
         self.assertEqual(created["HostConfig"]["NetworkMode"], "none")
+        # Not even where the release folder lies beside the source.
+        inside = dict(ME, Id="new", Config=dict(ME["Config"], Labels={WORKDIR: "/storage/nas/release"}))
+        from deploy.container import manager
+
+        server["Mounts"][0]["RW"] = True
+        made = manager.tools_only(deployment("sample", "image", server, inside, COMMIT, SETTINGS, "bus"), server)
+        self.assertNotIn("/storage/nas/release", [m["Target"] for m in made["HostConfig"]["Mounts"]])
+        self.assertTrue(all(m.get("ReadOnly") for m in made["HostConfig"]["Mounts"] if m["Target"].startswith("/storage")))
         self.assertIn("DEPLOY_TOOLS=1", created["Env"])
         self.assertNotIn("DEPLOY_SINGLE=1", created["Env"])
         with self.assertRaises(ValueError):

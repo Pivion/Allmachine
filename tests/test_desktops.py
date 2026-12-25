@@ -1264,10 +1264,10 @@ class DesktopIntegration(unittest.TestCase):
                 self.assertEqual(self.control(key, op="deploy-history")["data"], [])
                 self.control(key, op="deploy", commit=commit)
                 # The manager is told who asked, by name.
-                self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev"))
+                self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev (cloud desktop)"))
             deploys.seed(Path(tmp), Path(tmp) / "backups")
             (entry,) = self.control(key, op="deploy-history")["data"]
-            self.assertEqual((entry["state"], entry["by"]), ("unknown", "Dev"))
+            self.assertEqual((entry["state"], entry["by"]), ("unknown", "Dev (cloud desktop)"))
             self.assertEqual(self.c.get("/api/deployments").json(), [entry])
             self.assertEqual(self.op.get("/api/deployments").status_code, 403)
 
@@ -1290,7 +1290,7 @@ class DesktopIntegration(unittest.TestCase):
                 db.execute("INSERT INTO jobs(machine,project,task,status,created,updated) VALUES('m','','t','running',0,0)")
             self.assertEqual(self.control(key, op="deploy", commit=commit)["status"], 409)
             self.assertEqual(self.control(key, op="deploy", commit=commit, tools=True)["status"], 200)
-            self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev", tools=True))
+            self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev (cloud desktop)", tools=True))
             self.assertEqual(self.control(key, op="tools")["data"], dict(version="1"))
             back.assert_not_called()
             self.control(key, op="tools", server=True)

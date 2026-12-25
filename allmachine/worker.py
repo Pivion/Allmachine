@@ -488,6 +488,12 @@ def ago(now, then):
     )  # fmt: skip
 
 
+def agent_told(reply, err):
+    message = reply.get("message")
+    if message:
+        err(f"Message for every agent, from {message['author']}, {ago(reply['now'], message['time'])}: {message['text']}")
+
+
 def agent_hello(ask, err, tool="", why="", environment=None):
     """Said at the start of every command: shows the message for all agents.
 
@@ -497,18 +503,16 @@ def agent_hello(ask, err, tool="", why="", environment=None):
     if tool:
         body.update(tool=tool, why=why)
     try:
-        reply = ask(body)
-        message = reply.get("message")
-        if message:
-            err(f"Message for every agent, from {message['author']}, {ago(reply['now'], message['time'])}: {message['text']}")
+        agent_told(ask(body), err)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
 
 
-def agent_doing(text, ask, out=print, folder=None, environment=None):
+def agent_doing(text, ask, err, out=print, folder=None, environment=None):
     """allmachine -x "WHAT" without a command."""
     found = notes_place(ask(dict(op="projects"))["projects"], Path(folder or Path.cwd()))[0]
-    ask(dict(agent_who(environment), op="hello", doing=text, project=found or ""))
+    # It counts as having seen the message, so it has to show it.
+    agent_told(ask(dict(agent_who(environment), op="hello", doing=text, project=found or "")), err)
     out("The others see it in allmachine agents until you say something else." if text.strip() else "Cleared.")
     return 0
 
@@ -877,6 +881,10 @@ def serve(config, *, demo=False, stop=None, notify=None):
             notify(text)
 
     while not stop.is_set() or jobs:
+        if config.get("give_up") and config["give_up"].is_set():
+            # The time of a temporary machine is over: its commands end with it.
+            for job in jobs.values():
+                job.cancel.set()
         try:
             names = projects(config, demo=demo) if config.get("root") else {}
             offered = {p: [] for p in names}

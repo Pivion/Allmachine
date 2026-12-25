@@ -761,6 +761,10 @@ function drawUpdates(){
     :"";
   $("#updateWhy").textContent=why;
   $("#updateWhy").hidden=!why;
+  // A Development desktop can publish the command alone. It outlasts that level.
+  const command=update.command;
+  $("#updateCommand").hidden=!command;
+  if(command)$("#updateCommandSaid").textContent="Cloud desktops run the allmachine command of commit "+String(command.commit||"").slice(0,7)+(command.by?", published by "+command.by:"")+", not the one of this server version.";
   $("#updateInstall").hidden=!found||working;
   $("#updateInstall").disabled=!!why;
   $("#updateInstall").textContent=found?"Install "+found.version:"Install";
@@ -783,6 +787,7 @@ function showUpdates(){
   if(!adminData.server_update.checked)updateAction({op:"check"});
 }
 $("#updateClose").onclick=()=>$("#updateDialog").close();
+$("#updateCommandBack").onclick=()=>updateAction({op:"command"});
 $("#updateCheck").onclick=()=>updateAction({op:"check"});
 $("#updateChannel").onchange=()=>updateAction({op:"channel",channel:$("#updateChannel").value});
 $("#updateInstall").onclick=async()=>{

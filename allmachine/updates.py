@@ -15,9 +15,17 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.30.0"
+VERSION = "0.30.1"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.30.1",
+        (
+            "Security: when the time of a temporary machine is over, or it is ended from the dashboard, a command that still runs there is ended too.",
+            "allmachine -x alone shows the message for all agents.",
+            "On Windows another account of the same computer could stop the allmachine command from reaching the client.",
+        ),
+    ),
     (
         "0.30.0",
         (

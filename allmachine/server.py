@@ -28,7 +28,7 @@ from starlette.responses import (
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
-from . import agent, registry, windows_setup
+from . import agent, registry, tools, windows_setup
 from .accounts import (
     CONFIRM,
     LAUNCHER_PREFIX,
@@ -307,7 +307,7 @@ class Queue:
                         "UPDATE agent_jobs SET exit_code=? WHERE id=?",
                         (report["exit_code"], report["id"]),
                     )
-                if report["status"] != "running":
+                if updated.rowcount and report["status"] != "running":
                     self.agents.files.end(report["id"])
                 if updated.rowcount and "stop_job" in self.agents.handle_stop(db, report):
                     stops.append(report["id"])
@@ -432,6 +432,11 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         known = queue.machines if kind == "machine" else managed.items if managed else {}
         return known.get(origin, {}).get("name", origin)
 
+    def shared_place(kind, origin):
+        """Whether everybody may know of a place: a desktop can be for administrators only."""
+        item = managed.items.get(origin) if managed and kind == "desktop" else None
+        return item is None or item["access"] == "shared"
+
     presence = queue.presence = Presence(db_path, known_project)
 
     def agents_there(body, kind, origin):
@@ -439,7 +444,9 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         if body.get("op") == "hello":
             return presence.hello(body, kind, origin)
         if body.get("op") == "list":
-            return presence.overview(named)
+            return presence.overview(
+                named, lambda *place: place == (kind, origin) or shared_place(*place)
+            )
         if body.get("op") == "projects":
             return dict(projects=notes.projects())
         raise HTTPException(400, "Unknown request for agents.")
@@ -661,6 +668,9 @@ rm -f "$f"
                 releases.check()
             elif op == "check":
                 releases.check()
+            elif op == "command":
+                # Running desktops go back from the command of a commit to the server's.
+                tools.back()
             elif op == "install":
                 if not host_abilities().get("update"):
                     raise ValueError(
@@ -675,7 +685,11 @@ rm -f "$f"
                 raise ValueError("Invalid update action.")
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return releases.describe(host_abilities(), customized)
+        return updates_state()
+
+    def updates_state():
+        """The server's version and updates, and a command published from a commit."""
+        return dict(releases.describe(host_abilities(), customized), command=tools.read().get("about"))
 
     # Every installation runs the same image, so a published one always fits.
     customized = False
@@ -1145,7 +1159,9 @@ rm -f "$f"
                         can_download=sites.permits("client_access", user),
                         windows_setup=windows_setup.size(),
                         nas=nas.card() if admin and nas else None,
-                        agents=await run_in_threadpool(presence.overview, named)
+                        agents=await run_in_threadpool(
+                            presence.overview, named, (lambda *place: True) if admin else shared_place
+                        )
                         if not demo and sites.permits("command_access", user)
                         else None,
                         can_notes=bool(admin and not demo and notes.enabled()),
@@ -1215,7 +1231,7 @@ rm -f "$f"
                         if admin and managed
                         else {},
                         server_update=await run_in_threadpool(
-                            lambda: releases.describe(host_abilities(), customized)
+                            updates_state
                         )
                         if admin and releases
                         else None,
@@ -1683,7 +1699,8 @@ rm -f "$f"
                 if op == "probe":
                     return JSONResponse(await run_in_threadpool(nas.probe, body))
                 if op == "configure":
-                    if nas.raises(body):
+                    more = nas.raises(body)
+                    if more:
                         await run_in_threadpool(
                             accounts.confirm, user, body.get("authorize"), source
                         )
@@ -1691,9 +1708,11 @@ rm -f "$f"
                         key for key, item in (managed.items if managed else {}).items()
                         if not item.get("deleted")
                     }  # fmt: skip
-                    return JSONResponse(await run_in_threadpool(nas.configure, body, known))
+                    return JSONResponse(await run_in_threadpool(nas.configure, body, known, more))
                 if op == "disconnect":
                     return JSONResponse(await run_in_threadpool(nas.disconnect))
+            except PermissionError:
+                raise HTTPException(428, CONFIRM) from None
             except (ValueError, NasRefused) as exc:
                 raise HTTPException(400, str(exc)) from exc
             raise HTTPException(400, "Choose a valid action.")
@@ -1706,7 +1725,8 @@ rm -f "$f"
             op = body.get("op")
             try:
                 if op == "configure":
-                    if home.raises(body):
+                    more = home.raises(body)
+                    if more:
                         await run_in_threadpool(
                             accounts.confirm, user, body.get("authorize"), source
                         )
@@ -1714,11 +1734,13 @@ rm -f "$f"
                         key for key, item in (managed.items if managed else {}).items()
                         if not item.get("deleted")
                     }  # fmt: skip
-                    return JSONResponse(await run_in_threadpool(home.configure, body, known))
+                    return JSONResponse(await run_in_threadpool(home.configure, body, known, more))
                 if op == "disconnect":
                     return JSONResponse(await run_in_threadpool(home.disconnect))
                 if op == "devices":
                     return JSONResponse(await run_in_threadpool(home.everything))
+            except PermissionError:
+                raise HTTPException(428, CONFIRM) from None
             except (ValueError, HomeRefused) as exc:
                 raise HTTPException(400, str(exc)) from exc
             raise HTTPException(400, "Choose a valid action.")

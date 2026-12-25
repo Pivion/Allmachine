@@ -2245,16 +2245,20 @@ AGENT_COMMANDS = ("notes", "agents", "-x", "--explain")
 def agent_command(argv, machine):
     """allmachine notes, agents and -x, each after the message for all agents."""
     ask, why = machine_ask(machine, "agents-machine", "agents"), ""
+
+    def err(line):
+        print(line, file=sys.stderr, flush=True)
+
     if argv[0] in ("-x", "--explain"):
         if len(argv) < 2:
             raise ValueError('Say what you are doing: allmachine -x "WHAT"')
         why, argv = argv[1], argv[2:]
         if not argv:
-            return worker.agent_doing(why, ask)
+            return worker.agent_doing(why, ask, err)
     if argv[0] not in ("notes", "agents"):
         raise ValueError("On a registered computer, -x stands alone or before notes.")
     if machine and machine.get("token"):
-        worker.agent_hello(ask, lambda line: print(line, file=sys.stderr, flush=True), "notes" if argv[0] == "notes" else "", why)
+        worker.agent_hello(ask, err, "notes" if argv[0] == "notes" else "", why)
     if argv[0] == "notes":
         return notes_command(argv[1:], machine)
     return worker.agents_cli(argv[1:], ask)

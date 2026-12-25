@@ -21,6 +21,7 @@ EACH = 200 * 1024 * 1024  # bytes of one file
 OWN = 400 * 1024 * 1024  # bytes one app, or all desktops together, may have here
 ALL = 1024 * 1024 * 1024
 MANY = 16  # files with one command, each way
+FILES = 64  # files one owner may have here, however small
 SPARE = 512 * 1024 * 1024  # bytes that stay free on the disk
 KEEP = 3600
 
@@ -57,15 +58,20 @@ class JobFiles:
                 ):
                     del self.jobs[job]
 
-    def add(self, owner, data, key=None, at=None):
-        """One piece of a file: the first makes it, the others name it and go to its end."""
+    def add(self, owner, data, key=None, at=None, quota=None):
+        """One piece of a file: the first makes it, the others name it and go to its end.
+
+        quota: whose allowance it takes, if not the owner's. What a computer
+        brings back takes its own, so that it cannot use up everybody else's.
+        """
+        quota = quota or owner
         if not isinstance(data, bytes) or len(data) > 2 * PIECE:
             raise ValueError("Send a file in pieces of at most 1 MB.")
         with self.lock:
             self.sweep()
             if key is None:
                 key = "f" + secrets.token_hex(16)
-                item = dict(owner=owner, size=0, used=time.monotonic(), done=False)
+                item = dict(owner=owner, quota=quota, size=0, used=time.monotonic(), done=False)
             else:
                 item = self.files.get(key) if isinstance(key, str) else None
                 if not item or item["owner"] != owner or item["done"]:
@@ -75,7 +81,9 @@ class JobFiles:
                 if at + len(data) == item["size"]:
                     return dict(file=key, size=item["size"])
                 raise ValueError("A piece of the file is missing.")
-            mine = sum(f["size"] for f in self.files.values() if f["owner"] == owner)
+            if key not in self.files and sum(f["quota"] == quota for f in self.files.values()) >= FILES:
+                raise Full("Too many files are on their way. Try again later.")
+            mine = sum(f["size"] for f in self.files.values() if f["quota"] == quota)
             every = sum(f["size"] for f in self.files.values())
             if item["size"] + len(data) > EACH:
                 raise ValueError(f"A file can have at most {EACH // 1024 ** 2} MB.")
@@ -194,7 +202,7 @@ class JobFiles:
                 return
             if not key and at:
                 raise ValueError("A piece of the file is missing.")
-            key = self.add(item["owner"], data, key, at)["file"]
+            key = self.add(item["owner"], data, key, at, "computer " + machine)["file"]
             item["back"][name] = key
             self.files[key]["done"] = last
 

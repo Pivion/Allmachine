@@ -128,6 +128,31 @@ class Kept(unittest.TestCase):
         with transaction(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_ran").fetchone()[0], 0)
 
+    def test_one_place_cannot_crowd_out_the_others_or_fill_the_server(self):
+        self.hello(ONE)
+        self.p.tell(dict(op="message", text="Save everything"), "Ana")
+        for n in range(400):
+            said = self.hello({"as": "x", "session": f"{n:x}"}, "machine", "pc")
+            # Over the limit nothing is kept, and the message is given all the same.
+            self.assertEqual(said["message"]["text"], "Save everything")
+        with transaction(self.path) as db:
+            count = db.execute("SELECT count(*) FROM agent_presence").fetchone()[0]
+        self.assertLessEqual(count, presence.PLACE + 1)
+        self.assertIn("claude", [a["name"] for a in self.agents()])
+        # Nobody has to look for old ones to go.
+        self.time += presence.ACTIVE + 1
+        self.hello(TWO)
+        with transaction(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_presence").fetchone()[0], 1)
+
+    def test_a_private_desktop_is_not_named_to_others(self):
+        self.hello(dict(ONE, doing="secret plan", project="Game"), origin="hidden")
+        self.hello(TWO)
+        seen = self.p.overview(lambda kind, origin: "Name of " + origin, lambda kind, origin: origin != "hidden")
+        self.assertNotIn("hidden", str(seen))
+        self.assertNotIn("secret plan", str(seen))
+        self.assertEqual(sorted(a["origin_name"] for a in seen["agents"]), ["A private desktop", "Name of main"])
+
     def test_there_is_an_end_to_how_many_are_kept(self):
         with patch.object(presence, "AGENTS", 3):
             for n in range(6):
@@ -293,6 +318,11 @@ class Desktop(unittest.TestCase):
         self.assertIn('last: allmachine nas, just now · "making room"', out)
         self.assertNotIn("secret-name", out)
         self.assertIn("The others see it", self.call("-x", "rewriting the docs")[0])
+        # It counts as having seen the message, so it shows it.
+        self.post(dict(op="message", text="Save everything"))
+        self.assertIn("Save everything", self.call("-x", "rewriting the docs")[1])
+        self.assertTrue(self.c.get("/api/state").json()["agents"]["agents"][0]["told"])
+        self.post(dict(op="clear"))
         self.assertIn('"rewriting the docs"', self.call("agents")[0])
         self.assertIn("Cleared", self.call("-x", "")[0])
         self.assertNotIn("rewriting", self.call("agents")[0])
@@ -336,7 +366,7 @@ class Computer(unittest.TestCase):
         self.assertIn('last: allmachine notes, just now · "looking for a trap"', out)
         # Without the notes, who is there is still known.
         self.q.sites.general["notes_enabled"] = False
-        self.call("-x", "drawing")
+        self.assertIn("Save everything", self.call("-x", "drawing")[1])
         self.assertIn('"drawing"', self.call("agents")[0])
         for wrong in (["-x"], ["-x", "why", "status"]):
             with self.assertRaises(ValueError):
@@ -353,7 +383,7 @@ class Levels(test_desktops.DesktopIntegration):
         self.give(key, "admin", "Dev")
         self.assertEqual(self.control(key, **asked)["status"], 403)
         self.give(key, "development", "Dev")
-        self.assertEqual(self.control(key, **asked)["data"]["message"]["author"], "Dev")
+        self.assertEqual(self.control(key, **asked)["data"]["message"]["author"], "Dev (cloud desktop)")
 
 
 for name in dir(test_desktops.DesktopIntegration):

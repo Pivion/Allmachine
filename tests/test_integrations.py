@@ -232,10 +232,12 @@ class IntegrationTests(unittest.TestCase):
             run.poll()
         self.assertTrue(run.stop.is_set())
         self.assertIn("dashboard", run.ended)
+        self.assertTrue(run.give_up.is_set())
         late = headless.TemporaryRuntime(machine, time.time() - 1)
         late.poll()
         self.assertTrue(late.stop.is_set())
         self.assertIn("time", late.ended)
+        self.assertTrue(late.give_up.is_set())
         self.assertEqual(late.folders.available(), [])
 
     def test_windows_gets_a_powershell_installer_with_the_same_guarantees(self):

@@ -306,7 +306,13 @@ def tools_only(payload, server):
     if place is None or place["Type"] not in ("volume", "bind"):
         raise ValueError("Shared workspace volume missing.")
     mounts = payload["HostConfig"]["Mounts"]
-    keep = [m for m in mounts if m["Target"].startswith("/storage/") or m["Target"] == "/run/allmachine-desktops"]
+    # The source is the storage that is only read. A release folder can lie
+    # under /storage too, at the same path as on the host.
+    keep = [
+        m
+        for m in mounts
+        if m["Target"].startswith("/storage/") and m.get("ReadOnly") or m["Target"] == "/run/allmachine-desktops"
+    ]
     keep.append(
         volume(place["Name"], WORKSPACE, NoCopy=True)
         if place["Type"] == "volume"

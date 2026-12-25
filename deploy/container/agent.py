@@ -144,16 +144,20 @@ def begin():
     """
     refresh_guide()
     why, words = "", sys.argv[1:]
+
+    def err(line):
+        print(line, file=sys.stderr, flush=True)
+
     if words[:1] in (["-x"], ["--explain"]):
         if len(words) < 2:
             raise SystemExit('Say what you are doing: allmachine -x "WHAT"')
         why, words = words[1], words[2:]
         sys.argv = [sys.argv[0], *words]
         if not words:
-            raise SystemExit(library().agent_doing(why, agents))
+            raise SystemExit(library().agent_doing(why, agents, err))
     if words and not words[0].startswith("-"):
         library().agent_hello(
-            agents, lambda line: print(line, file=sys.stderr, flush=True),
+            agents, err,
             words[0] if words[0] in TOOLS else "", why,
         )  # fmt: skip
     return why
@@ -221,7 +225,7 @@ def main():
         "vm", help="Virtual machines and containers on Proxmox, if this desktop may"
     )
     commands.add_parser(
-        "notes", help="Share notes and what you are doing with the other agents"
+        "notes", help="Share notes with the other agents"
     )
     commands.add_parser(
         "nas", help="Health, space and snapshots of the user's TrueNAS, if this desktop may"

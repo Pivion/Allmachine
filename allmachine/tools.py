@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -31,6 +32,7 @@ FILES = (
     "deploy/container/allmachine/SKILL.md",
     *(f"allmachine/{name}.py" for name in LIBRARY),
 )
+WAIT = 20  # seconds for the other side to be done writing
 KEEP = 4  # versions, so that a command that runs keeps its files
 
 
@@ -63,17 +65,22 @@ def read(folder=WORKSPACE):
 
 
 @contextmanager
-def changing(folder, owner):
-    """The state, to change in place. The dashboard and a deployment both write."""
+def changing(folder):
+    """The state, to change in place. The dashboard and a deployment both write, as one account."""
     tools = Path(folder) / "tools"
     tools.mkdir(exist_ok=True)
     tools.chmod(0o755)
     fd = os.open(tools / ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     try:
-        if owner:
-            os.fchown(fd, *owner)
-            os.chown(tools, *owner)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        until = time.monotonic() + WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.2)
         state = read(folder)
         yield tools, state
         link = tools / ".current"
@@ -84,9 +91,6 @@ def changing(folder, owner):
         temp.write_text(json.dumps(state))
         temp.chmod(0o644)
         temp.replace(tools / "state.json")
-        if owner:
-            for path in (tools / "current", tools / "state.json"):
-                os.chown(path, *owner, follow_symlinks=False)
         used = {state["current"], state.get("server")}
         others = [p for p in tools.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in used]
         others.sort(key=lambda p: p.stat().st_mtime, reverse=True)
@@ -96,7 +100,7 @@ def changing(folder, owner):
         os.close(fd)
 
 
-def place(tools, files, owner):
+def place(tools, files):
     """Write a version into its folder, complete or not at all. Returns its name."""
     name = number(files)
     if (tools / name).is_dir():
@@ -112,8 +116,6 @@ def place(tools, files, owner):
         compileall.compile_dir(temp / "allmachine", quiet=2, stripdir=str(temp))
         for path in (temp, *temp.rglob("*")):
             path.chmod(0o755 if path.is_dir() else 0o644)
-            if owner:
-                os.chown(path, *owner)
         temp.rename(tools / name)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
@@ -121,10 +123,10 @@ def place(tools, files, owner):
     return name
 
 
-def publish(files, about, folder=WORKSPACE, owner=None):
+def publish(files, about, folder=WORKSPACE):
     """Let running desktops use these files, such as those of a commit."""
-    with changing(folder, owner) as (tools, state):
-        state["current"] = place(tools, files, owner)
+    with changing(folder) as (tools, state):
+        state["current"] = place(tools, files)
         state["about"] = dict(about, time=int(time.time()))
 
 
@@ -135,8 +137,8 @@ def start(version, folder=WORKSPACE, root=None):
     if state.get("server") == number(files) and (Path(folder) / "tools/current/allmachine").is_dir():
         # Only restarted. What was published from a commit stays.
         return False
-    with changing(folder, None) as (tools, state):
-        state["server"] = state["current"] = place(tools, files, None)
+    with changing(folder) as (tools, state):
+        state["server"] = state["current"] = place(tools, files)
         state["version"] = version
         state["about"] = None
     return True
@@ -146,5 +148,10 @@ def back(folder=WORKSPACE):
     """Use the server's own version again."""
     if not read(folder).get("server"):
         raise ValueError("The server has not published a version of its own yet.")
-    with changing(folder, None) as (_, state):
+    with changing(folder) as (_, state):
         state["current"], state["about"] = state["server"], None
+
+
+if __name__ == "__main__":
+    # From the container that publishes the command of a commit, see self_deploy.py.
+    publish(collect(sys.argv[1]), json.load(sys.stdin), sys.argv[2])

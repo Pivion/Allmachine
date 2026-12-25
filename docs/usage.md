@@ -11,7 +11,7 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 ## The dashboard
 
-Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, **Agents** shows who is at work (see [Agents](#agents-what-they-do-and-a-message-for-all-of-them)), and **Active jobs** appears while something runs. **Arrange**, at the top right of the server panel, changes the order of the sections: drag them, or move them with the arrows. The order belongs to your account and is the same in every browser you sign in with; **Usual order** brings back the first one. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
+Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, **Storage** shows the pools of a connected TrueNAS to administrators, **Agents** shows who is at work (see [Agents](#agents-what-they-do-and-a-message-for-all-of-them)), and **Active jobs** appears while something runs. **Arrange**, at the top right of the server panel, changes the order of the sections: drag them, or move them with the arrows. The order belongs to your account and is the same in every browser you sign in with; **Usual order** brings back the first one. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
 
 ![Dashboard home with the server panel, cloud desktops, machines and projects](images/dashboard-home.jpg)
 
@@ -30,7 +30,7 @@ The **⋯** button on a card opens its menu:
 
 Where an administrator has chosen a level under **Edit → Allmachine control from inside this desktop**, that cloud desktop can manage Allmachine with `allmachine admin`: `allmachine admin status` gives an overview, `allmachine admin level` says what is allowed, `allmachine admin desktop restart NAME` acts on a cloud desktop, `allmachine admin machine NAME` shows or changes a computer's settings, and `allmachine admin settings` the server's general ones. The Development level adds `allmachine admin web`, which prints a single-use link that signs the desktop's browser in to the dashboard. See the [deployment guide](../deploy/README.md#allmachine-control-from-a-cloud-desktop) for the levels.
 
-The `allmachine` command and the guide for agents come from the server, so a running desktop has the new ones as soon as the server is updated. A desktop made before server 0.51.0 has to be recreated once for that, and one with a separate home keeps the command of its image. A guide you changed yourself is left alone: that is one without the file `.allmachine-managed` beside it.
+The `allmachine` command and the guide for agents come from the server, so a running desktop has the new ones as soon as the server is updated. The Software app, `allmachine software` and **Guide for any agent** in the Allmachine window stay those of the image. A desktop made before server 0.51.0 has to be recreated once for that, and one with a separate home keeps the command of its image. A guide you changed yourself is left alone: that is one without the file `.allmachine-managed` beside it.
 
 Administrators see **Server updates** in the panel at the top of the home page: it checks the stable or edge channel for a newer published release and lists its notes. Where the host set `SELF_UPDATE=1`, the same panel installs it with one button; otherwise update on the host with `docker compose pull` and `docker compose up -d`. See the [deployment guide](../deploy/README.md#updating-the-server-from-the-dashboard).
 
@@ -58,7 +58,7 @@ Each card is a registered computer. The server itself is not listed here; the pa
 
 Machines are not added here. Open **Clients**, choose the **Linux** or **Windows** tab, then **Desktop** for a computer with a screen or, on Linux, **Headless** for a server, and run the install command on the computer. For Windows there is also an installer to download. The command works once, within 10 minutes, while you stay signed in. With **Register and start this machine during installation** ticked it also registers the computer. Otherwise register it under **Preferences → Registration** in its client.
 
-The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program), the remote terminal (a PowerShell session in the browser), remote desktop, connecting and sharing folders, port tunnels and start at sign-in. A connected folder appears as a drive, named after the folder, taking the last free letter. That needs WinFsp and SSHFS-Win, which **Folders → Check connection tools** installs with `winget`; WinFsp is a file system driver, so Windows asks for an administrator's approval once. A folder on the Windows PC can be shared the same way as on Linux, with **Add local folder** and **Share folder**: it has to be on a local disk and outside system, program and settings folders. Links and junctions inside it are neither shown nor followed, and a file that also has a name outside the folder is left out. Approved parents, remote configuration and remote updates work as on Linux. In a terminal on the Windows PC, `allmachine status`, `start`, `show`, `restart`, `quit` and `update` talk to the running client, and `allmachine notes` works as on Linux; the fuller command set of the Linux client is not there yet. For remote desktop the Windows client serves the screen itself, so there is no screen server to install. It shows the main display of the signed-in session; the sign-in screen and administrator approval prompts are outside what it can show. The client installs for one Windows user, without administrator rights, into `%LOCALAPPDATA%\Allmachine`, and keeps settings in `%APPDATA%\Allmachine`.
+The Windows client is new and does part of what the Linux client does: its window and tray, registration, agent commands (run as your Windows user, through PowerShell or any program), the remote terminal (a PowerShell session in the browser), remote desktop, connecting and sharing folders, port tunnels and start at sign-in. A connected folder appears as a drive, named after the folder, taking the last free letter. That needs WinFsp and SSHFS-Win, which **Folders → Check connection tools** installs with `winget`; WinFsp is a file system driver, so Windows asks for an administrator's approval once. A folder on the Windows PC can be shared the same way as on Linux, with **Add local folder** and **Share folder**: it has to be on a local disk and outside system, program and settings folders. Links and junctions inside it are neither shown nor followed, and a file that also has a name outside the folder is left out. Approved parents, remote configuration and remote updates work as on Linux. In a terminal on the Windows PC, `allmachine status`, `start`, `show`, `restart`, `quit` and `update` talk to the running client, and `allmachine notes`, `allmachine agents` and `allmachine -x` work as on Linux; the fuller command set of the Linux client is not there yet. For remote desktop the Windows client serves the screen itself, so there is no screen server to install. It shows the main display of the signed-in session; the sign-in screen and administrator approval prompts are outside what it can show. The client installs for one Windows user, without administrator rights, into `%LOCALAPPDATA%\Allmachine`, and keeps settings in `%APPDATA%\Allmachine`.
 
 - **Download installer (.exe)** is one file with all it needs, made for your server. Open it and choose **Install**. It replaces an older client and keeps its settings. Afterwards sign in and register the PC under **Preferences → Registration**. The file is not signed, so Windows may say that it does not know the publisher: choose **More info**, then **Run anyway**. Remove Allmachine under **Settings → Apps → Installed apps** in Windows. Your settings stay unless you tick their removal.
 - **Copy install command** does the same in PowerShell, and can register the PC on the way. Where this server has no Windows runtime recorded, it needs Python 3.11 or newer and fetches Python 3.12 with `winget` if there is none.
@@ -73,7 +73,7 @@ Whoever runs that line in a terminal on the computer, on Windows in a PowerShell
 - **No way into Allmachine.** The computer gets a machine key, not an account: it cannot open the dashboard, cloud desktops, projects or other machines. It shares and mounts no folders.
 - **On Windows it needs nothing.** It fetches about 60 MB into its temporary folder, or uses Python 3.11 or newer if the computer has it and the download fails. Programs that were started through it end with it.
 - **On Linux it needs Python 3.11 or newer.** The remote terminal also needs Python's `venv` and `pip`, to fetch its two packages into the temporary folder. Remote desktop needs a TigerVNC screen server: one already on the computer, or the one that can be fetched for Ubuntu and Pop!_OS on Wayland and for COSMIC. A service that cannot be had this way is left out and the terminal says so; the rest still runs.
-- **Send the command privately.** Until it is used, anyone who runs it registers their computer under that name. It gives the server's operators the Linux account it is run as, for as long as it lasts.
+- **Send the command privately.** Until it is used, anyone who runs it registers their computer under that name. It gives the server's operators the account it is run as, for as long as it lasts.
 
 ### Projects
 
@@ -88,7 +88,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 **Settings** holds web access, general permissions, storage, users, this browser's connection route, graphics, Docker host settings, integrations with Proxmox, Gotify, Home Assistant and TrueNAS, experimental features, and your account. Desktops and machines are managed from their cards on the home page.
 
-**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. An agent publishes one with `allmachine app`, and administrators see it on the home page under **Cloud apps**. A new app does not run until you choose **Review**, decide what it may use and start it. A later version that asks for more waits for you again. Opening an app in the browser needs [an address for apps](../deploy/README.md#addresses-for-cloud-apps). Agents call the functions an app offers with `allmachine apis`. Switching cloud apps off stops all of them.
+**Settings → Experimental features** has what is not finished yet. It is off until an administrator switches it on, and can change or go away. [**Notes**](#notes) and **Cloud apps** are there. For cloud apps, switch them on and tick the cloud desktops whose agents may publish small web apps. An agent publishes one with `allmachine app`, and administrators see it on the home page under **Cloud apps**. A new app does not run until you choose **Review**, decide what it may use and start it. A later version waits for you again if it asks for more, or if you allowed the app something marked high risk. **Auto update** in the menu of its card lets those versions in by themselves; one that asks for more still waits. Opening an app in the browser needs [an address for apps](../deploy/README.md#addresses-for-cloud-apps). Agents call the functions an app offers with `allmachine apis`. Switching cloud apps off stops all of them.
 
 ## The Linux client
 
@@ -146,7 +146,7 @@ On a graphical install, `restart` and `quit` accept `--yes` to skip the confirma
 | `allmachine set SETTING VALUE` | Change one setting, for example `allmachine set commands on` or `allmachine set timeout 0`. |
 | `allmachine terminal-sudo enable\|disable\|status` | Headless only. Allow the account's normal sudo rules in the remote terminal. |
 
-Settings for `set`: `commands`, `timeout`, `terminal`, `tunnels`, `metrics`, `autostart`, `remote_config`, `remote_updates`, plus `folders` and `desktop` on a graphical install and `terminal_sudo` on a headless one. A graphical install asks you to type `yes` for every change, a headless one when you enable access.
+Settings for `set`: `commands`, `timeout`, `terminal`, `tunnels`, `metrics`, `autostart`, `remote_config`, `remote_updates`, plus `folders` and `desktop` on a graphical install and `terminal_sudo` on a headless one. A graphical install asks you to type `yes` for every change, a headless one when you enable access, except for `tunnels`.
 
 #### The menu in a terminal
 
@@ -164,7 +164,7 @@ Settings for `set`: `commands`, `timeout`, `terminal`, `tunnels`, `metrics`, `au
 | Updates | Look for a newer client and install it. |
 | Run and stop | Start, restart or stop the client, and show its full status. |
 
-Changes on the other pages apply at once. Whatever gives others access still asks you to type `yes`, as the single commands do. On a graphical client, folders and forgetting the registration need it to be running, and the server address and usage mode can be changed only while signed out.
+Changes on the other pages apply at once. Whatever gives others access still asks you to type `yes`, as the single commands do, except port tunnels. On a graphical client, folders and forgetting the registration need it to be running, and the server address and usage mode can be changed only while signed out.
 
 ### Registration and sign-in
 
@@ -190,7 +190,7 @@ A saved sign-in can also be revoked in the dashboard, under **Settings → My ac
 | `allmachine unmount NAME` / `unpublish PATH` | Forget a mount or a shared folder. |
 | `allmachine roots`, `approve-root PATH`, `remove-root ID` | Manage parent folders that admins may share subfolders from. |
 
-On a graphical install the client has to be running for these. On a headless one, `allmachine run` keeps the client in the foreground until Ctrl+C, so stop the service first with `allmachine quit`. To add a mount while the service runs, use `allmachine login --mount NAME`.
+On a graphical install the client has to be running to mount, publish, unmount and unpublish. On a headless one, `allmachine run` keeps the client in the foreground until Ctrl+C, so stop the service first with `allmachine quit`. To add a mount while the service runs, use `allmachine login --mount NAME`.
 
 ### Tools and updates
 
@@ -281,7 +281,7 @@ Each message carries the name of the desktop. A desktop can send 20 an hour. All
 
 ## Agents: what they do, and a message for all of them
 
-**Agents** on the home page lists the agents that ran an `allmachine` command in the last hour, in cloud desktops and on registered computers: what each is running and where, since when, and how its last command ended. It is told from the commands themselves, so an agent need not report. Only the name of the program is kept, never its arguments, folders or output. Everybody who may run commands sees the section.
+**Agents** on the home page lists the agents that ran an `allmachine` command in the last hour, in cloud desktops and on registered computers: what each is running and where, since when, and how its last command ended. It is told from the commands themselves, so an agent need not report. Only the name of the program is kept, never its arguments, folders or output. Everybody who may run commands sees the section, and every agent can ask for the same with `allmachine agents`, on a registered computer too. Of an agent in a desktop that is only for administrators, others see that it is there and nothing more.
 
 An agent can say why. The reason stands in quotes beside the command:
 
@@ -294,7 +294,7 @@ allmachine agents                                      # what the dashboard show
 
 On a registered computer `allmachine agents`, `allmachine notes` and `allmachine -x` do this. The other commands there are about the client and count as no agent's work. Two sessions of one agent are listed apart.
 
-**Message to all agents** shows a text at the start of every `allmachine` command, until you clear it or the time you chose is over. Use it before you shut something down: "Shutting down at 23:00. Save everything." Each agent in the list then says whether it has seen the message. From a cloud desktop at the Development level:
+**Message to all agents** shows a text at the start of every `allmachine` command in a cloud desktop, and of `allmachine agents`, `allmachine notes` and `allmachine -x` on a registered computer, until you clear it or the time you chose is over. Use it before you shut something down: "Shutting down at 23:00. Save everything." Each agent in the list then says whether it has seen the message. From a cloud desktop at the Development level:
 
 ```sh
 allmachine admin message "Shutting down at 23:00. Save everything." --minutes 120
@@ -391,7 +391,7 @@ A temporary machine has no tunnels. UDP travels inside the same connection as ev
 
 These are the defaults. **Settings → General** changes who may open cloud desktops, use agent commands, folders, remote desktops and terminals, and download the client.
 
-An administrator creates users, changes roles, resets passwords and removes accounts in **Settings → Users**. Creating an administrator, promoting someone to one, resetting an administrator's password, raising a cloud desktop's control level, attaching an NFS share, connecting or changing a Proxmox host, giving a cloud desktop more Proxmox permissions, and allowing a cloud app something marked high risk or its automatic updates each ask for your own password first. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
+An administrator creates users, changes roles, resets passwords and removes accounts in **Settings → Users**. Creating an administrator, promoting someone to one, resetting an administrator's password, raising a cloud desktop's control level, attaching an NFS share, connecting or changing a Proxmox host, giving a cloud desktop more Proxmox permissions, connecting Home Assistant or TrueNAS or letting more of them be used, and allowing a cloud app something marked high risk or its automatic updates each ask for your own password first. Changing a password ends that account's other sessions. Signing out of Allmachine does not sign out of the apps inside a cloud desktop.
 
 After ten unsuccessful sign-ins to one account from one address within a minute, that account is held for a minute; other accounts are not affected. Behind a reverse proxy every visitor shares the proxy's address.
 
@@ -405,8 +405,8 @@ Closing a browser tab keeps a cloud desktop running. Replacing the dashboard bri
 
 Three ways, all from the server the client was installed from:
 
-- **In the client:** open **Updates**, choose **Check for updates**, then **Install update**.
-- **From a shell on the machine:** `allmachine update`. On a graphical install it asks in the terminal and shows no dialog on the PC's screen; on a headless install it installs at once, and you then run `allmachine restart`.
+- **In the client:** open **Updates**, choose **Check for updates**, then **Install X.Y.Z**.
+- **From a shell on the machine:** `allmachine update`. On a graphical install it asks in the terminal and shows no dialog on the PC's screen; on a headless install it installs at once, and you then run `allmachine restart`. On Windows it installs at once and restarts the client.
 - **From the dashboard:** **⋯ → Request update** on the machine's card. The machine must have granted **Remote updates** (in the client: **Preferences → Machine → Allow dashboard updates**), and **Settings → General → Offer Linux client updates from this server** must be on. The client waits for running jobs, terminals and viewers.
 
 ![Client Updates page](images/client-updates.png)

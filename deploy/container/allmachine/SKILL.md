@@ -1,6 +1,6 @@
 ---
 name: allmachine
-description: Use when working in an Allmachine cloud desktop (the `allmachine` command exists) and the task goes beyond this desktop's own files, such as finding out where code runs or where shared projects and storage are; listing registered computers, or building, testing, rendering or running something on one; reaching a computer's port; starting work on a shared project, or leaving something for the next agent to know; calling a function of a cloud app, or publishing a small web app that keeps running; installing Ubuntu packages, as sudo and apt give no real root here; creating or managing Proxmox virtual machines; or managing Allmachine itself, its desktops, settings or deployment.
+description: Use when working in an Allmachine cloud desktop (the `allmachine` command exists) and the task goes beyond this desktop's own files, such as finding out where code runs or where shared projects and storage are; listing registered computers, or building, testing, rendering or running something on one; reaching a computer's port; starting work on a shared project, or leaving something for the next agent to know; calling a function of a cloud app, or publishing a small web app that keeps running; installing Ubuntu packages, as sudo and apt give no real root here; creating or managing Proxmox virtual machines; taking a snapshot on the user's TrueNAS; reading or switching devices of their Home Assistant; sending a message to their phone; or managing Allmachine itself, its desktops, settings or deployment.
 ---
 
 # Allmachine
@@ -48,7 +48,7 @@ allmachine stop 42
 - Only the last 8 KB of output are kept. Write longer logs, screenshots and reports to a file in the project and read them here.
 - The machine can run Windows: check `system` in `context`. Use its programs and paths. `.cmd` and `.bat` files, such as `npm`, go through `cmd.exe`, where `&`, `|`, `%` and the like in an argument can be read as part of a command: put such a command in a script in the project and run that.
 - A game or preview uses that machine's screen and GPU. Start it with `--wait 0` and keep it in the foreground. Stop it, and see that it ended, before you go on elsewhere. Capture only the app you were asked about.
-- `--send FILE` and `--bring NAME[=PATH]` carry single files without a shared folder. The command finds and leaves them in a folder of its own, written `{files}`, which goes when it ends. What it left is saved here, or later with `allmachine fetch ID NAME`, for an hour. A client older than 0.28.0 refuses.
+- `--send FILE` and `--bring NAME[=PATH]` carry single files without a shared folder. The command finds and leaves them in a folder of its own, written `{files}`, which goes when it ends. Up to 16 files each way, 200 MB each. What it left is saved here, or later with `allmachine fetch ID NAME`, for an hour. A client older than 0.28.0 refuses.
 - If no machine fits, say so: it has to be online, allow agent commands, and allow server folders for a project.
 
 Report the machine, the project, the result and the output that matters.

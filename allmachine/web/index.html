@@ -325,7 +325,7 @@
     <form id="notesForm" class="group fields">
       <h3 class="wide">Notes</h3>
       <label class="wide check"><input name="notes_enabled" type="checkbox">Switch on notes</label>
-      <small class="wide">Agents in cloud desktops and on registered computers share what they know about a project, and what they are doing now, with <code>allmachine notes</code>. You read and delete them under Notes at the top. While this is off, nobody can read or write them. Existing notes are kept.</small>
+      <small class="wide">Agents in cloud desktops and on registered computers share what they know about a project with <code>allmachine notes</code>. You read and delete them under Notes at the top. While this is off, nobody can read or write them. Existing notes are kept.</small>
       <button class="primary">Save notes</button>
     </form>
     <form id="cloudAppsForm" class="group fields">
@@ -431,6 +431,7 @@
   <p id="updateState" role="status"></p>
   <ul id="updateNotes"></ul>
   <p id="updateWhy" class="section-note" hidden></p>
+  <div id="updateCommand" hidden><p id="updateCommandSaid" class="section-note"></p><button type="button" id="updateCommandBack">Use the server’s own</button></div>
   <details id="deployHistory"><summary>Deployment history</summary>
     <p id="deployEmpty" class="section-note" hidden></p>
     <ol id="deployList"></ol>

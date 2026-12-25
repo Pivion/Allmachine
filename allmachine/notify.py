@@ -36,6 +36,7 @@ EVENTS = dict(
 PRIORITIES = dict(low=2, normal=5, high=8)
 LATER = 86400  # between two looks for a new version
 WAITING = 50  # messages that may wait while Gotify is away
+JOBS = 20  # commands reported one by one in an hour
 HOURLY = 20  # messages one cloud desktop or cloud app may send in an hour
 TEXT, TITLE = 1000, 80
 
@@ -294,6 +295,7 @@ class Watch:
         self.alerts = None  # known alerts of the TrueNAS, None until it was seen
         self.since = int(now())
         self.reported = deque(maxlen=500)
+        self.jobs_told = deque()  # when, within the last hour
         self.machines, self.failing = {}, {}
         self.failure = desktops.last_error if desktops else ""
         self.unseen = self.approvals()
@@ -355,8 +357,22 @@ class Watch:
                 continue
             how = {"success": "finished", "failed": "failed", "interrupted": "was interrupted"}.get(row["status"], "did not start")
             about = [row["project"], "exit " + str(row["exit_code"]) if row["exit_code"] else "", "after " + lasted(took)]
+            now = self.now()
+            while self.jobs_told and now - self.jobs_told[0] >= 3600:
+                self.jobs_told.popleft()
+            if len(self.jobs_told) > JOBS:
+                continue
+            self.jobs_told.append(now)
+            if len(self.jobs_told) > JOBS:
+                self.notify.tell("More commands ended", "They are not reported one by one. Look at the jobs on the dashboard.")
+                continue
+            # The name of a program is whatever an agent calls it: only one that
+            # looks like a program is passed on.
+            who, _, program = row["task"].rpartition(" · ")
+            if not re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", program):
+                program = "a command"
             self.notify.tell(
-                f"{row['task']} {how}", self.name(row["machine"]) + " · " + " · ".join(part for part in about if part),
+                " · ".join(filter(None, [who, program])) + " " + how, self.name(row["machine"]) + " · " + " · ".join(part for part in about if part),
                 "low" if good else "normal",
             )  # fmt: skip
 

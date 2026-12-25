@@ -170,6 +170,31 @@ class Connection(Base):
         self.assertEqual(homeassistant.risky("cover.x", dict(device_class="blind")), "")
 
 
+class Meanwhile(Base):
+    def test_a_save_under_way_does_not_undo_what_was_taken_meanwhile(self):
+        self.connect(dict(main="switch"), light__desk="switch")
+        same = dict(url=self.ha.url, devices={"light.desk": "switch"}, desktops=dict(main="switch"))
+        self.assertFalse(self.home.raises(same))
+        ask = self.home.ask
+
+        def meanwhile(*args, **more):
+            self.home.choose("desktops", "main", "none", {"main"})
+            return ask(*args, **more)
+
+        with patch.object(self.home, "ask", meanwhile), self.assertRaises(PermissionError):
+            self.home.configure(same, {"main"}, sure=False)
+        self.assertEqual(self.home.saved["desktops"], {})
+        with patch.object(self.home, "ask", meanwhile):
+            self.home.configure(same, {"main"})
+        self.assertEqual(self.home.saved["desktops"], dict(main="switch"))
+
+    def test_what_a_device_says_cannot_take_over_a_terminal(self):
+        entity = dict(entity_id="light.desk", state="on\x1b[2J", attributes=dict(friendly_name="Desk\x1b]0;x\x07", unit_of_measurement="\x9bW", options=["a\x1b"]))
+        self.assertNotRegex(json.dumps(homeassistant.shown(entity), ensure_ascii=False), "[\x00-\x1f\x7f-\x9f]|\\\\u00")
+        with patch.object(self.home, "states", return_value=[entity]):
+            self.assertEqual(self.home.everything()["devices"][0]["name"], "Desk]0;x")
+
+
 class Devices(Base):
     def test_only_chosen_devices_exist_and_without_what_is_private(self):
         with self.assertRaisesRegex(Refused, "not use"):

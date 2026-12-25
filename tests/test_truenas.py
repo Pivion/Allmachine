@@ -268,6 +268,65 @@ class Changing(Base):
             with self.subTest(method), self.assertRaises(ValueError):
                 self.desk("call", method=method, params=params)
 
+    def test_secrets_stay_hidden_whatever_they_are_called(self):
+        self.connect(main="manage")
+        self.stand.box["ups.config"] = dict(monpwd="SECRET-UPS", shutdowncmd=None)
+        self.stand.box["alertservice.query"] = [
+            dict(name="chat", attributes=dict(type="Slack", url="https://hooks.example/SECRET-HOOK")),
+            dict(name="pager", attributes=dict(service_key="SECRET-1", v3_authkey="SECRET-2", v3_privkey="SECRET-3", community="SECRET-4")),
+        ]
+        self.stand.box["nvmet.host.query"] = [dict(hostnqn="nqn", dhchap_key="SECRET-5", dhchap_ctrl_key="SECRET-6", bindpw="SECRET-7")]
+        self.stand.box["app.config"] = dict(env=[dict(name="DB_PASSWORD", value="SECRET-8"), dict(name="TZ", value="UTC")], lines=["MYSQL_PASSWORD=SECRET-9", "TZ=UTC"], application_key="SECRET-A")
+        kept = json.dumps(self.desk("call", method="app.config"))
+        self.assertNotIn("SECRET", kept)
+        self.assertEqual(kept.count("UTC"), 2)
+        for method in ("ups.config", "alertservice.query", "nvmet.host.query"):
+            said = json.dumps(self.desk("call", method=method))
+            self.assertNotIn("SECRET", said, method)
+        self.assertIn("nqn", said)
+
+    def test_a_question_cannot_rename_or_guess_a_secret(self):
+        self.connect(main="manage")
+        asked = len(self.stand.seen)
+        for params in (
+            [[], dict(select=[["password", "a"]])],
+            [[], dict(select=["name", ["credentials.provider.secret_access_key", "b"]])],
+            [[], dict(select=["credentials.*"])],
+            [[], dict(extra=dict(select=["passwd"]))],
+            [[["credentials.provider.secret_access_key", "^", "A"]]],
+            [[["OR", [["name", "=", "x"], ["passwd", "~", "A.*"]]]]],
+            [[["name", "=", "x"], ["OR", [[["passwd", "C^", "A"]]]]]],
+            [[], dict(order_by=["-passwd"])],
+        ):
+            with self.assertRaises((ValueError, Refused), msg=params):
+                self.desk("call", method="cloudsync.query", params=params)
+        self.assertEqual(len(self.stand.seen), asked)
+        # Plain questions, and a password that is set, go on as they were.
+        self.desk("call", method="disk.query", params=[[["name", "=", "sda"], ["OR", [["size", ">", 1], ["type", "in", ["HDD"]]]]], dict(select=["name", "size"], order_by=["-size"])])
+        self.stand.box["app.create"] = dict(id=1)
+        self.desk("call", method="app.create", params=[dict(values=dict(password="mine", list=["a", "=", "b"]))])
+
+    def test_a_save_under_way_does_not_undo_what_was_taken_meanwhile(self):
+        self.connect(main="manage")
+        same = dict(url="https://nas.example/ui/", user="allmachine", desktops=dict(main="manage"))
+        self.assertFalse(self.nas.raises(dict(self.nas.public(), desktops=dict(main="manage"), fingerprint="", url="https://nas.example")))
+        ask = self.nas.ask
+
+        def meanwhile(saved, calls):
+            self.nas.ask = ask
+            self.nas.choose("main", "none", ())
+            self.nas.saved["taken"] = {"tank@x": "desktop main"}
+            return ask(saved, calls)
+
+        self.nas.ask = meanwhile
+        with self.assertRaises(PermissionError):
+            self.nas.configure(same, {"main"}, sure=False)
+        self.assertEqual(self.nas.saved["desktops"], {})
+        # With the password it is what the person wants, and no snapshot is forgotten.
+        self.nas.ask = meanwhile
+        self.nas.configure(same, {"main"})
+        self.assertEqual((self.nas.saved["desktops"], self.nas.saved["taken"]), (dict(main="manage"), {"tank@x": "desktop main"}))
+
     def test_accounts_keys_and_commands_stay_out_of_reach(self):
         before = len(self.stand.seen)
         for method in (

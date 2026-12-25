@@ -101,6 +101,24 @@ class ServerSide(Shared, test_agent.unittest.TestCase):
         self.assertEqual(refused.exception.status_code, 409)
         self.assertIn("3 jobs", refused.exception.detail)
 
+    def test_one_computer_cannot_end_the_files_of_anothers_job(self):
+        self.tick(carries=True)
+        put = self.request(action="put", data="eA==")["file"]
+        waiting = self.request(**self.body, files={"in": put}, returns=["out"])["id"]
+        running = self.request(**self.body, files={"in": self.request(action="put", data="eQ==")["file"]}, returns=["out"])["id"]
+        other = "b" * 42
+        self.q.machines["other"] = dict(name="Other", token=other)
+        self.q.machines["temp"] = dict(name="Temporary", token=other, expires=time.time() + 600)
+        for machine in ("other", "temp"):
+            for reports in (dict(report=said(waiting, "failed")), dict(parallel=True, others=[said(waiting, "failed"), said(running, "success")])):
+                self.q.tick(dict(machine=machine, mounted=False, projects={}, **reports), "Bearer " + other)
+        files = self.q.agents.files
+        given = self.tick(carries=True)["jobs"]
+        self.assertEqual([j["id"] for j in given], [waiting, running])
+        self.assertEqual(files.given(waiting, "client", 0, 0)[0], b"x")
+        files.taken(running, "client", 0, 0, b"done", True)
+        self.assertEqual(list(files.results(running, "desktops")), ["out"])
+
     def test_an_older_client_keeps_one_at_a_time(self):
         def old(**more):
             return self.q.tick(
@@ -215,6 +233,32 @@ class Together(Shared, test_agent.unittest.TestCase):
         told = [sent[1]["report"], *sent[1]["others"]]
         self.assertEqual([(r["id"], r["status"]) for r in told], [(7, "failed"), (8, "failed")])
         self.assertNotIn("work_session", sent[1])
+
+    def test_a_command_ends_with_the_time_of_a_temporary_machine(self):
+        """One without a time limit would go on, and nobody could stop it from the dashboard."""
+        stop, give_up, sent = threading.Event(), threading.Event(), []
+        mark = self.root / "mark"
+        code = f"import pathlib,time\nwhile True:\n pathlib.Path({str(mark)!r}).write_text(str(time.time())); time.sleep(.05)"
+
+        def tick(url, token, body, cert):
+            sent.append(body)
+            if stop.is_set():
+                raise OSError("The key is refused now.")
+            jobs = [dict(id=1, project="", argv=[sys.executable, "-c", code], work_session=body["work_session"])] if len(sent) == 1 else []
+            return dict(parallel=True, jobs=jobs, stop_jobs=[])
+
+        config = dict(url=URL, machine="client", token=KEY, agent_work=True, timeout=0, give_up=give_up)
+        with patch("allmachine.worker.tick", side_effect=tick), patch("allmachine.worker.PAUSE", 0.05), contextlib.redirect_stdout(io.StringIO()):
+            thread = threading.Thread(target=worker.serve, args=(config,), kwargs=dict(stop=stop), daemon=True)
+            thread.start()
+            self.until(mark.exists)
+            give_up.set()
+            stop.set()
+            thread.join(12)
+        self.assertFalse(thread.is_alive())
+        last = mark.read_text()
+        time.sleep(0.3)
+        self.assertEqual(mark.read_text(), last)
 
     def test_an_ended_job_waits_until_its_output_fits(self):
         class Ended:

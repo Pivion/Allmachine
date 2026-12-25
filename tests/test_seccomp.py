@@ -5,8 +5,9 @@ import unittest
 from pathlib import Path
 
 PROFILE = Path(__file__).resolve().parents[1] / "deploy/chromium-seccomp.json"
-# Older than openat2 and not allowed.
-BETWEEN = "pidfd_send_signal open_tree move_mount fsopen fsconfig fsmount fspick pidfd_open clone3 close_range".split()
+# Older than openat2 and not allowed. io_uring has had many flaws in the kernel, and
+# what goes through it is not seen by this list. Docker's own profile leaves it out too.
+BETWEEN = "pidfd_send_signal io_uring_setup io_uring_enter io_uring_register open_tree move_mount fsopen fsconfig fsmount fspick pidfd_open clone3 close_range".split()
 
 
 class Profile(unittest.TestCase):

@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .common import printable
 from .proxmox import fingerprint_of
 
 LEVELS = ("read", "snapshot", "manage")
@@ -42,7 +43,7 @@ CLOSED = (
     "auth", "api_key", "user", "group", "privilege", "keychaincredential", "certificate", "kerberos", "directoryservices",
     "cloudsync.credentials", "cronjob", "initshutdownscript", "config", "core", "ssh", "truecommand", "tn_connect",
     "webui.crypto", "filesystem.put", "filesystem.get", "filesystem.file_receive", "system.advanced.sed_global_password",
-    "pool.dataset.export_key", "pool.dataset.export_keys", "pool.dataset.export_keys_for_replication",
+    "ups.update", "pool.dataset.export_key", "pool.dataset.export_keys", "pool.dataset.export_keys_for_replication",
 )  # fmt: skip
 # Of what is closed, the one that tells how long operations are doing.
 OPEN = ("core.get_jobs",)
@@ -53,9 +54,13 @@ FINAL = re.compile(
     r"update\.(run|file|manual|download|update)|boot\.(attach|environment\.activate)"
 )
 SECRET = re.compile(
-    r"pass(word|phrase|wd)?|.*(secret|password|passphrase|private_?key|api_?key|token|credential|encryption_key).*|key|hex_key",
+    r"pass(word|phrase|wd)?|pw|.*(secret|password|passphrase|passwd|pwd|bindpw|private_?key|privkey|api_?key|auth_?key|"
+    r"service_?key|routing_?key|application_?key|consumer_?key|access_?key|token|credential|encryption_key|dhchap|"
+    r"community|webhook).*|(.*_)?key",
     re.I,
 )
+# What a filter compares with, by TrueNAS's own names for it. C is for either case.
+COMPARES = {c + one for c in ("", "C") for one in ("=", "!=", ">", ">=", "<", "<=", "~", "in", "nin", "rin", "rnin", "^", "!^", "$", "!$")}
 WORRYING = ("WARNING", "ERROR", "CRITICAL", "ALERT", "EMERGENCY")
 
 
@@ -229,7 +234,7 @@ class Lines:
 
 def plain(text):
     """An alert as one line of text: TrueNAS writes them with markup."""
-    return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", str(text or ""))).split())[:500]
+    return printable(" ".join(html.unescape(re.sub(r"<[^>]*>", " ", str(text or ""))).split()))[:500]
 
 
 def parsed(value):
@@ -249,15 +254,45 @@ def when(value):
     return int(value / 1000) if isinstance(value, (int, float)) else None
 
 
-def hidden(value, name=""):
-    """An answer without the passwords and keys in it."""
-    if name and SECRET.fullmatch(name) and value not in (None, "", False, True):
+def hidden(value, name="", more=()):
+    """An answer without the passwords and keys in it, told by the names of its fields."""
+    if name and (name in more or SECRET.fullmatch(name)) and value not in (None, "", False, True):
         return "(hidden)"
     if isinstance(value, dict):
-        return {key: hidden(one, str(key)) for key, one in value.items()}
+        # Settings of an app come as pairs: {"name": "DB_PASSWORD", "value": ...}.
+        named = next((value[k] for k in ("name", "key", "variable") if isinstance(value.get(k), str)), "")
+        pair = ("value",) if "value" in value and SECRET.fullmatch(named) else ()
+        return {key: hidden(one, str(key), (*more, *pair)) for key, one in value.items()}
+    if isinstance(value, str) and (match := re.match(r"([A-Za-z_][A-Za-z0-9_]*)=.", value)) and SECRET.fullmatch(match[1]):
+        return match[1] + "=(hidden)"
     if isinstance(value, list):
-        return [hidden(one) for one in value]
+        return [hidden(one, "", more) for one in value]
     return value
+
+
+def plainly(value):
+    """Refuse a question that gives a secret another name or compares with one.
+
+    hidden() goes by names, so a field has to come back under its own.
+    """
+    def field(path):
+        if not isinstance(path, str):
+            raise ValueError("Name fields as they are: a field cannot be given another name.")
+        if any(part == "*" or SECRET.fullmatch(part) for part in path.lstrip("-").split(".")):
+            raise Refused("Passwords and keys that TrueNAS stores cannot be asked for from a desktop.")
+
+    if isinstance(value, dict):
+        for name, one in value.items():
+            if name in ("select", "order_by", "group_by") and isinstance(one, list):
+                for path in one:
+                    field(path)
+            else:
+                plainly(one)
+    elif isinstance(value, list):
+        if len(value) == 3 and isinstance(value[0], str) and isinstance(value[1], str) and value[1] in COMPARES:
+            field(value[0])
+        for one in value:
+            plainly(one)
 
 
 def rows(value):
@@ -432,7 +467,8 @@ class TrueNAS:
             raise ValueError("Choose from what is listed.")
         return dict(value)
 
-    def configure(self, body, desktops=()):
+    def configure(self, body, desktops=(), sure=True):
+        """Save the settings. sure: a person confirmed that somebody may do more."""
         url, user, key = origin(body.get("url")), body.get("user"), body.get("key") or ""
         fingerprint = body.get("fingerprint") or ""
         if fingerprint and (not isinstance(fingerprint, str) or not re.fullmatch(r"([0-9A-F]{2}:){31}[0-9A-F]{2}", fingerprint)):
@@ -448,13 +484,16 @@ class TrueNAS:
         if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._-]{16,512}", key):
             raise ValueError("That is not an API key of TrueNAS.")
         chosen = self.levels(body.get("desktops", self.saved.get("desktops", {})), desktops)
-        saved = dict(
-            url=url, user=user, key=key, fingerprint=fingerprint, desktops=chosen,
-            taken=self.saved.get("taken", {}) if url == self.saved.get("url") else {},
-        )  # fmt: skip
+        saved = dict(url=url, user=user, key=key, fingerprint=fingerprint, desktops=chosen)
         # Tried before it is kept, so that a wrong key is never stored.
         seen = overview(self.ask(saved, OVERVIEW))
         with self.lock:
+            if not sure and self.raises(body):
+                # While it was asked, somebody took back what this would give again.
+                raise PermissionError()
+            if "desktops" not in body:
+                saved["desktops"] = self.saved.get("desktops", {})
+            saved["taken"] = self.saved.get("taken", {}) if url == self.saved.get("url") else {}
             self.save(saved)
             self.seen, self.looked, self.error = seen, self.now(), ""
         return self.public()
@@ -610,10 +649,13 @@ class TrueNAS:
             self.pace(sender + " looking", 6 * PACE, "questions were asked")
         else:
             self.pace(sender)
+        if LOOKS.fullmatch(method):
+            plainly(params)
         result = self.one(method, *params)
         if isinstance(result, Running):
             return dict(result=None, running=True)
-        return dict(result=hidden(result))
+        # The address of a chat's webhook is all that is needed to write there.
+        return dict(result=hidden(result, more=("url",) if method.startswith("alertservice.") else ()))
 
     # Cloud apps
 

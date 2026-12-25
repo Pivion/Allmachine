@@ -362,7 +362,7 @@ def listen_local(window, server, token=None):
                 if not isinstance(command, dict):
                     continue
                 if token is not None and not hmac.compare_digest(
-                    str(command.pop("token", "")), token
+                    str(command.pop("token", "")).encode("utf-8", "replace"), token.encode()
                 ):
                     continue
                 result = {}

@@ -367,11 +367,14 @@ class Control:
             return dict(state="none", step="No deployment has run since the last one was cleared.")
 
     def called(self, user):
-        """An account as the history names it: a desktop by its name, not its key."""
+        """An account as the history names it: a desktop by its name, not its key.
+
+        Said to be one, since a desktop can be given the name of a person.
+        """
         if not user.startswith(SERVICE):
             return user
         key = user[len(SERVICE) :]
-        return self.desktops.items.get(key, {}).get("name", key)
+        return self.desktops.items.get(key, {}).get("name", key)[:60] + " (cloud desktop)"
 
     def deployments(self):
         """Every deployment there was, newest first."""

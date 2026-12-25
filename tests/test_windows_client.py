@@ -448,6 +448,9 @@ class PortableClient(unittest.TestCase):
 
         self.assertEqual(ask(op="status"), b"")
         self.assertEqual(ask(op="status", token="wrong"), b"")
+        # Any account of the computer reaches the port. None of this may end the listener.
+        for odd in ("é" * 64, "\ud800", 5, None, ["t"]):
+            self.assertEqual(ask(op="status", token=odd), b"")
         self.assertEqual(asked, [])
         self.assertEqual(json.loads(ask(op="status", token="t" * 64)), dict(answer="status"))
         # The token is taken out before the command reaches the client.

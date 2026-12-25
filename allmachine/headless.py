@@ -1153,6 +1153,7 @@ class TemporaryRuntime(Runtime):
         # Set when its time is over: a running command does not outlast it.
         self.give_up = threading.Event()
         self.over = threading.Event()  # everything has ended in order
+        self.leaving = False
         self.folders = NoFolders()
         self.stop = threading.Event()
         self.worker_thread = None
@@ -1214,6 +1215,9 @@ class TemporaryRuntime(Runtime):
         def leave(*_):
             if self.stop.is_set():
                 # Asked twice: do not wait for a running command, but end it.
+                if self.give_up.is_set() and self.leaving:
+                    return
+                self.leaving = True
                 self.give_up.set()
                 try:
                     if self.worker_thread:

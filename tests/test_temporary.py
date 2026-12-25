@@ -124,6 +124,16 @@ class End(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
 
+    def test_a_flood_of_interrupts_does_not_cut_the_ending_short(self):
+        """Each one interrupts the last, down to the end of what Python nests."""
+        client = self.begin("trap '' TERM; {loop}", 600)
+        for _ in range(6000):
+            if client.poll() is not None:
+                break
+            client.send_signal(signal.SIGINT)
+            time.sleep(0.001)
+        self.quiet(client, 20)
+
     def test_no_fault_on_the_way_keeps_a_command_running(self):
         """The server may answer badly or never, and any step of the ending may fail."""
         begun = {name: (self.begin("{loop}", 6, fault=fault), self.mark) for name, fault in FAULTS.items()}

@@ -218,6 +218,11 @@ class AdminTest(unittest.TestCase):
                 self.assertEqual("SELKIES_RENDER_DRI" in env, render)
                 self.assertEqual("SELKIES_ENCODE_DRI" in env, encode)
                 self.assertEqual(env.get("SELKIES_GPU_ID") == "-1", not encode)
+                # One value alone would hide the choice in the stream's sidebar
+                # and take away Selkies' way out when a browser cannot decode.
+                encoders = env["SELKIES_ENCODER"].split(",")
+                self.assertEqual(encoders[0], "h264enc")
+                self.assertLess({"vp9enc", "jpeg"}, set(encoders))
 
     def test_new_hostname_persists_without_lockout(self):
         new = "https://next.example.com"

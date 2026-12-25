@@ -56,7 +56,12 @@ def read_settings(path, nodes):
 
 def environment(values):
     node = values["node"]
-    options = dict(SELKIES_AUTO_GPU="false", SELKIES_ENCODER="h264enc")
+    # The first is the default, the others can be chosen in the stream's sidebar.
+    # Only one would lock the choice, and leave Selkies nothing to change to in
+    # a browser that cannot decode it.
+    options = dict(
+        SELKIES_AUTO_GPU="false", SELKIES_ENCODER="h264enc,vp9enc,av1enc,jpeg"
+    )
     if node and values["render"]:
         options["SELKIES_RENDER_DRI"] = node
     else:

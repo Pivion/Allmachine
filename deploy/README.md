@@ -501,6 +501,8 @@ In **Settings → Graphics** an administrator turns on GPU rendering and hardwar
 
 Hardware support varies by driver and codec. With a stream open, `docker logs allmachine-desktop-main 2>&1 | grep -F '[X11] Encoder:' | tail -1` shows the encoder in use; software encoding can still appear when the GPU cannot encode the requested format. Remove the variable to go back to software graphics.
 
+The stream uses H.264 unless you choose another **Encoder** in the sidebar of the open desktop: VP9, AV1 or JPEG. Each browser keeps its own choice. If the stream keeps resetting with a video error, try VP9. What the GPU cannot encode is encoded on the server's processor, which costs far more: on most Intel graphics before Arc that is AV1.
+
 ## Linux client and additional machines
 
 ### Install from Clients

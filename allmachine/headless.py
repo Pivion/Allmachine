@@ -1090,6 +1090,7 @@ def duration(seconds):
 
 
 GRACE = 8  # seconds a command has to end when the time of a temporary machine is over
+LAST = 20  # seconds more for an end in order
 
 
 def adopt():
@@ -1151,6 +1152,7 @@ class TemporaryRuntime(Runtime):
         self.scratch = str(Path.cwd())
         # Set when its time is over: a running command does not outlast it.
         self.give_up = threading.Event()
+        self.over = threading.Event()  # everything has ended in order
         self.folders = NoFolders()
         self.stop = threading.Event()
         self.worker_thread = None
@@ -1184,6 +1186,13 @@ class TemporaryRuntime(Runtime):
         self.screen_thread = threading.Thread(target=share, daemon=True)
         self.screen_thread.start()
 
+    def look(self):
+        """poll, of which nothing is expected: what the server says can be anything."""
+        try:
+            self.poll()
+        except Exception as exc:
+            print("Server:", exc or type(exc).__name__, flush=True)
+
     def poll(self):
         if time.time() >= self.expires:
             self.ended = "The time set for this session is over."
@@ -1206,12 +1215,14 @@ class TemporaryRuntime(Runtime):
             if self.stop.is_set():
                 # Asked twice: do not wait for a running command, but end it.
                 self.give_up.set()
-                if self.worker_thread:
-                    self.worker_stop.set()
-                    self.worker_thread.join(8)
-                self.end_rest()
-                self.goodbye()
-                os._exit(130)
+                try:
+                    if self.worker_thread:
+                        self.worker_stop.set()
+                        self.worker_thread.join(8)
+                    self.end_rest()
+                    self.goodbye()
+                finally:
+                    os._exit(130)
             self.stop.set()
 
         for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
@@ -1224,10 +1235,7 @@ class TemporaryRuntime(Runtime):
             if time.monotonic() >= next_poll:
                 next_poll = time.monotonic() + 12
                 collect()
-                try:
-                    self.poll()
-                except (OSError, ValueError, KeyError) as exc:
-                    print("Server:", exc, flush=True)
+                self.look()
             if not self.stop.is_set():
                 self.apply()
 
@@ -1238,39 +1246,41 @@ class TemporaryRuntime(Runtime):
         if self.screen_thread:
             self.screen_thread.join(8)
         self.stop_terminal()
-        # It waits for a running command, though not beyond the time it was given.
-        threading.Thread(target=self.watch_end, daemon=True).start()
+        threading.Thread(target=self.ask_on, daemon=True).start()
         self.stop_worker()
         self.end_rest()
         self.goodbye()
+        if not any(thread.name == worker.JOB and thread.is_alive() for thread in threading.enumerate()):
+            self.over.set()
 
-    def watch_end(self):
-        """While the last command runs: end it when the time is over or the server says so."""
-        polled = 0
+    def ask_on(self):
+        """While the last command runs, the session can still be ended from the dashboard."""
+        while not self.give_up.wait(12):
+            self.look()
+
+    def guard(self):
+        """Hold the end of the time, whatever else goes wrong.
+
+        It asks nobody and waits for no step of the rest: a server that answers
+        badly or never, or a step of the ending that fails, must not leave a
+        command running on this computer.
+        """
         while not self.give_up.wait(0.5):
+            if self.over.is_set():
+                return
             if time.time() >= self.expires:
                 self.ended = "The time set for this session is over."
                 self.give_up.set()
-            elif time.monotonic() - polled >= 12:
-                polled = time.monotonic()
-                try:
-                    self.poll()
-                except (OSError, ValueError, KeyError):
-                    pass
-        # Asked to end and then forced to. What left the command's group and
-        # still holds its output would be waited for without this.
-        time.sleep(GRACE)
-        self.end_rest()
-        if self.worker_thread:
-            self.worker_thread.join(5)
-            if self.worker_thread.is_alive():
-                # Something out of reach holds on to it, such as a program that
-                # detached itself on Windows. There it ends with this process.
-                try:
-                    print("A command could not be ended in the ordinary way.", self.ended, flush=True)
-                    self.goodbye()
-                finally:
-                    os._exit(0)
+        self.stop.set()
+        # Commands are asked to end and then forced to. What left a command's
+        # group and still holds its output would be waited for without this.
+        for seconds in (GRACE, LAST):
+            if self.over.wait(seconds):
+                return
+            self.end_rest()
+        # Something is out of reach, such as a program that detached itself on
+        # Windows. There it ends with this process.
+        os._exit(0)
 
     @staticmethod
     def end_rest():
@@ -1297,7 +1307,7 @@ class TemporaryRuntime(Runtime):
                     key=self.machine["token"],
                 ),
             )
-        except (OSError, ValueError, PermissionError):
+        except Exception:  # Whatever the server answers, this was the last word.
             pass
 
 
@@ -1539,6 +1549,7 @@ def temporary_run(runtime, use, names, server):
 
 
 def temporary_session(runtime, use, names, server):
+    threading.Thread(target=runtime.guard, daemon=True).start()
     machine = runtime.machine
     try:
         for service, reason in temporary_tools(use, server).items():

@@ -21,6 +21,7 @@ import threading
 import time
 from collections import deque
 from contextlib import suppress
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -330,7 +331,10 @@ def tick(url, token, body, certificate=None):
         context.load_verify_locations(cadata=certificate)
         handlers += [ProxyHandler({}), HTTPSHandler(context=context)]
     with build_opener(*handlers).open(request, timeout=8) as response:
-        return json.load(response)
+        reply = json.load(response)
+    if not isinstance(reply, dict):
+        raise ValueError("The server's answer makes no sense.")
+    return reply
 
 
 def machine_post(url, action, token, body, certificate=None):
@@ -809,6 +813,9 @@ def run_command(config, job, output, *, demo=False, exit_codes=None, cancel=None
         return False
 
 
+# What goes wrong on the way to the server and back, a broken answer included.
+UNHEARD = (OSError, ValueError, HTTPException)
+JOB = "allmachine-job"  # what the thread of a running command is called
 # Seconds between two reports, and how much output one may carry: a server
 # takes requests of up to 128 KB.
 PAUSE = 3
@@ -825,7 +832,7 @@ class Job:
         self.exit_codes = []
         self.cancel = threading.Event()
         self.success = False
-        self.thread = threading.Thread(target=self.execute, args=(config, demo))
+        self.thread = threading.Thread(target=self.execute, args=(config, demo), name=JOB)
         self.thread.start()
 
     def execute(self, config, demo):
@@ -925,7 +932,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
             body["report"], body["others"] = reports[0], reports[1:]
         try:
             reply = tick(url, config["token"], body, config.get("certificate"))
-        except (OSError, ValueError) as exc:
+        except UNHEARD as exc:
             if not config.get("certificate") and prime_certificates(url, exc):
                 continue
             publish("Cannot connect · " + str(exc))
@@ -969,7 +976,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
                     dict(body, report=late[0], others=late[1:]),
                     config.get("certificate"),
                 )
-            except (OSError, ValueError):
+            except UNHEARD:
                 pass
             given = []
         for job in given:
@@ -1003,7 +1010,7 @@ def serve(config, *, demo=False, stop=None, notify=None):
                 ),
                 config.get("certificate"),
             )
-        except (OSError, ValueError):
+        except UNHEARD:
             pass
 
 
@@ -1251,7 +1258,7 @@ class TunnelEnd:
             try:
                 port = self.listen(tunnel, message.get("proto"), message.get("port"))
                 self.send(TUNNEL_CONTROL, 0, dict(listening=tunnel, port=port))
-            except (OSError, ValueError) as exc:
+            except UNHEARD as exc:
                 self.send(TUNNEL_CONTROL, 0, dict(failed=tunnel, error=str(exc)[:200]))
         elif "unlisten" in message:
             with self.lock:

@@ -23,7 +23,7 @@ def tick(url, token, body, cert):
     session = body.get("work_session")
     jobs = [dict(id=1, project="", argv=["sh", "-c", command], work_session=session)] if len(polls) == 1 else []
     return dict(parallel=True, jobs=jobs, stop_jobs=[])
-worker.tick, worker.PAUSE, headless.GRACE = tick, 0.1, 1
+worker.tick, worker.PAUSE, headless.GRACE, headless.LAST = tick, 0.1, 1, 3
 class Portal:
     def __init__(self, server): pass
     def call(self, action, body): return dict(expires=int(time.time() + 600))
@@ -34,22 +34,31 @@ settings = dict(commands=True, terminal=False, desktop=False, metrics=False, tim
 headless.options = lambda machine: settings
 machine = dict(server="https://x.example", machine="temp", token="k" * 48, managed=dict(settings=settings))
 run = headless.TemporaryRuntime(machine, time.time() + ends)
-try:
-    run.run()
-finally:
-    run.close()
+machine["name"] = "Temp"
+headless.temporary_tools = lambda use, server: {}
+{fault}
+headless.temporary_run(run, {}, {}, "https://x.example")
 """
+# What can go wrong before the end comes. None of it may keep a command running.
+FAULTS = dict(
+    broken="def call(self, *a):\n    import http.client; raise http.client.IncompleteRead(b'')\nPortal.call = call",
+    senseless="Portal.call = lambda self, *a: dict(expires=None)",
+    silent="Portal.call = lambda self, *a: time.sleep(600)",
+    close="class Screen:\n    def stop(self): raise RuntimeError('no')\nrun.screen = Screen()",
+    terminal="run.stop_terminal = lambda: time.sleep(600) if run.stop.is_set() else None",
+    worker="def tick2(url, token, body, cert):\n    if polls and len(polls) > 3: raise RuntimeError('no')\n    return tick(url, token, body, cert)\nworker.tick = tick2",
+)
 
 
 @unittest.skipIf(sys.platform == "win32", "There a job object ends everything with the client")
 class End(unittest.TestCase):
-    def begin(self, command, ends, *more):
+    def begin(self, command, ends, *more, fault=""):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.mark = Path(tmp.name) / "mark"
         loop = f"while :; do date +%s%N > {self.mark}; sleep 0.05; done"
         client = subprocess.Popen(
-            [sys.executable, "-B", "-c", CLIENT, command.format(loop=loop), str(ends), *more], cwd=tmp.name,
+            [sys.executable, "-B", "-c", CLIENT.replace("{fault}", fault), command.format(loop=loop), str(ends), *more], cwd=tmp.name,
             env=dict(os.environ, PYTHONPATH=str(ROOT), HOME=tmp.name), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
         self.addCleanup(client.kill)
@@ -85,11 +94,7 @@ class End(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.mark = Path(tmp.name) / "mark"
-        real = CLIENT.split("try:\n    run.run()")[0] + """
-machine["name"] = "Temp"
-headless.temporary_tools = lambda use, server: {}
-headless.temporary_run(run, {}, {}, "https://x.example")
-"""
+        real = CLIENT.replace("{fault}", "")
         loop = f"while :; do date +%s%N > {self.mark}; sleep 0.05; done"
         pid, window = pty.fork()
         if not pid:
@@ -118,6 +123,14 @@ headless.temporary_run(run, {}, {}, "https://x.example")
             if not ended:
                 os.kill(pid, signal.SIGKILL)
                 os.waitpid(pid, 0)
+
+    def test_no_fault_on_the_way_keeps_a_command_running(self):
+        """The server may answer badly or never, and any step of the ending may fail."""
+        begun = {name: (self.begin("{loop}", 6, fault=fault), self.mark) for name, fault in FAULTS.items()}
+        for name, (client, mark) in begun.items():
+            with self.subTest(name):
+                self.mark = mark
+                self.quiet(client, 45)
 
     def test_it_ends_also_when_a_program_is_out_of_reach(self):
         client = self.begin("setsid sh -c '{loop}' & echo $! > pid; sleep 0.2; exit 0", 3, "out of reach")

@@ -61,7 +61,26 @@ def bring(job, name, path):
 
 
 NOTES = "/usr/local/bin/allmachine-notes"
-GUIDE = Path("/opt/allmachine/container/allmachine/SKILL.md")
+# It comes with this file, from the image or from the server's current version.
+GUIDE = Path(__file__).resolve().parent / "allmachine/SKILL.md"
+
+
+def refresh_guide(home=None):
+    """Keep the guide where agents look for it as new as this command.
+
+    Only what the desktop put there itself: a guide of the user's own stays.
+    """
+    try:
+        text = GUIDE.read_bytes()
+        for root in (".agents", ".claude", ".hermes"):
+            folder = (home or Path.home()) / root / "skills/allmachine"
+            place = folder / "SKILL.md"
+            if (folder / ".allmachine-managed").is_file() and not place.is_symlink() and place.read_bytes() != text:
+                new = folder / ".SKILL.md.new"
+                new.write_bytes(text)
+                new.replace(place)
+    except (OSError, RuntimeError):
+        pass  # The command matters more than the guide.
 
 
 def guide(context):
@@ -123,6 +142,7 @@ def begin():
 
     Returns the reason given with -x, which may stand before a command.
     """
+    refresh_guide()
     why, words = "", sys.argv[1:]
     if words[:1] in (["-x"], ["--explain"]):
         if len(words) < 2:

@@ -55,17 +55,13 @@ COPY AGENTS.md LICENSE THIRD-PARTY.md ./
 # The older two-service layout takes its service definition from the image
 # when it installs a published release.
 COPY deploy/compose.two-service.yaml ./compose.yaml
-RUN chmod -R a+rX allmachine container && install -m755 container/agent.py /usr/local/bin/allmachine && \
+# The commands start the server's current version where there is one, see command.py.
+RUN chmod -R a+rX allmachine container && \
+    for name in "" -admin -app -home -nas -notes -notify -tunnel -vm; do \
+        install -m755 container/command.py "/usr/local/bin/allmachine$name" || exit 1; \
+    done && \
     install -m755 container/launcher.py /usr/local/bin/allmachine-launcher && \
     install -m755 container/software.py /usr/local/bin/allmachine-software && \
-    install -m755 container/admin.py /usr/local/bin/allmachine-admin && \
-    install -m755 container/vm.py /usr/local/bin/allmachine-vm && \
-    install -m755 container/tunnel.py /usr/local/bin/allmachine-tunnel && \
-    install -m755 container/notes.py /usr/local/bin/allmachine-notes && \
-    install -m755 container/notify.py /usr/local/bin/allmachine-notify && \
-    install -m755 container/home.py /usr/local/bin/allmachine-home && \
-    install -m755 container/nas.py /usr/local/bin/allmachine-nas && \
-    install -m755 container/app.py /usr/local/bin/allmachine-app && \
     install -Dm644 container/allmachine.png /usr/share/pixmaps/allmachine.png && \
     install -m644 container/allmachine.desktop /usr/share/applications/allmachine.desktop && \
     install -m644 container/allmachine-software.desktop /usr/share/applications/allmachine-software.desktop

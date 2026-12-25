@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
-from . import deploys
+from . import deploys, tools
 from .accounts import digest, transaction
 from .desktop_spec import BUS, CONTROL_LEVELS, bridge_socket, read_small
 from .sites import Site
@@ -329,15 +329,35 @@ class Control:
         self.record(key, "web session", 200)
         return self.accounts.service_session(service_name(key), lifetime)
 
-    def deploy(self, key, commit):
-        """Ask the manager to rebuild and replace the dashboard from one commit."""
-        self.desktops.check_jobs()
+    def deploy(self, key, commit, command=False):
+        """Ask the manager to rebuild and replace the dashboard from one commit.
+
+        With command it only publishes the allmachine command of that commit to
+        running desktops, which interrupts nothing.
+        """
+        if not command:
+            self.desktops.check_jobs()
         request = dict(op="deploy", commit=commit)
         # A manager from before the history refuses what it does not know.
-        if self.desktops.call(dict(op="abilities")).get("history"):
+        able = self.desktops.call(dict(op="abilities"))
+        if command and not able.get("tools"):
+            raise HTTPException(409, "The desktop manager is older than this. Update the server first.")
+        if command:
+            request["tools"] = True
+        if able.get("history"):
             request["by"] = self.called(service_name(key))
         self.desktops.call(request)
-        self.record(key, "deploy " + str(commit)[:12], 200)
+        self.record(key, ("update-tools " if command else "deploy ") + str(commit)[:12], 200)
+
+    def command(self, key, back):
+        """Which allmachine command running desktops use. back: the server's own again."""
+        if back:
+            try:
+                tools.back()
+            except (OSError, ValueError) as exc:
+                raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "It could not be changed.") from None
+            self.record(key, "update-tools --server", 200)
+        return tools.read()
 
     @staticmethod
     def deploy_status():
@@ -542,6 +562,7 @@ class Control:
             "deploy",
             "deploy-status",
             "deploy-history",
+            "tools",
         ):
             if level != "development":
                 return dict(
@@ -553,7 +574,10 @@ class Control:
             if request["op"] == "deploy-history":
                 return dict(status=200, data=await run_in_threadpool(self.deployments))
             try:
-                await run_in_threadpool(self.deploy, key, request.get("commit"))
+                if request["op"] == "tools":
+                    done = await run_in_threadpool(self.command, key, request.get("server") is True)
+                    return dict(status=200, data=done)
+                await run_in_threadpool(self.deploy, key, request.get("commit"), request.get("tools") is True)
             except HTTPException as exc:
                 return dict(status=exc.status_code, data=dict(error=exc.detail))
             return dict(status=200, data=dict(started=True))

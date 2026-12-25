@@ -21,6 +21,7 @@ class Listeners(unittest.TestCase):
 
         app = types.SimpleNamespace(state=types.SimpleNamespace(queue=None, tunnels=None))
         with (
+            patch.object(hosted.tools, "start"),
             patch.object(hosted.agent, "listen", AsyncMock()),
             patch.object(hosted.tunnels, "listen", AsyncMock()),
             patch.object(hosted.uvicorn, "Config", config),

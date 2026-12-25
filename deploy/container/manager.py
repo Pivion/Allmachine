@@ -295,6 +295,29 @@ def deployment(project, image, server, me, commit, settings, bus):
     )
 
 
+def tools_only(payload, server):
+    """The deployment container for just the desktops' command.
+
+    It reads the same commit, but gets no Docker socket, release folder or
+    Docker programs: only the source, the folder desktops read the command
+    from, and the one it reports to.
+    """
+    place = next((m for m in server["Mounts"] if m["Destination"] == WORKSPACE), None)
+    if place is None or place["Type"] not in ("volume", "bind"):
+        raise ValueError("Shared workspace volume missing.")
+    mounts = payload["HostConfig"]["Mounts"]
+    keep = [m for m in mounts if m["Target"].startswith("/storage/") or m["Target"] == "/run/allmachine-desktops"]
+    keep.append(
+        volume(place["Name"], WORKSPACE, NoCopy=True)
+        if place["Type"] == "volume"
+        else dict(Type="bind", Source=place["Source"], Target=WORKSPACE)
+    )
+    payload["HostConfig"]["Mounts"] = keep
+    payload["HostConfig"]["NetworkMode"] = "none"
+    payload["Env"].append("DEPLOY_TOOLS=1")
+    return payload
+
+
 def volume(source, target, **options):
     return dict(Type="volume", Source=source, Target=target, VolumeOptions=options)
 
@@ -760,14 +783,14 @@ class Controller:
             self.profile,
         )
 
-    def release(self, build, by=""):
+    def release(self, build, by="", replaces=True):
         """Start the one release container. build receives the dashboard and this container."""
         named = starter(by)
         me = engine("GET", f"/containers/{socket.gethostname()}/json")
         server = self.dashboard()
         payload = build(server, me)
         payload["Env"] += named
-        if self.single:
+        if self.single and replaces:
             # One container to replace: this one. The runner rebuilds the image
             # this container was started from, under the same name, and asks
             # Compose to start it again. The new manager replaces the dashboard.
@@ -795,13 +818,12 @@ class Controller:
         engine("POST", "/containers/" + new + "/start")
         return {}
 
-    def deploy(self, commit, by=""):
-        result = self.release(
-            lambda server, me: deployment(
-                self.project, self.image, server, me, commit, os.environ, self.bus
-            ),
-            by,
-        )
+    def deploy(self, commit, by="", tools=False):
+        def build(server, me):
+            made = deployment(self.project, self.image, server, me, commit, os.environ, self.bus)
+            return tools_only(made, server) if tools else made
+
+        result = self.release(build, by, replaces=not tools)
         print("Deployment started for", commit, flush=True)
         return result
 
@@ -827,8 +849,10 @@ class Controller:
             raise ValueError("Invalid desktop request.")
         if str(request.get("op")).startswith("app-"):
             return self.apps.perform(request, stream)
-        if request.get("op") == "deploy" and set(request) - {"by"} == {"op", "commit"}:
-            return self.deploy(request["commit"], request.get("by", ""))
+        if request.get("op") == "deploy" and set(request) - {"by", "tools"} == {"op", "commit"}:
+            if request.get("tools", False) not in (True, False):
+                raise ValueError("Invalid deployment request.")
+            return self.deploy(request["commit"], request.get("by", ""), request.get("tools", False))
         if request.get("op") == "update" and set(request) - {"by"} == {
             "op",
             "manifest",
@@ -846,6 +870,8 @@ class Controller:
                 apps=True,
                 # It takes who started a deployment, for the history.
                 history=True,
+                # It publishes the desktops' command of a commit by itself.
+                tools=True,
                 single=self.single,
                 warnings=self.warnings,
                 nfs=self.single and os.environ.get("ALLOW_NFS_MOUNTS", "") == "1",

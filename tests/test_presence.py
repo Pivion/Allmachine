@@ -233,6 +233,7 @@ class Desktop(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("agent_tool", ROOT / "deploy/container/agent.py")
         self.tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.tool)
+        self.tool.refresh_guide = lambda: None  # It would be this computer's own home.
         self.ran, self.away = [], None
 
     def call(self, *argv, environment=(("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "the-session"))):

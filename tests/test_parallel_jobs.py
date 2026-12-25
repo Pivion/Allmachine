@@ -258,6 +258,7 @@ class Command(test_agent.unittest.TestCase):
         spec = importlib.util.spec_from_file_location("agent_tool", ROOT / "deploy/container/agent.py")
         tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tool)
+        tool.refresh_guide = lambda: None  # It would be this computer's own home.
 
         def run(beside):
             replies = [dict(id=9, status="queued", beside=beside), dict(id=9, status="success", exit_code=0)]

@@ -88,6 +88,39 @@ def message_command(args):
         print("  No agent has run a command in the last hour.")
 
 
+def tools_command(args):
+    if args.commit and args.server:
+        raise SystemExit("Name a commit or --server, not both.")
+    if args.commit:
+        code, data = ask(dict(op="deploy", commit=args.commit, tools=True))
+        if code != 200:
+            fail(data)
+        for _ in range(90):
+            time.sleep(2)
+            code, data = ask(dict(op="deploy-status"))
+            if code == 200 and data.get("commit") == args.commit and data.get("state") != "running":
+                break
+        else:
+            raise SystemExit("It takes longer than usual. Follow it with: allmachine admin deploy")
+        if data["state"] != "succeeded":
+            raise SystemExit("Not published: " + str(data.get("step")))
+    code, state = ask(dict(op="tools", server=args.server))
+    if code != 200:
+        fail(state)
+    if not state:
+        print("The server has not published a command yet. Desktops use the one of their image.")
+        return
+    about = state.get("about")
+    if about:
+        by = f", by {about['by']}" if about.get("by") else ""
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(about["time"]))
+        print(f"Running desktops use the command of commit {about.get('commit', '')[:12]}, published {when}{by}.")
+        print(f"  {about.get('change', '')}")
+        print("The next server version replaces it. Go back now with: allmachine admin update-tools --server")
+    else:
+        print(f"Running desktops use the command of the server, version {state.get('version')}.")
+
+
 def ask(request):
     """Send one request. Returns (status, data)."""
     try:
@@ -379,6 +412,13 @@ def main(argv):
     sub.add_parser(
         "web", help="A single-use link that signs a browser in (Development level)"
     )
+    own = sub.add_parser(
+        "update-tools",
+        help="Give running desktops the allmachine command of a commit, without a deployment (Development level, host opt-in), or see which they use",
+        epilog="If a published command is broken: ALLMACHINE_BUILTIN=1 allmachine admin update-tools --server",
+    )
+    own.add_argument("commit", nargs="?", help="Full commit hash. Leave it out to see which command desktops use")
+    own.add_argument("--server", action="store_true", help="Use the command of the server's own version again")
     say = sub.add_parser(
         "message",
         help="Show every agent a message with its next allmachine command (Development level), or see who has seen it",
@@ -431,6 +471,8 @@ def main(argv):
         machine_command(args)
     elif args.action == "settings":
         settings_command(args.settings)
+    elif args.action == "update-tools":
+        tools_command(args)
     elif args.action == "message":
         message_command(args)
     elif args.action == "deploy":

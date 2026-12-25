@@ -101,6 +101,31 @@ class Command(unittest.TestCase):
         past.clear()
         self.assertIn("No deployment", shown("--history"))
 
+    def test_the_command_of_a_commit_for_running_desktops(self):
+        sent, state = [], dict(version="0.51.0", about=None)
+        status = [dict(state="running", commit="c" * 40), dict(state="succeeded", commit="c" * 40, step="Published")]
+
+        def ask(request):
+            sent.append(request)
+            return 200, status.pop(0) if request["op"] == "deploy-status" else state if request["op"] == "tools" else {}
+
+        def said(*argv):
+            with patch.object(admin, "ask", ask), patch.object(admin.time, "sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
+                admin.main(["update-tools", *argv])
+            return out.getvalue()
+
+        self.assertIn("the server, version 0.51.0", said())
+        state["about"] = dict(commit="c" * 40, time=0, by="Dev", change="A better command")
+        text = said("c" * 40)
+        self.assertEqual(sent[1], dict(op="deploy", commit="c" * 40, tools=True))
+        self.assertIn("commit cccccccccccc", text)
+        self.assertIn("A better command", text)
+        said("--server")
+        self.assertEqual(sent[-1], dict(op="tools", server=True))
+        status[:] = [dict(state="failed", commit="c" * 40, step="Stopped")]
+        with self.assertRaisesRegex(SystemExit, "Not published: Stopped"):
+            said("c" * 40)
+
     def test_the_message_for_all_agents(self):
         sent, state = [], dict(agents=dict(message=None, agents=[]))
 

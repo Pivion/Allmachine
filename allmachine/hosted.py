@@ -9,10 +9,11 @@ from pathlib import Path
 
 import uvicorn
 
-from . import agent, tunnels
+from . import agent, tools, tunnels
 from .common import load
 from .graphics import Graphics
 from .local_tls import certificate
+from .release import running_version
 from .server import create_app
 
 
@@ -34,6 +35,11 @@ async def serve(app, tls):
         access_log=False,
         lifespan="off",
     )
+    try:
+        # Running cloud desktops take the allmachine command from there.
+        await asyncio.to_thread(tools.start, running_version())
+    except OSError as exc:
+        print("The desktops' command was not published:", type(exc).__name__, flush=True)
     broker = await agent.listen(app.state.queue)
     # Kept referenced for as long as the server runs.
     app.state.tunnel_socket = await tunnels.listen(app.state.tunnels)

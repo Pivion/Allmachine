@@ -303,6 +303,7 @@ class JobFilesTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("agent_tool", ROOT / "deploy/container/agent.py")
             tool = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(tool)
+        tool.refresh_guide = lambda: None  # It would be this computer's own home.
         loop = asyncio.new_event_loop()
         thread = threading.Thread(target=loop.run_forever, daemon=True)
         thread.start()

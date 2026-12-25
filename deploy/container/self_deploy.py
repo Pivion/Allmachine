@@ -24,7 +24,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from allmachine import deploys
+from allmachine import deploys, tools
+from allmachine.desktop_spec import WORKSPACE
 
 STATUS = Path("/run/allmachine-desktops/deploy.json")
 state = dict(state="running", step="Starting", log=[])
@@ -546,10 +547,68 @@ def main():
     replace(workdir, owner, backup, tag, build=True)
 
 
+def only_tools():
+    """Publish the allmachine command of one commit to running desktops.
+
+    Nothing is built or replaced, and this container has no Docker socket for
+    it. Every command has to start before a desktop gets to see it.
+    """
+    commit = os.environ["DEPLOY_COMMIT"]
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise SystemExit("Invalid deployment request.")
+    reader = (
+        dict(
+            user=1000,
+            group=1000,
+            extra_groups=[int(os.environ.get("PROJECT_GID", "1000"))],
+        )
+        if os.getuid() == 0
+        else {}
+    )
+    report("Checking the commit", commit=commit, started=int(time.time()))
+    source = private(os.environ["DEPLOY_SOURCE"], commit, reader)
+    known = described(source, commit, reader)
+    report(
+        commit=commit,
+        version=known.get("version", ""),
+        change="Only the command of cloud desktops: " + known.get("change", ""),
+    )
+    with tempfile.TemporaryDirectory(prefix="allmachine-command-") as folder:
+        os.chmod(folder, 0o755)
+        root = Path(folder) / "files"
+        root.mkdir()
+        files = {}
+        for name in tools.FILES:
+            files[name] = run(
+                "git", "-C", source, "cat-file", "blob", f"{commit}:{name}", reader=reader, capture=True
+            )  # fmt: skip
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(files[name])
+        run("chmod", "-R", "a+rX", str(root))
+        report("Trying the commands")
+        home = Path(folder) / "home"
+        home.mkdir()
+        for words in (*([name, "--help"] for name in tools.COMMANDS), ["agent", "agents", "--help"]):
+            # As a desktop runs them: its account, nothing of this container's settings.
+            subprocess.run(
+                ["/usr/bin/python3", "-I", str(root / "deploy/container" / (words[0] + ".py")), *words[1:]],
+                cwd="/", env=dict(HOME=str(home), PATH="/usr/bin:/bin"), check=True, timeout=30,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **reader,
+            )  # fmt: skip
+    report("Publishing the command")
+    owner = (19001, 19001) if os.getuid() == 0 else None
+    about = dict(commit=commit, version=known.get("version", ""), change=known.get("change", ""), by=state.get("by", ""))
+    tools.publish(files, about, Path(WORKSPACE), owner)
+    report("Published. Desktops use it with their next command.", state="succeeded", finished=int(time.time()))
+
+
 def start():
     """Do the one thing this container was started for."""
     if os.environ.get("DEPLOY_BY"):
         state["by"] = os.environ["DEPLOY_BY"]
+    if os.environ.get("DEPLOY_TOOLS") == "1":
+        return only_tools()
     if not os.environ.get("UPDATE_MANIFEST"):
         return main()
     if os.environ.get("DEPLOY_SINGLE") == "1":

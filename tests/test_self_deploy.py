@@ -128,6 +128,22 @@ class ManagerSide(unittest.TestCase):
         created = next(body for _, path, body in self.sent if "create" in path)
         self.assertIn("DEPLOY_BY=Agent desktop", created["Env"])
 
+    def test_the_desktops_command_alone_gets_no_docker(self):
+        server = dict(SERVER, Mounts=[*SERVER["Mounts"], dict(Type="volume", Name="workspace", Destination="/opt/allmachine/workspace")])
+        with patch.object(self.c, "dashboard", lambda: server):
+            self.c.single = True  # Also there nothing of the server is within reach.
+            self.c.perform(dict(op="deploy", commit=COMMIT, tools=True, by="Dev"))
+        created = next(body for _, path, body in self.sent if "create" in path)
+        self.assertEqual(
+            sorted(m["Target"] for m in created["HostConfig"]["Mounts"]),
+            ["/opt/allmachine/workspace", "/run/allmachine-desktops", "/storage/nas"],
+        )
+        self.assertEqual(created["HostConfig"]["NetworkMode"], "none")
+        self.assertIn("DEPLOY_TOOLS=1", created["Env"])
+        self.assertNotIn("DEPLOY_SINGLE=1", created["Env"])
+        with self.assertRaises(ValueError):
+            self.c.perform(dict(op="deploy", commit=COMMIT, tools="yes"))
+
     def test_who_started_it_is_optional_and_only_text(self):
         self.c.perform(dict(op="deploy", commit=COMMIT))
         created = next(body for _, path, body in self.sent if "create" in path)
@@ -272,6 +288,46 @@ class DeployRun(unittest.TestCase):
                 "docker compose up -d --no-build --wait",
             ],
         )
+
+    def publish(self, change=None):
+        """Commit the real commands to the test's checkout and publish them."""
+        from allmachine import tools
+
+        for name in tools.FILES:
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+        if change:
+            (self.source / change[0]).write_text(change[1])
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.source), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+        git("add", "-A")
+        git("commit", "-q", "-m", "Server 0.60.0: a better command")
+        commit = git("rev-parse", "HEAD")
+        shared = self.source.parent / "workspace"
+        shared.mkdir(exist_ok=True)
+        with patch.object(self_deploy, "WORKSPACE", str(shared)), patch.dict(os.environ, dict(DEPLOY_COMMIT=commit, DEPLOY_TOOLS="1", DEPLOY_BY="Dev")):
+            self_deploy.start()
+        return shared, commit
+
+    def test_the_command_of_a_commit_is_published_alone(self):
+        from allmachine import deploys, tools
+
+        shared, commit = self.publish()
+        self.assertEqual(self.calls, [])
+        self.assertEqual((self.work / "RELEASE").read_text().strip(), self.old)
+        about = tools.read(shared)["about"]
+        self.assertEqual((about["commit"], about["change"], about["by"]), (commit, "A better command", "Dev"))
+        self.assertTrue((shared / "tools/current/deploy/container/agent.py").is_file())
+        (entry,) = deploys.describe(self.source.parent)
+        self.assertEqual((entry["state"], entry["change"]), ("succeeded", "Only the command of cloud desktops: A better command"))
+
+    def test_a_command_that_does_not_start_is_not_published(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish(("allmachine/worker.py", "import nothing_there"))
+        self.assertFalse((self.source.parent / "workspace/tools").exists())
 
     def test_every_result_is_kept_in_the_history(self):
         from allmachine import deploys

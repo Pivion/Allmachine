@@ -50,6 +50,8 @@ SERVER_CHANGES = (
             "Several jobs can run at the same time, on one computer and in one project, up to 32 on a computer. It needs client 0.30.0 on the computer that runs them; an older client keeps taking one at a time.",
             "The home page has a section Agents: which agents are there, what each runs and where, and why if it said so. It comes from their commands, so they need not report. Notes no longer have a status.",
             "A message to all agents, such as before a shutdown: write it in that section or with allmachine admin message. Every allmachine command shows it first, and you see which agents have seen it.",
+            "The allmachine command and its guide for agents stay up to date in running cloud desktops: they use the server's new ones at once. Each desktop has to be recreated one last time for that. Desktops with a separate home keep the command of their image.",
+            "allmachine admin update-tools COMMIT gives running desktops the command of a commit without a deployment, for developing Allmachine itself.",
             "allmachine run in a cloud desktop says when another job is running in the same project, since both can change the same files. This, the message and the reasons given with -x come with the new desktop image; older desktops show the message in what allmachine list, run, status and context print.",
         ),
     ),

@@ -76,6 +76,7 @@ What the suite covers:
 | `tests/test_presence.py` | What agents do and the message for all, from the server to the `allmachine` command in a desktop and on a computer |
 | `tests/test_parallel_jobs.py` | Several jobs at once, and older clients and servers beside newer ones |
 | `tests/test_deploys.py` | The history of deployments |
+| `tests/test_tools.py` | The published `allmachine` command: versions, going back, and that it works with nothing but its own files |
 | `tests/test_notes.py` | Notes of agents: what is kept, the three ways in, and `allmachine notes` on a computer and in a cloud desktop |
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
@@ -128,6 +129,7 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
 | `allmachine/presence.py` | What each agent is doing, told from its commands, and the message for all of them |
 | `allmachine/deploys.py` | The history of deployments |
+| `allmachine/tools.py`, `deploy/container/command.py` | The `allmachine` command that running desktops take from the server |
 | `deploy/base/` | The base of the image, without what may not be passed on |
 | `deploy/windows/`, `allmachine/windows_setup.py` | A Windows virtual machine for testing, the Windows runtime and the setup program |
 | `deploy/container/` | Scripts that run inside the containers |

@@ -1271,6 +1271,36 @@ class DesktopIntegration(unittest.TestCase):
             self.assertEqual(self.c.get("/api/deployments").json(), [entry])
             self.assertEqual(self.op.get("/api/deployments").status_code, 403)
 
+    def test_the_desktops_command_is_published_without_waiting_for_jobs(self):
+        from allmachine import control
+
+        create = dict(op="create", name="Dev", access="admin", options=OPTIONS)
+        key = self.post("desktops", create).json()["id"]
+        sent, able, commit = [], dict(history=True, tools=True), "c" * 40
+
+        def call(request):
+            sent.append(request)
+            return able if request["op"] == "abilities" else {}
+
+        with patch.object(self.d, "call", side_effect=call), patch.object(control.tools, "back") as back, patch.object(control.tools, "read", return_value=dict(version="1")):
+            self.give(key, "admin", "Dev")
+            self.assertEqual(self.control(key, op="tools")["status"], 403)
+            self.give(key, "development", "Dev")
+            with transaction(self.path) as db:
+                db.execute("INSERT INTO jobs(machine,project,task,status,created,updated) VALUES('m','','t','running',0,0)")
+            self.assertEqual(self.control(key, op="deploy", commit=commit)["status"], 409)
+            self.assertEqual(self.control(key, op="deploy", commit=commit, tools=True)["status"], 200)
+            self.assertEqual(sent[-1], dict(op="deploy", commit=commit, by="Dev", tools=True))
+            self.assertEqual(self.control(key, op="tools")["data"], dict(version="1"))
+            back.assert_not_called()
+            self.control(key, op="tools", server=True)
+            back.assert_called_once()
+            # An older manager would deploy the whole server instead.
+            able.pop("tools")
+            count = len(sent)
+            self.assertEqual(self.control(key, op="deploy", commit=commit, tools=True)["status"], 409)
+            self.assertEqual([r["op"] for r in sent[count:]], ["abilities"])
+
     def test_relay_passes_requests_between_desktop_and_dashboard(self):
         import json
         import os

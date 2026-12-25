@@ -18,6 +18,9 @@ selected() {
       hermes) test "${ENABLE_HERMES:-0}" = 1 ;;
     esac
 }
+# The guide goes with the command: the server's current one where there is one.
+guide=/opt/allmachine/workspace/tools/current/deploy/container/allmachine/SKILL.md
+[ -f "$guide" ] || guide=/opt/allmachine/container/allmachine/SKILL.md
 roots=(.agents)
 if selected claude; then roots+=(.claude); fi
 if selected hermes; then roots+=(.hermes); fi
@@ -25,7 +28,7 @@ for root in "${roots[@]}"; do
     folder="$HOME/$root/skills/allmachine"
     mkdir -p "$folder"
     if [ ! -e "$folder/SKILL.md" ] || [ -e "$folder/.allmachine-managed" ]; then
-        install -m644 /opt/allmachine/container/allmachine/SKILL.md "$folder/SKILL.md"
+        install -m644 "$guide" "$folder/SKILL.md"
         touch "$folder/.allmachine-managed"
     fi
 done

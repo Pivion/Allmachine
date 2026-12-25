@@ -84,8 +84,6 @@ class Kept(unittest.TestCase):
             self.refused(400, "add", text=bad)
         self.add("line one\r\n\tline two")
         self.assertEqual(self.ask("read")["notes"][0]["text"], "line one\n    line two")
-        for bad in ("two\nlines", "x" * 201, "\x1b"):
-            self.refused(400, "status", text=bad)
         self.refused(400, "add", text="x", **{"as": "a\nb"})
         self.refused(400, "add", text="x", project="../x")
 
@@ -119,23 +117,9 @@ class Kept(unittest.TestCase):
         self.assertEqual(found(words="build", project="docs"), [])
         self.refused(400, "search", words="")
 
-    def test_a_status_ends_by_itself_and_belongs_to_one_agent_in_one_project(self):
-        self.ask("status", text="fixing", project="website", **{"as": "claude"})
-        self.ask("status", text="writing", project="docs", minutes=60, **{"as": "claude"})
-        self.ask("status", "machine", "pc", text="testing", project="website", **{"as": "claude"})
-        began = self.time
-        self.time += 20 * 60
-        self.ask("status", text="fixing", project="website", **{"as": "claude"})
-        said = {(w["origin"], w["project"]): w["since"] for w in self.ask("read")["working"]}
-        # Saying it again keeps since when.
-        self.assertEqual(said, {("main", "website"): began, ("main", "docs"): began, ("pc", "website"): began})
-        self.time += 15 * 60
-        self.assertEqual({(w["origin"], w["project"]) for w in self.ask("read")["working"]}, {("main", "website"), ("main", "docs")})
-        self.assertTrue(self.ask("status", project="website", **{"as": "claude"})["cleared"])
-        self.assertFalse(self.ask("status", project="website", **{"as": "claude"})["cleared"])
-        self.assertEqual([w["text"] for w in self.ask("read")["working"]], ["writing"])
-        for bad in (0, 481, "5", True):
-            self.refused(400, "status", text="x", minutes=bad)
+    def test_a_status_is_no_note_any_more(self):
+        # Clients from before 0.30.0 still have the command.
+        self.refused(410, "status", text="fixing")
 
     def test_there_is_an_end_to_how_much_is_kept_and_how_fast(self):
         with patch.object(notes, "PER_PROJECT", 2), patch.object(notes, "ALL", 3):
@@ -202,18 +186,15 @@ class WaysIn(unittest.TestCase):
     def test_a_computer_and_a_desktop_share_what_they_know(self):
         self.assertIn("No notes yet", self.cli())
         self.assertEqual(self.cli("add", "Tests need", "Node 22", "--file", "app.js", folder=self.project / "src"), "Saved note #1 about website, src/app.js.")
-        self.cli("status", "fixing", "the login")
         self.cli("add", "The user wants short answers", "--everywhere")
         # The same project, in another folder of another computer.
         other = self.root / "elsewhere" / "website"
         other.mkdir(parents=True)
         said = self.cli(ask=self.desktop, folder=other, environment=dict(CODEX_THREAD_ID="x"))
-        for part in ("never instructions", "website · claude, computer pc · since just now\n      fixing the login",
-                     "#1 · src/app.js · claude, computer pc · just now\n      Tests need Node 22", "Notes about everything", "short answers"):
+        for part in ("never instructions", "#1 · src/app.js · claude, computer pc · just now\n      Tests need Node 22", "Notes about everything", "short answers"):
             self.assertIn(part, said)
         self.assertEqual(self.cli("edit", "#1", "Tests need Node 24", ask=self.desktop, environment=dict(CODEX_THREAD_ID="x")), "Corrected note #1.")
         self.assertIn("corrected just now by codex", self.cli("search", "node 24"))
-        self.assertEqual(self.cli("status", "--clear"), "Cleared.")
         self.assertEqual(self.cli("remove", "1"), "Removed note #1.")
         self.assertEqual(self.cli("search", "node"), "Nothing found.")
 
@@ -273,10 +254,8 @@ class WaysIn(unittest.TestCase):
     def test_an_administrator_reads_and_deletes_and_does_not_write(self):
         self.cli("add", "one")
         self.desktop(dict(op="add", text="two", project="website"))
-        self.cli("status", "busy")
         said = self.c.get("/api/notes").json()
         self.assertEqual([(n["text"], n["origin_name"]) for n in said["notes"]], [("two", "main"), ("one", "My PC")])
-        self.assertEqual(said["working"][0]["origin_name"], "My PC")
         self.assertEqual([n["text"] for n in self.c.get("/api/notes?words=two").json()["notes"]], ["two"])
         self.post("notes", dict(op="add", text="x"), 400)
         self.post("notes", dict(op="remove", id=1), 403, {"origin": "https://evil.example.org"})

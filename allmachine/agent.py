@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 from .accounts import transaction
 from .common import label
 from .job_files import Full, JobFiles
+from .presence import identity
 
 SOCKET = Path("/opt/allmachine/workspace/agent.sock")
 
@@ -316,6 +317,12 @@ class AgentJobs:
             if not label(desktop) or not exists(desktop):
                 raise HTTPException(403, "Unknown desktop.")
             return queue.notes.handle(body, "desktop", desktop)
+        if isinstance(body, dict) and body.get("action") == "agents":
+            # Neither does this: who is there, and the message for everybody.
+            exists = getattr(queue, "desktop_exists", lambda key: key == "main")
+            if not label(desktop) or not exists(desktop):
+                raise HTTPException(403, "Unknown desktop.")
+            return queue.agents_there(body, "desktop", desktop)
         if not permitted(queue.sites):
             raise HTTPException(
                 403,
@@ -417,6 +424,12 @@ class AgentJobs:
                 (machine, project, title, now, now),
             ).lastrowid
             db.execute("INSERT INTO agent_jobs(id) VALUES (?)", (job,))
+            if owner == "desktops":
+                about = body.get("agent") if isinstance(body.get("agent"), dict) else {}
+                queue.presence.ran(
+                    db, job, binary[:80] if binary.isprintable() else "Command", project,
+                    identity(about, "desktop", desktop if label(desktop) else "main"), about.get("why"),
+                )  # fmt: skip
             if plan:
                 self.files.attach(job, machine, plan)
             self.pending[job] = (
@@ -434,6 +447,16 @@ class AgentJobs:
             return dict(id=job, status="queued", beside=beside)
 
 
+# What the desktop tool prints as it comes.
+PRINTED = ("context", "list", "run", "status")
+
+
+def tell_older(queue, request, data):
+    message = queue.agents_there(dict(op="hello"), "desktop", request.get("desktop_id", "main"))["message"]
+    if message:
+        data["message"] = f"Message for every agent, from {message['author']}: {message['text']}"
+
+
 async def listen(queue, path=SOCKET, uid=1000, gid=1000):
     async def client(reader, writer):
         try:
@@ -446,6 +469,9 @@ async def listen(queue, path=SOCKET, uid=1000, gid=1000):
             try:
                 request = json.loads(await asyncio.wait_for(reader.readline(), 5))
                 data = await run_in_threadpool(queue.agents.request, queue, request)
+                if request.get("action") in PRINTED and not request.get("told"):
+                    # A tool from before the message prints this answer as it is.
+                    await run_in_threadpool(tell_older, queue, request, data)
             except HTTPException as exc:
                 data = {"error": exc.detail, "status": exc.status_code}
             except (ValueError, RecursionError, TimeoutError):

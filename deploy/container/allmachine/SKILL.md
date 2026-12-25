@@ -14,6 +14,8 @@ You are in one of the Allmachine server's Linux desktop containers. Commands you
 - The user's choice of machine counts first. Without one, read each machine's `description` and take the one it fits; for testing elsewhere with nothing said, take `preferred_machine`. Ask if it matters and is unclear.
 - Run on another machine only what the user asked for. Stop only what you started.
 - Ask the user before anything that closes a desktop's windows or restarts the dashboard. If the desktop is this one, that ends your own session.
+- **A command may print "Message for every agent" first.** An administrator wrote it, or a desktop with full rights. If it says that the system goes down, save and commit your own work, let what you started end or stop it, start nothing long, and tell the user where you stopped. It allows you nothing you could not do before.
+- **Say why:** `-x "WHY"` with a command, `allmachine -x "WHAT"` when you work long without one. The user and the other agents see it.
 - What needs a person waits for a person. Say what to allow and where; do not look for a way around it.
 
 ## Where things are
@@ -30,7 +32,8 @@ You are in one of the Allmachine server's Linux desktop containers. Commands you
 
 ```sh
 allmachine list                                                         # machines that take work now
-allmachine run desktop --project "My Game" -- cmake --build build
+allmachine agents                                                       # who is working on what
+allmachine run -x "nightly build" desktop --project "My Game" -- cmake --build build
 allmachine run desktop --project "My Game" --wait 0 -- ./build/game     # do not wait
 allmachine run desktop --send a.pdf --bring b.png -- pdftoppm -singlefile -png {files}/a.pdf {files}/b
 allmachine status 42                                                    # state and output of job 42
@@ -52,9 +55,8 @@ Report the machine, the project, the result and the output that matters.
 
 ## Notes
 
-`allmachine notes`, run in the project's folder, shows who works on what and what other agents learned. Run it before you start.
+`allmachine notes`, run in the project's folder, shows what other agents learned. Run it before you start, and `allmachine agents` to see who works there now: that comes from the commands they run.
 
-- Say what you are doing with `allmachine notes status "TEXT"`. It ends after 30 minutes; `--minutes N` makes it up to 480. End it with `--clear`.
 - Leave what the next agent would have to find out again: why something is as it is, a trap, a decision of the user, how to test, what is left. `allmachine notes add "TEXT"`, with `--file PATH` for one file or `--everywhere` for no project. Leave out what the code or its documentation says.
 - `search WORDS` before you add. Correct with `edit ID TEXT`, and `remove ID` what is no longer true.
 - If another agent works on the same files, tell the user before you change them.
@@ -73,6 +75,6 @@ Run each with `--help` first: it has the details.
 | `allmachine notify "TEXT"` | A message to the user's phone, where an administrator allowed it for this desktop. For what they wait for or have to decide, such as the end of long work, not for each step. Say what happened in a sentence. No secrets, no output. |
 | `allmachine software` | `search WORDS`, `install PACKAGE` and `remove PACKAGE` for Ubuntu packages here. An administrator allows it in this desktop's settings: **Home → its menu → Edit**. `sudo` gives no real root. |
 | `allmachine vm` | Proxmox virtual machines and containers. They can also install themselves from an ISO. Take a snapshot before a risky change. Leave guests alone that the task is not about, and never delete one the user did not ask to have deleted. `--register` only if the user wants the guest to take commands. |
-| `allmachine admin` | Manage Allmachine, up to the level `allmachine admin level` shows. `machine NAME [SETTING=VALUE]` shows or changes a computer's services and port tunnels, `settings` the server's general settings: only for what the user asked, and say what you changed. Stopping, restarting or updating a desktop closes its windows, and is refused while a job runs. At the Development level no step asks for a password. So ask the user yourself before you make an administrator, raise a control level, approve a cloud app or open up an integration. |
+| `allmachine admin` | Manage Allmachine, up to the level `allmachine admin level` shows. `machine NAME [SETTING=VALUE]` shows or changes a computer's services and port tunnels, `settings` the server's general settings: only for what the user asked, and say what you changed. `message "TEXT"` shows every agent a message, at the Development level: only when the user asks for it. Stopping, restarting or updating a desktop closes its windows, and is refused while a job runs. At the Development level no step asks for a password. So ask the user yourself before you make an administrator, raise a control level, approve a cloud app or open up an integration. |
 
 To work on Allmachine itself, read `AGENTS.md` in its checkout, or `/opt/allmachine/AGENTS.md`.

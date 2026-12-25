@@ -22,6 +22,8 @@ CHANGES = (
         "0.30.0",
         (
             "Several agent commands can run at the same time, each with its own output, time limit and cancel button. Before, a second one was refused until the first had ended.",
+            "allmachine agents shows what the agents of the server are doing, told from the commands they run. allmachine -x \"WHAT\" says what an agent does while it runs none. allmachine notes status is gone.",
+            "allmachine notes and allmachine agents show the message an administrator wrote for all agents.",
         ),
     ),
     (

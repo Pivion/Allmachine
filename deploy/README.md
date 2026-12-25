@@ -186,7 +186,7 @@ Treat the switch as granting system-level control of that one container to every
 | Manage cloud desktops | Create, edit, start, stop, restart, recreate, apply an image update, update apps, restore, delete while keeping the home, and add catalog apps |
 | Manage cloud desktops and machines | Configure registered machines, their port tunnels included, close tunnels, request client updates, manage their folders, choose the default machine and cancel jobs |
 | Full administration | Server settings, storage and NFS shares, graphics, server updates, machine registrations and users |
-| Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, and `allmachine admin deploy COMMIT` on a host that opted in, for developing Allmachine itself |
+| Development | A single-use link from `allmachine admin web` that signs a browser in to this dashboard as that desktop's administrator service account, `allmachine admin message TEXT` for a message to all agents, and `allmachine admin deploy COMMIT` on a host that opted in, for developing Allmachine itself |
 
 How it is kept in bounds:
 

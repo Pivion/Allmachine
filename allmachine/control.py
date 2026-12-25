@@ -65,7 +65,8 @@ ADDS = dict(
     ),
     # It can do anything, by design: also what takes a person's password otherwise.
     development=frozenset(
-        ("POST", action) for action in ("apps", "gotify", "homeassistant", "proxmox", "truenas")
+        ("POST", action)
+        for action in ("agents", "apps", "gotify", "homeassistant", "proxmox", "truenas")
     ),
 )
 ORDER = [level for level in CONTROL_LEVELS if level != "off"]

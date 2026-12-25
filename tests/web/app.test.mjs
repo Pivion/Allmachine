@@ -753,12 +753,12 @@ test("chosen devices without a desktop that may use them are pointed out", () =>
 test("a chosen order of the home page holds every section once", () => {
   const web = page("app.js");
   const full = (chosen, usual) => [...web.run(`fullOrder(${JSON.stringify(chosen)}${usual ? "," + JSON.stringify(usual) : ""})`)];
-  const usual = ["desktops", "apps", "machines", "storage", "projects", "active", "jobs"];
+  const usual = ["desktops", "apps", "machines", "storage", "projects", "agents", "active", "jobs"];
   assert.deepEqual(full([]), usual);
   assert.deepEqual(full([...usual].reverse()), [...usual].reverse());
   // One that is new to the server follows the one it usually follows.
-  assert.deepEqual(full(["jobs", "machines", "desktops"]), ["jobs", "machines", "storage", "projects", "active", "desktops", "apps"]);
-  assert.deepEqual(full(["jobs", "gone", "jobs"]), ["desktops", "apps", "machines", "storage", "projects", "active", "jobs"].filter(name => name !== "jobs").concat("jobs"));
+  assert.deepEqual(full(["jobs", "machines", "desktops"]), ["jobs", "machines", "storage", "projects", "agents", "active", "desktops", "apps"]);
+  assert.deepEqual(full(["jobs", "gone", "jobs"]), ["desktops", "apps", "machines", "storage", "projects", "agents", "active", "jobs"].filter(name => name !== "jobs").concat("jobs"));
   // Those switched off keep their place in the order from before.
   assert.deepEqual(full(["c", "a"], ["a", "b", "c"]), ["c", "a", "b"]);
   assert.deepEqual(full(["b", "c"], ["a", "b", "c"]), ["a", "b", "c"]);
@@ -781,4 +781,33 @@ test("the history of deployments shows each with its result, as plain text", asy
   await web.run("loadDeployments()");
   assert.equal(web.$("#deployList").children.length, 0);
   assert.equal(web.$("#deployEmpty").hidden, false);
+});
+
+test("agents are listed with what they do, and the message with who has seen it", () => {
+  const web = page("app.js");
+  const agent = {name: "claude", kind: "desktop", origin: "main", origin_name: "Agent desktop", session: "a1b2c3", project: "Allmachine", doing: "", running: [], last: null, seen: 1000, told: false};
+  const now = 4000;
+  const agents = [
+    {...agent, told: true, running: [{program: "python", machine_name: "windows-dev", project: "Allmachine", since: 3880, why: "checking <b>jobs</b>"}]},
+    {...agent, session: "ffff00", last: {program: "sh", machine_name: "pop-os-ws", until: 3640, status: "failed", why: ""}},
+    {...agent, name: "codex", session: "", project: "", doing: "rewriting the docs"},
+  ];
+  const show = (state, admin) => web.run(`drawAgents(${JSON.stringify(state)},${admin})`);
+  show({message: {id: 1, text: "Save <i>everything</i>", author: "Ana", time: 3940, until: 0}, agents, now}, true);
+  const [first, second, third] = web.$("#agentsList").children.map(row => row.textContent);
+  for (const words of ["claude #a1b2", "Agent desktop · Allmachine", "python on windows-dev, 2 min · “checking <b>jobs</b>”", "Has seen the message"])
+    assert.ok(first.includes(words), words);
+  assert.ok(second.includes("Last: sh on pop-os-ws, 6 min ago, failed"));
+  assert.ok(second.includes("Has not seen it yet"));
+  assert.ok(third.includes("“rewriting the docs”") && !third.includes("#"));
+  assert.equal(web.$("#agentsSaid").textContent, "Save <i>everything</i>");
+  assert.match(web.$("#agentsAbout").textContent, /From Ana, 1 min ago · seen by 1 of 3 agents/);
+  // An administrator can write one while nobody is there; for others the section goes.
+  show({message: null, agents: [], now}, true);
+  assert.equal(web.$("#agentsSection").hidden, false);
+  assert.equal(web.$("#agentsMessage").hidden, true);
+  show({message: null, agents: [], now}, false);
+  assert.equal(web.$("#agentsSection").hidden, true);
+  show(null, true);
+  assert.equal(web.$("#agentsSection").hidden, true);
 });

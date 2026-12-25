@@ -252,7 +252,7 @@ function link(text,href,cls){
   return node;
 }
 // The order of the home page's sections. Each account has its own.
-const HOME=["desktops","apps","machines","storage","projects","active","jobs"];
+const HOME=["desktops","apps","machines","storage","projects","agents","active","jobs"];
 // The chosen order with every section in it: one that it does not name, such as
 // a section that is new or hidden just now, follows the one it follows in usual.
 function fullOrder(chosen,usual=HOME){
@@ -354,6 +354,77 @@ function openArrange(chosen){
 $("#arrange").onclick=()=>openArrange(current?.home||[]);
 $("#arrangeReset").onclick=()=>openArrange([]);
 $("#arrangeNo").onclick=()=>$("#arrangeDialog").close();
+// What agents do, told from the commands they run, and the message for all of them.
+function since(now,then){
+  const minutes=Math.floor(Math.max(0,now-then)/60);
+  return minutes<1?"just now":minutes<60?minutes+" min":minutes<1440?Math.floor(minutes/60)+" h":Math.floor(minutes/1440)+" days";
+}
+function past(now,then){const time=since(now,then);return time==="just now"?time:time+" ago";}
+function agentRow(agent,all,message,now){
+  const row=el("article",undefined,"agent"),head=el("div",undefined,"agentHead");
+  // Two sessions of one program in one place are told apart by a mark.
+  const twin=all.some(other=>other!==agent&&other.name===agent.name&&other.kind===agent.kind&&other.origin===agent.origin);
+  head.append(el("strong",agent.name+(twin&&agent.session?" #"+agent.session.slice(0,4):"")),el("span",[agent.origin_name,agent.project].filter(Boolean).join(" · ")));
+  if(message)head.append(el("span",agent.told?"Has seen the message":"Has not seen it yet","status "+(agent.told?"success":"waiting")));
+  row.append(head);
+  const quote=text=>text?" · “"+text+"”":"";
+  if(agent.doing)row.append(el("p","“"+agent.doing+"”"));
+  for(const job of agent.running)row.append(el("p",job.program+" on "+job.machine_name+(job.project&&job.project!==agent.project?" in "+job.project:"")+", "+since(now,job.since)+quote(job.why)));
+  const last=agent.last;
+  if(last)row.append(el("p","Last: "+last.program+(last.machine_name?" on "+last.machine_name:"")+", "+past(now,last.until)+(last.status?", "+last.status:"")+quote(last.why),"quiet"));
+  else if(!agent.running.length&&!agent.doing)row.append(el("p","Looked around, "+past(now,agent.seen),"quiet"));
+  return row;
+}
+let agentsDrawn="";
+function drawAgents(state,admin){
+  const agents=state?.agents||[],message=state?.message;
+  $("#agentsSection").hidden=!state||!admin&&!agents.length&&!message;
+  if(!state)return;
+  $("#agentsWrite").hidden=!admin;
+  $("#agentsWrite").textContent=message?"Change the message":"Message to all agents";
+  $("#agentsMessage").hidden=!message;
+  $("#agentsClear").hidden=!admin;
+  if(message){
+    const told=agents.filter(agent=>agent.told).length;
+    $("#agentsSaid").textContent=message.text;
+    $("#agentsAbout").textContent=[
+      "From "+message.author+", "+past(state.now,message.time),
+      message.until?"until "+new Date(message.until*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}):"",
+      agents.length?"seen by "+told+" of "+agents.length+(agents.length===1?" agent":" agents"):"no agent is active",
+    ].filter(Boolean).join(" · ");
+  }
+  // Drawn anew only when something is different, times included.
+  const mark=JSON.stringify([agents,message?.id,Math.floor(state.now/60)]);
+  if(mark===agentsDrawn)return;
+  agentsDrawn=mark;
+  $("#agentsList").replaceChildren(...agents.map(agent=>agentRow(agent,agents,message,state.now)));
+  if(!agents.length)$("#agentsList").append(el("p","No agent has run a command in the last hour.","quiet"));
+}
+async function sayToAgents(body){
+  await request("agents",body);
+  await refresh();
+}
+$("#agentsWrite").onclick=()=>{
+  const form=$("#agentsForm"),message=current?.agents?.message;
+  form.elements.text.value=message?.text||"";
+  form.elements.minutes.value="";
+  $("#agentsError").hidden=true;
+  $("#agentsDialog").showModal();
+};
+$("#agentsCancel").onclick=()=>$("#agentsDialog").close();
+$("#agentsClear").onclick=()=>sayToAgents({op:"clear"}).catch(error=>showError(error.message));
+$("#agentsForm").onsubmit=async event=>{
+  event.preventDefault();
+  const {text,minutes}=event.target.elements;
+  try{
+    // A line of its own would not be shown as part of the message.
+    await sayToAgents({op:"message",text:text.value.replace(/\s+/g," ").trim(),...(minutes.value?{minutes:Number(minutes.value)}:{})});
+    $("#agentsDialog").close();
+  }catch(error){
+    $("#agentsError").textContent=error.message;
+    $("#agentsError").hidden=false;
+  }
+};
 function draw() {
   $("#arrange").hidden=!!current.demo;
   placeSections(current.home);
@@ -580,6 +651,7 @@ function draw() {
     wrap.append(row,cancel);
     return wrap;
   }
+  drawAgents(current.agents,admin);
   const activeJobs=jobs.filter(activeJob);
   const finished=jobs.filter(j=>!activeJob(j));
   $("#activeSection").hidden=!activeJobs.length;

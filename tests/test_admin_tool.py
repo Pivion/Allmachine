@@ -101,6 +101,30 @@ class Command(unittest.TestCase):
         past.clear()
         self.assertIn("No deployment", shown("--history"))
 
+    def test_the_message_for_all_agents(self):
+        sent, state = [], dict(agents=dict(message=None, agents=[]))
+
+        def ask(request):
+            if request["method"] == "GET":
+                return 200, state
+            sent.append((request["action"], request["body"]))
+            return 200, dict(cleared=True)
+
+        def said(*argv):
+            with patch.object(admin, "ask", ask), contextlib.redirect_stdout(io.StringIO()) as out:
+                admin.main(["message", *argv])
+            return out.getvalue()
+
+        self.assertIn("no message", said())
+        said("Save everything", "--minutes", "30")
+        said("--clear")
+        self.assertEqual(sent, [("agents", dict(op="message", text="Save everything", minutes=30)), ("agents", dict(op="clear"))])
+        agent = dict(name="claude", origin_name="Agent desktop", project="Game")
+        state["agents"] = dict(message=dict(text="Save everything", author="Ana", until=0), agents=[dict(agent, told=True), dict(agent, name="codex", told=False)])
+        self.assertRegex(said(), r"(?s)Save everything.*from Ana.*seen +claude · Agent desktop · Game.*NOT SEEN +codex")
+        with self.assertRaises(SystemExit):
+            said("x", "--clear")
+
     def test_showing_changes_nothing(self):
         for name in ("laptop", "XPS"):  # An ID goes before another computer's name.
             shown = self.run_it("machine", name)

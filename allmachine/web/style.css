@@ -458,6 +458,23 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 #updateDialog label{display:block;margin:10px 0}
 #updateNotes{margin:6px 0 10px;padding-left:20px;font-size:14px;line-height:1.4}
 #updateNotes:empty{display:none}
+#agentsDialog{width:min(520px,94vw)}
+#agentsDialog label{display:block;margin:12px 0}
+#agentsDialog textarea,#agentsDialog select{display:block;width:100%;margin-top:4px}
+#agentsError{color:#9c362e}
+[data-theme=dark] #agentsError{color:#ffc8b8}
+.agentsMessage{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center;padding:12px 14px;margin-bottom:12px;border-radius:10px;color:#735519;background:#faf0d0}
+.agentsMessage p{margin:0;font-weight:550;overflow-wrap:anywhere}
+.agentsMessage small{grid-row:2}
+.agentsMessage button{grid-row:1/3;grid-column:2;color:inherit}
+[data-theme=dark] .agentsMessage{color:#ffdba3;background:#493a22}
+.agentsList{display:grid;gap:8px}
+.agent{padding:11px 14px;border:1px solid var(--line);border-radius:10px}
+.agent p{margin:3px 0 0;font-size:14px;overflow-wrap:anywhere}
+.agentHead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.agentHead span:not(.status){color:var(--quiet);font-size:13px}
+.agentHead .status{margin-left:auto}
+.agentsList .quiet{color:var(--quiet)}
 #deployHistory{margin:16px 0}
 #deployHistory summary{cursor:pointer;font-weight:550}
 #deployList{list-style:none;margin:8px 0 0;padding:0;max-height:max(180px,calc(100vh - 450px));overflow-y:auto}

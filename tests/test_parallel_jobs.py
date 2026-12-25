@@ -263,7 +263,8 @@ class Command(test_agent.unittest.TestCase):
             replies = [dict(id=9, status="queued", beside=beside), dict(id=9, status="success", exit_code=0)]
             out, err = io.StringIO(), io.StringIO()
             with (
-                patch.object(tool, "request", lambda args: replies.pop(0)), patch.object(tool.time, "sleep"),
+                patch.object(tool, "request", lambda args: replies.pop(0)),
+                patch.object(tool, "exchange", side_effect=ConnectionRefusedError), patch.object(tool.time, "sleep"),
                 patch.object(sys, "argv", ["allmachine", "run", "pc", "--project", "Game", "--", "make"]),
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
             ):  # fmt: skip

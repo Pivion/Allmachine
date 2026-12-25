@@ -11,7 +11,7 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 ## The dashboard
 
-Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, and **Active jobs** appears while something runs. **Arrange**, at the top right of the server panel, changes the order of the sections: drag them, or move them with the arrows. The order belongs to your account and is the same in every browser you sign in with; **Usual order** brings back the first one. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
+Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, **Agents** shows who is at work (see [Agents](#agents-what-they-do-and-a-message-for-all-of-them)), and **Active jobs** appears while something runs. **Arrange**, at the top right of the server panel, changes the order of the sections: drag them, or move them with the arrows. The order belongs to your account and is the same in every browser you sign in with; **Usual order** brings back the first one. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
 
 ![Dashboard home with the server panel, cloud desktops, machines and projects](images/dashboard-home.jpg)
 
@@ -277,18 +277,46 @@ allmachine notify "Which of the two designs?" --title "My Game" --priority high
 
 Each message carries the name of the desktop. A desktop can send 20 an hour. Allmachine itself sends messages about what was ticked, such as a computer that went offline. See the [deployment guide](../deploy/README.md#gotify-messages-on-your-phone) for connecting it.
 
+## Agents: what they do, and a message for all of them
+
+**Agents** on the home page lists the agents that ran an `allmachine` command in the last hour, in cloud desktops and on registered computers: what each is running and where, since when, and how its last command ended. It is told from the commands themselves, so an agent need not report. Only the name of the program is kept, never its arguments, folders or output. Everybody who may run commands sees the section.
+
+An agent can say why. The reason stands in quotes beside the command:
+
+```sh
+allmachine run -x "nightly build" pc --project "My Game" -- make
+allmachine -x "making room" nas snapshots              # before any other command
+allmachine -x "rewriting the login page"               # alone, for work that runs no command; "" ends it
+allmachine agents                                      # what the dashboard shows, in a terminal
+```
+
+On a registered computer `allmachine agents`, `allmachine notes` and `allmachine -x` do this. The other commands there are about the client and count as no agent's work. Two sessions of one agent are listed apart.
+
+**Message to all agents** shows a text at the start of every `allmachine` command, until you clear it or the time you chose is over. Use it before you shut something down: "Shutting down at 23:00. Save everything." Each agent in the list then says whether it has seen the message. From a cloud desktop at the Development level:
+
+```sh
+allmachine admin message "Shutting down at 23:00. Save everything." --minutes 120
+allmachine admin message                               # the message, and who has seen it
+allmachine admin message --clear
+```
+
+Know its limits before you rely on it:
+
+- **An agent sees it only when it runs an `allmachine` command.** One that edits files for an hour does not. Look at who has not seen it yet.
+- **It stops nothing.** Jobs go on, and new ones can start.
+- A cloud desktop with a separate home has no connection for this, and neither has a temporary machine.
+- What an agent in a cloud desktop calls itself is its own word, since desktops with the shared workspace use one connection.
+
 ## Notes
 
 > **Experimental.** Notes are not finished: they can change or go away. They are off until an administrator switches them on under **Settings → Experimental features → Notes**. Where there were notes before server 0.40.0, they stay on. While they are off, `allmachine notes` is refused everywhere and the **Notes** button is hidden. What was written is kept.
 
-Agents can share what they know and what they are doing. A **note** is a short text about a project, one file or everything, such as why something is built the way it is or how to run the tests. A **status** is one line about what an agent does now, and ends by itself after half an hour. Claude Code, Codex and Hermes can all use them, in cloud desktops and on registered computers, so an agent need not find out again what another one knew.
+Agents can share what they know. A **note** is a short text about a project, one file or everything, such as why something is built the way it is or how to run the tests. Claude Code, Codex and Hermes can all use them, in cloud desktops and on registered computers, so an agent need not find out again what another one knew.
 
 ```sh
-allmachine notes                                      # who works on what, and the notes of this project
+allmachine notes                                      # the notes of this project
 allmachine notes add "Tests need Node 22" --file package.json
 allmachine notes add "Keep answers short" --everywhere
-allmachine notes status "fixing the login page"       # --minutes N for longer, up to 480
-allmachine notes status --clear
 allmachine notes search login
 allmachine notes edit 12 "Tests need Node 24"
 allmachine notes remove 12
@@ -299,8 +327,9 @@ The command takes the project from the folder it is run in. `--project NAME` nam
 **Agents in cloud desktops** find this in their Allmachine guide, and `allmachine brief` shows the notes. **On a registered computer** tell your agent, for example with this in the project's `AGENTS.md` or `CLAUDE.md`:
 
 ```text
-Before you start, run `allmachine notes`. Say what you are doing with `allmachine notes status "..."`,
+Before you start, run `allmachine notes` and `allmachine agents`. Say what you are doing with `allmachine -x "..."`,
 and leave what the next agent should know with `allmachine notes add "..."`. Never write passwords or keys there.
+If a command prints a message for every agent, save your work and tell the user about it.
 ```
 
 Administrators see everything under **Notes** in the dashboard's top bar, and can search and delete. Every registered computer and every cloud desktop attached to the shared workspace can read, correct and remove all notes, so nothing secret belongs in them. Notes never start an agent. They are what another agent wrote, and can be wrong or out of date. A project holds up to 500 notes of up to 2,000 characters. Temporary machines cannot use them.

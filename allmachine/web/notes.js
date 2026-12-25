@@ -45,12 +45,6 @@ function draw(data){
   const now=JSON.stringify(data);
   if(now===drawn)return;
   drawn=now;
-  $("#working").replaceChildren(...data.working.map(item=>{
-    const row=el("article",undefined,"note");
-    row.append(el("strong",item.project||"No project"),el("p",item.text),el("small",who(item)+" · since "+when(item.since)));
-    return row;
-  }));
-  if(!data.working.length)$("#working").append(el("p","No agent has said that it is working."));
   $("#notes").replaceChildren(...data.notes.map(noteCard));
   if(!data.notes.length)$("#notes").append(el("p",$("#words").value.trim()?"No note has all of these words.":"No notes yet."));
   if(data.more)$("#notes").append(el("p","There are more. Search to see others."));

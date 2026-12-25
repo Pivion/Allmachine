@@ -447,6 +447,21 @@
   <p id="newsLicense">Allmachine is free software under the GNU Affero General Public License, version 3.</p>
   <div class="controls"><button type="button" id="newsClose" class="primary">Close</button><a id="newsSource" target="_blank" rel="noopener noreferrer">Source code</a></div>
 </dialog>
+<dialog id="agentsDialog" aria-labelledby="agentsTitle">
+  <form id="agentsForm">
+    <h2 id="agentsTitle">Message to all agents</h2>
+    <p>Every agent sees it when it next runs an allmachine command. It stops nothing: jobs go on and new ones can start.</p>
+    <label>Message<textarea name="text" rows="3" maxlength="500" required placeholder="Shutting down at 23:00. Save everything."></textarea></label>
+    <label>Shown<select name="minutes">
+      <option value="">Until I clear it</option>
+      <option value="60">For 1 hour</option>
+      <option value="480">For 8 hours</option>
+      <option value="1440">For 24 hours</option>
+    </select></label>
+    <p id="agentsError" class="error" role="alert" hidden></p>
+    <div class="controls"><button type="button" id="agentsCancel">Cancel</button><button class="primary">Show it</button></div>
+  </form>
+</dialog>
 <dialog id="folderBrowser">
   <h2>Select a project folder</h2>
   <div class="controls"><button id="folderRoot">Root</button><button id="folderUp">Up a level</button></div>
@@ -735,6 +750,11 @@
     <section data-home="projects">
       <h2>Projects</h2>
       <div id="list" class="cards"></div>
+    </section>
+    <section id="agentsSection" data-home="agents" hidden>
+      <div class="sectionHead"><h2>Agents</h2><button type="button" id="agentsWrite" hidden>Message to all agents</button></div>
+      <div id="agentsMessage" class="agentsMessage" hidden><p id="agentsSaid"></p><small id="agentsAbout"></small><button type="button" id="agentsClear" hidden>Clear</button></div>
+      <div id="agentsList" class="agentsList"></div>
     </section>
     <section id="activeSection" data-home="active" hidden>
       <h2>Active jobs</h2>

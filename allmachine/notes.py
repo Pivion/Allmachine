@@ -1,9 +1,9 @@
-"""Notes that agents leave for each other, and what each is doing now.
+"""Notes that agents leave for each other.
 
-A note is a short text about everything, a project or a file in a project. A
-status is one line that ends by itself. Both are written and read by agents in
-cloud desktops (over the desktop tool's socket) and on registered computers
-(with that computer's key). An administrator can read and delete them.
+A note is a short text about everything, a project or a file in a project,
+written and read by agents in cloud desktops (over the desktop tool's socket)
+and on registered computers (with that computer's key). An administrator can
+read and delete them. What each agent is doing now is in presence.py.
 
 The name is the author's to choose; where something comes from is set here.
 Nothing in a note is acted on, and it is given out as somebody's words only.
@@ -19,8 +19,7 @@ from starlette.exceptions import HTTPException
 from .accounts import transaction
 from .common import label
 
-TEXT, STATUS, NAME, FILE = 2000, 200, 40, 400  # characters
-MINUTES, LONGEST = 30, 8 * 60  # how long a status holds
+TEXT, NAME, FILE = 2000, 40, 400  # characters
 PER_PROJECT, ALL = 500, 5000  # notes kept
 RATE = 60  # changes a minute from one place
 FOUND = 100  # notes in one answer
@@ -53,10 +52,8 @@ class Notes:
                 "edited INTEGER, editor TEXT)"
             )
             db.execute("CREATE INDEX IF NOT EXISTS notes_by_project ON notes(project, id)")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS note_status(name TEXT, kind TEXT, origin TEXT, project TEXT, "
-                "text TEXT, since INTEGER, until INTEGER, PRIMARY KEY(name, kind, origin, project))"
-            )
+            # Agents said here what they do, until their commands told.
+            db.execute("DROP TABLE IF EXISTS note_status")
 
     def check(self):
         """Nobody gets in, agents and administrators, while it is switched off."""
@@ -107,12 +104,6 @@ class Notes:
             times.append(now)
 
     # Reading
-
-    def working(self, project=None):
-        with transaction(self.path) as db:
-            db.execute("DELETE FROM note_status WHERE until<=?", (int(self.now()),))
-            rows = db.execute("SELECT * FROM note_status ORDER BY since DESC").fetchall()
-        return [dict(row) for row in rows if project is None or row["project"] == project]
 
     def find(self, project=None, words="", file="", limit=FOUND):
         """The newest notes, of one project ('' is everything) or of all."""
@@ -179,30 +170,6 @@ class Notes:
                 raise HTTPException(404, "There is no note of that number.")
         return dict(id=body["id"])
 
-    def status(self, body, name, kind, origin):
-        project = self.project(body.get("project"))
-        who = (name, kind, origin, project)
-        if body.get("text") is None:
-            with transaction(self.path) as db:
-                done = db.execute(
-                    "DELETE FROM note_status WHERE name=? AND kind=? AND origin=? AND project=?", who
-                ).rowcount
-            return dict(cleared=bool(done), project=project)
-        text, minutes = clean(body["text"], STATUS, "a status"), body.get("minutes", MINUTES)
-        if type(minutes) is not int or not 1 <= minutes <= LONGEST:
-            raise HTTPException(400, f"A status holds for 1 to {LONGEST} minutes.")
-        now = int(self.now())
-        with transaction(self.path) as db:
-            old = db.execute(
-                "SELECT since FROM note_status WHERE name=? AND kind=? AND origin=? AND project=? AND text=? AND until>?",
-                (*who, text, now),
-            ).fetchone()
-            db.execute(
-                "INSERT OR REPLACE INTO note_status VALUES(?,?,?,?,?,?,?)",
-                (*who, text, old["since"] if old else now, now + minutes * 60),
-            )
-        return dict(project=project, minutes=minutes)
-
     def handle(self, body, kind, origin):
         """One request of an agent, whose origin the caller established."""
         self.check()
@@ -213,13 +180,15 @@ class Notes:
             project = self.project(body.get("project"))
             notes, more = self.find(project, file=self.file(body.get("file"), project))
             general = self.find("", limit=20)[0] if project and not body.get("file") else []
-            return dict(project=project, working=self.working(), notes=notes, general=general, more=more, now=int(self.now()))
+            return dict(project=project, notes=notes, general=general, more=more, now=int(self.now()))
         if op == "search":
             words = clean(body.get("words"), 200, "words to look for")
             project = None if body.get("project") is None else self.project(body["project"])
             notes, more = self.find(project, words)
             return dict(notes=notes, more=more, now=int(self.now()))
-        if op not in ("add", "edit", "remove", "status"):
+        if op == "status":
+            raise HTTPException(410, "Your status comes from the commands you run now. Update Allmachine there to say more about it.")
+        if op not in ("add", "edit", "remove"):
             raise HTTPException(400, "Unknown request for notes.")
         name = clean(body.get("as", "agent"), NAME, "a name")
         self.pace(kind, origin)
@@ -227,12 +196,10 @@ class Notes:
             return self.add(body, name, kind, origin)
         if op == "edit":
             return self.edit(body, name)
-        if op == "remove":
-            return self.remove(body)
-        return self.status(body, name, kind, origin)
+        return self.remove(body)
 
     def overview(self, words=""):
         """Everything for the dashboard's page, newest first."""
         self.check()
         notes, more = self.find(None, words if isinstance(words, str) else "", limit=300)
-        return dict(working=self.working(), notes=notes, more=more)
+        return dict(notes=notes, more=more)

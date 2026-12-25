@@ -12,13 +12,18 @@ import time
 from pathlib import Path
 
 
-def request(body):
+def exchange(body, timeout=12):
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(12)
+        conn.settimeout(timeout)
         conn.connect("/opt/allmachine/workspace/agent.sock")
-        body["desktop_id"] = os.environ.get("DESKTOP_ID", "main")
+        # This tool shows the message for all agents by itself.
+        body = dict(body, desktop_id=os.environ.get("DESKTOP_ID", "main"), told=True)
         conn.sendall(json.dumps(body).encode() + b"\n")
-        data = json.loads(conn.makefile("rb").readline(1024 * 1024))
+        return json.loads(conn.makefile("rb").readline(1024 * 1024))
+
+
+def request(body):
+    data = exchange(body)
     if "error" in data:
         raise SystemExit(data["error"])
     return data
@@ -86,7 +91,56 @@ def notes():
     return "Notes of the agents (allmachine notes)\n" + said
 
 
+def library():
+    """What this tool shares with the clients on registered computers."""
+    here = Path(__file__).resolve()
+    for root in (here.parents[2], Path("/opt/allmachine")):
+        if (root / "allmachine/worker.py").is_file():
+            sys.path.insert(0, str(root))
+            from allmachine import worker
+
+            return worker
+    raise ValueError("This desktop's image is incomplete. Recreate the desktop.")
+
+
+def agents(body):
+    """Ask who is there, or say so. Raises ValueError where the server refuses."""
+    try:
+        data = exchange(dict(body, action="agents"), 5)
+    except FileNotFoundError:
+        raise ValueError("This desktop has a separate home, without the other agents.") from None
+    if "error" in data:
+        raise ValueError(data["error"])
+    return data
+
+
+# Tools of their own. What an agent does with one is part of its status.
+TOOLS = ("software", "vm", "notes", "nas", "home", "notify", "tunnel", "apis", "app", "admin")
+
+
+def begin():
+    """Before any command: show the message for all agents and say who is at it.
+
+    Returns the reason given with -x, which may stand before a command.
+    """
+    why, words = "", sys.argv[1:]
+    if words[:1] in (["-x"], ["--explain"]):
+        if len(words) < 2:
+            raise SystemExit('Say what you are doing: allmachine -x "WHAT"')
+        why, words = words[1], words[2:]
+        sys.argv = [sys.argv[0], *words]
+        if not words:
+            raise SystemExit(library().agent_doing(why, agents))
+    if words and not words[0].startswith("-"):
+        library().agent_hello(
+            agents, lambda line: print(line, file=sys.stderr, flush=True),
+            words[0] if words[0] in TOOLS else "", why,
+        )  # fmt: skip
+    return why
+
+
 def main():
+    why = begin()
     if sys.argv[1:2] == ["software"]:
         # Ubuntu packages for this desktop: search, install, remove, update.
         tool = "/usr/local/bin/allmachine-software"
@@ -126,9 +180,12 @@ def main():
         # Manage Allmachine itself, where an administrator allowed this desktop to.
         tool = "/usr/local/bin/allmachine-admin"
         os.execv(tool, [tool, *(sys.argv[2:] or ["--help"])])
+    if sys.argv[1:2] == ["agents"]:
+        raise SystemExit(library().agents_cli(sys.argv[2:], agents))
     parser = argparse.ArgumentParser(
         prog="allmachine",
         description="List work machines, run a command or check a job.",
+        epilog='Before any command, -x "WHY" says what it is for; alone, what you are doing. Others see it in allmachine agents.',
     )
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("list")
@@ -165,12 +222,13 @@ def main():
     commands.add_parser(
         "admin", help="Manage Allmachine from this desktop, if it was allowed to"
     )
+    commands.add_parser("agents", help="What the other agents are doing", add_help=False)
     commands.add_parser("stop").add_argument("id", type=int)
     status = commands.add_parser("status")
     status.add_argument("id", type=int)
     run = commands.add_parser(
         "run",
-        usage="allmachine run MACHINE [--project PROJECT] [--wait SECONDS] [--send FILE] [--bring NAME] -- PROGRAM [ARG ...]",
+        usage="allmachine run MACHINE [-x WHY] [--project PROJECT] [--wait SECONDS] [--send FILE] [--bring NAME] -- PROGRAM [ARG ...]",
         description="With --send or --bring the command gets a folder of its own for the time it runs. "
         "Write {files} where its path belongs: allmachine run pc --send a.pdf -- lp {files}/a.pdf",
     )
@@ -183,6 +241,7 @@ def main():
     fetch.add_argument("id", type=int)
     fetch.add_argument("name")
     fetch.add_argument("path", nargs="?", type=Path)
+    run.add_argument("-x", "--explain", default=why, metavar="WHY", help="what this is for, for the other agents and the user")
     run.add_argument("machine")
     run.add_argument("--project", default="")
     run.add_argument("--wait", type=int, default=60)
@@ -191,6 +250,7 @@ def main():
     args = vars(parser.parse_args(parts[:sep]))
     wait = args.pop("wait", 0)
     if args["action"] == "run":
+        args["agent"] = dict(library().agent_who(), why=args.pop("explain"))
         args["argv"] = parts[sep + 1 :]
         if not args["argv"]:
             run.error("Supply a command after --")
@@ -218,6 +278,11 @@ def main():
                 "This desktop has a separate home. Shared storage and work on registered machines are disconnected."
             )
             return
+        try:
+            library().agents_cli([], agents)
+        except (OSError, ValueError) as exc:
+            print("What the other agents do could not be read.", exc)
+        print()
         if not live or live["server"].get("notes") is not False:
             print(notes())
         print(

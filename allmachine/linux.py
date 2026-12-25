@@ -4958,7 +4958,8 @@ WINDOWS_COMMANDS = dict(
     restart="Restart the client",
     quit="Stop the client",
     update="Check for a newer client and install it",
-    notes="Share notes and what you are doing with the other agents of the server",
+    notes="Share notes with the other agents of the server",
+    agents='What the agents are doing; allmachine -x "WHAT" says what you do',
 )
 
 
@@ -4979,13 +4980,13 @@ def windows_ask(folder, op):
 def windows_cli(argv, base, folder):
     """The allmachine command on Windows: a few words to the running client."""
     action = argv[0] if argv else "help"
-    if action == "notes":
+    if action in client.AGENT_COMMANDS:
         try:
             machine = json.loads((folder / "machine.json").read_text())
         except (OSError, ValueError):
             machine = None
         try:
-            return client.notes_command(argv[1:], machine)
+            return client.agent_command(argv, machine)
         except (OSError, ValueError) as exc:
             print("Allmachine:", exc)
             return 1

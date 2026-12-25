@@ -61,6 +61,33 @@ def history(entries, count):
         print(f"{len(entries) - count} older: allmachine admin deploy --history {len(entries)}")
 
 
+def message_command(args):
+    if args.clear and args.text:
+        raise SystemExit("Give a text or --clear, not both.")
+    if args.clear:
+        print("Cleared." if post("agents", dict(op="clear"))["cleared"] else "There was no message.")
+        return
+    if args.text:
+        body = dict(op="message", text=args.text)
+        if args.minutes is not None:
+            body["minutes"] = args.minutes
+        post("agents", body)
+        print("Every agent sees it with its next allmachine command. Who has: allmachine admin message")
+        return
+    state = get("state").get("agents") or {}
+    message, agents = state.get("message"), state.get("agents", [])
+    if not message:
+        print("There is no message.")
+        return
+    until = time.strftime(", until %Y-%m-%d %H:%M", time.localtime(message["until"])) if message["until"] else ""
+    print(f"{message['text']}\n  from {message['author']}{until}")
+    for agent in agents:
+        place = " · ".join(filter(None, [agent["name"], agent["origin_name"], agent["project"]]))
+        print(("  seen      " if agent["told"] else "  NOT SEEN  ") + place)
+    if not agents:
+        print("  No agent has run a command in the last hour.")
+
+
 def ask(request):
     """Send one request. Returns (status, data)."""
     try:
@@ -352,6 +379,13 @@ def main(argv):
     sub.add_parser(
         "web", help="A single-use link that signs a browser in (Development level)"
     )
+    say = sub.add_parser(
+        "message",
+        help="Show every agent a message with its next allmachine command (Development level), or see who has seen it",
+    )
+    say.add_argument("text", nargs="?", help="Leave it out to see the message there is and who has seen it")
+    say.add_argument("--minutes", type=int, help="How long it stands; until it is cleared unless given")
+    say.add_argument("--clear", action="store_true", help="Take the message back")
     ship = sub.add_parser(
         "deploy",
         help="Rebuild and replace the dashboard from a commit (Development level, host opt-in)",
@@ -397,6 +431,8 @@ def main(argv):
         machine_command(args)
     elif args.action == "settings":
         settings_command(args.settings)
+    elif args.action == "message":
+        message_command(args)
     elif args.action == "deploy":
         if args.history is not None:
             if args.commit:

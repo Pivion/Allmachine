@@ -782,9 +782,9 @@ def dispatch(args):
 def main():
     parser = headless.parser(graphical=True)
     try:
-        if sys.argv[1:2] == ["notes"]:
+        if sys.argv[1:] and sys.argv[1] in client.AGENT_COMMANDS:
             machine = json.loads(KEY.read_text()) if KEY.is_file() else None
-            return client.notes_command(sys.argv[2:], machine)
+            return client.agent_command(sys.argv[1:], machine)
         return dispatch(parser.parse_args())
     except (
         OSError,

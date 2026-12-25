@@ -73,6 +73,9 @@ What the suite covers:
 | `tests/test_windows_share.py` | Sharing a folder from Windows: name rules everywhere, and on Windows the real file server against attempts to leave the folder |
 | `tests/test_desktop_settings.py` | Which desktop settings apply at once and which recreate, the manager's limits step |
 | `tests/test_apps.py`, `test_app_manager.py`, `test_app_open.py`, `test_app_permissions.py` | Cloud apps: publishing and approval, their containers, their own addresses, and what they may use |
+| `tests/test_presence.py` | What agents do and the message for all, from the server to the `allmachine` command in a desktop and on a computer |
+| `tests/test_parallel_jobs.py` | Several jobs at once, and older clients and servers beside newer ones |
+| `tests/test_deploys.py` | The history of deployments |
 | `tests/test_notes.py` | Notes of agents: what is kept, the three ways in, and `allmachine notes` on a computer and in a cloud desktop |
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
@@ -123,6 +126,8 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 | `allmachine/homeassistant.py`, `deploy/container/home.py` | Home Assistant and `allmachine home` |
 | `allmachine/notify.py`, `deploy/container/notify.py` | Messages through Gotify and `allmachine notify` |
 | `allmachine/notes.py`, `deploy/container/notes.py` | Notes that agents share |
+| `allmachine/presence.py` | What each agent is doing, told from its commands, and the message for all of them |
+| `allmachine/deploys.py` | The history of deployments |
 | `deploy/base/` | The base of the image, without what may not be passed on |
 | `deploy/windows/`, `allmachine/windows_setup.py` | A Windows virtual machine for testing, the Windows runtime and the setup program |
 | `deploy/container/` | Scripts that run inside the containers |

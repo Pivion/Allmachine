@@ -30,7 +30,7 @@ def transaction(path):
 
 
 # The sections of the dashboard's home page (data-home in index.html).
-HOME = ("desktops", "apps", "machines", "storage", "projects", "active", "jobs")
+HOME = ("desktops", "apps", "machines", "storage", "projects", "agents", "active", "jobs")
 
 # Unsuccessful sign-ins allowed in a minute: for one account from one address,
 # and for the whole server.

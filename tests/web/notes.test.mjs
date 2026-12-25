@@ -15,31 +15,29 @@ async function open(data) {
 }
 
 test("notes are shown as text, with their project, file and author", async () => {
-  const web = await open({working: [{project: "", text: "tidying up", name: "codex", kind: "machine", origin: "pc", origin_name: "My PC", since: 1700000000}], notes: [NOTE], more: true});
+  const web = await open({notes: [NOTE], more: true});
   const [card, more] = web.$("#notes").children;
   assert.equal(card.children[1].textContent, NOTE.text);
   assert.equal(card.querySelectorAll("img").length, 0);
   assert.match(card.children[0].textContent, /websiteapp\.js/);
   assert.match(card.children[2].textContent, /^#7 · claude · cloud desktop Agent desktop · /);
   assert.match(more.textContent, /There are more/);
-  assert.match(web.$("#working").textContent, /No projecttidying upcodex · computer My PC/);
 });
 
 test("an empty page says so", async () => {
-  const web = await open({working: [], notes: [], more: false});
+  const web = await open({notes: [], more: false});
   assert.equal(web.$("#notes").textContent, "No notes yet.");
-  assert.match(web.$("#working").textContent, /No agent/);
 });
 
 test("a note is deleted only after a yes", async () => {
-  const web = await open({working: [], notes: [NOTE], more: false});
+  const web = await open({notes: [NOTE], more: false});
   const button = web.$("#notes").querySelector("button");
   web.run("confirm=()=>false");
   await button.onclick();
   assert.equal(web.sent.filter(item => item.body).length, 0);
   web.run("confirm=()=>true");
   web.reply(200, {id: 7});
-  web.reply(200, {working: [], notes: [], more: false});
+  web.reply(200, {notes: [], more: false});
   await button.onclick();
   assert.equal(JSON.stringify(web.sent.find(item => item.body).body), JSON.stringify({op: "remove", id: 7}));
   assert.equal(web.$("#notes").textContent, "No notes yet.");

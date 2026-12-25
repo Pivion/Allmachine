@@ -57,6 +57,7 @@ from .homeassistant import Refused as HomeRefused
 from .job_files import number
 from .notes import Notes
 from .notify import Notify, Watch
+from .presence import Presence
 from .proxmox import PERMISSIONS as PROXMOX_PERMISSIONS
 from .proxmox import USER as PROXMOX_USER
 from .proxmox import Proxmox, Refused
@@ -422,6 +423,28 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         lambda: {key: item["project"] for key, item in queue.project_catalog().items()},
         lambda: sites.general["notes_enabled"],
     )
+
+    def known_project(name):
+        """The project an agent says it is in, if there is one of that name."""
+        return name if label(name) and name in queue.project_catalog() else ""
+
+    def named(kind, origin):
+        known = queue.machines if kind == "machine" else managed.items if managed else {}
+        return known.get(origin, {}).get("name", origin)
+
+    presence = queue.presence = Presence(db_path, known_project)
+
+    def agents_there(body, kind, origin):
+        """What an agent may ask, whose origin the caller established."""
+        if body.get("op") == "hello":
+            return presence.hello(body, kind, origin)
+        if body.get("op") == "list":
+            return presence.overview(named)
+        if body.get("op") == "projects":
+            return dict(projects=notes.projects())
+        raise HTTPException(400, "Unknown request for agents.")
+
+    queue.agents_there = agents_there
     installers = {}
     devices = Devices(queue, accounts)
     queue.screens = desktops.online
@@ -891,7 +914,7 @@ rm -f "$f"
                 if not admin:
                     raise HTTPException(403, "Only an administrator reads the notes here.")
                 reply = await run_in_threadpool(notes.overview, request.query_params.get("words", ""))
-                for entry in reply["working"] + reply["notes"]:
+                for entry in reply["notes"]:
                     known = queue.machines if entry["kind"] == "machine" else managed.items if managed else {}
                     entry["origin_name"] = known.get(entry["origin"], {}).get("name", entry["origin"])
                 return JSONResponse(reply)
@@ -1122,6 +1145,9 @@ rm -f "$f"
                         can_download=sites.permits("client_access", user),
                         windows_setup=windows_setup.size(),
                         nas=nas.card() if admin and nas else None,
+                        agents=await run_in_threadpool(presence.overview, named)
+                        if not demo and sites.permits("command_access", user)
+                        else None,
                         can_notes=bool(admin and not demo and notes.enabled()),
                         client_version=VERSION,
                         server_version=running_version(),
@@ -1257,7 +1283,7 @@ rm -f "$f"
             return await job_file(request)
         # A registered computer's own calls carry its key, not a browser's
         # session, so there is no page whose origin could be checked.
-        if action not in ("worker", "notes-machine") and request.headers.get("origin") != site.origin:
+        if action not in ("worker", "notes-machine", "agents-machine") and request.headers.get("origin") != site.origin:
             raise HTTPException(403, "Unexpected site")
         if request.headers.get("content-type") != "application/json":
             raise HTTPException(415)
@@ -1278,15 +1304,16 @@ rm -f "$f"
                     queue.tick, body, request.headers.get("authorization")
                 )
             )
-        if action == "notes-machine" and not demo:
+        if action in ("notes-machine", "agents-machine") and not demo:
             # An agent on a registered computer, known by that computer's key.
             machine = body.get("machine")
             info = queue.machines.get(machine) if label(machine) else None
             if not registry.authorized(info, request.headers.get("authorization")):
                 raise HTTPException(403, "Registration revoked.")
             if info.get("expires"):
-                raise HTTPException(403, "A temporary machine takes no part in the notes.")
-            return JSONResponse(await run_in_threadpool(notes.handle, body, "machine", machine))
+                raise HTTPException(403, "A temporary machine takes no part in this.")
+            answer = notes.handle if action == "notes-machine" else agents_there
+            return JSONResponse(await run_in_threadpool(answer, body, "machine", machine))
         if action in ("resume-launcher", "forget-launcher") and not demo:
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to restore a client session.")
@@ -1454,6 +1481,11 @@ rm -f "$f"
             return JSONResponse(
                 shares.ticket(site, user, sid, body, publish=action == "publish-folder")
             )
+        if action == "agents" and not demo:
+            if not admin:
+                raise HTTPException(403, "Only an administrator writes to every agent.")
+            author = control["channel"].called(user["name"]) if control else user["name"]
+            return JSONResponse(await run_in_threadpool(presence.tell, body, author))
         if action == "notes" and not demo:
             if not admin:
                 raise HTTPException(403, "Only an administrator deletes notes here.")

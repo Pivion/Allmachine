@@ -2213,24 +2213,51 @@ def terminal_requirements():
     return missing
 
 
-def notes_command(argv, machine):
-    """allmachine notes on a registered computer: its key says where a note is from."""
+def machine_ask(machine, action, what):
+    """Asks the server as this computer: its key says where a note or an agent is."""
 
     def ask(body):
         # Asked only now, so that --help works on any computer.
         if not machine or not machine.get("token"):
-            raise ValueError("Register this computer first: the notes belong to its server.")
+            raise ValueError(f"Register this computer first: the {what} belong to its server.")
         try:
             return worker.machine_post(
-                machine["server"], "notes-machine", machine["token"],
+                machine["server"], action, machine["token"],
                 dict(body, machine=machine["machine"]), machine.get("certificate"),
             )  # fmt: skip
         except ValueError as exc:
             if str(exc) == "Unexpected site":
-                raise ValueError("This server is older and has no notes. Update it first.") from None
+                raise ValueError(f"This server is older and has no {what}. Update it first.") from None
             raise
 
-    return worker.notes_cli(argv, ask)
+    return ask
+
+
+def notes_command(argv, machine):
+    """allmachine notes on a registered computer."""
+    return worker.notes_cli(argv, machine_ask(machine, "notes-machine", "notes"))
+
+
+# The commands on a registered computer that are for the agents working there.
+AGENT_COMMANDS = ("notes", "agents", "-x", "--explain")
+
+
+def agent_command(argv, machine):
+    """allmachine notes, agents and -x, each after the message for all agents."""
+    ask, why = machine_ask(machine, "agents-machine", "agents"), ""
+    if argv[0] in ("-x", "--explain"):
+        if len(argv) < 2:
+            raise ValueError('Say what you are doing: allmachine -x "WHAT"')
+        why, argv = argv[1], argv[2:]
+        if not argv:
+            return worker.agent_doing(why, ask)
+    if argv[0] not in ("notes", "agents"):
+        raise ValueError("On a registered computer, -x stands alone or before notes.")
+    if machine and machine.get("token"):
+        worker.agent_hello(ask, lambda line: print(line, file=sys.stderr, flush=True), "notes" if argv[0] == "notes" else "", why)
+    if argv[0] == "notes":
+        return notes_command(argv[1:], machine)
+    return worker.agents_cli(argv[1:], ask)
 
 
 def forget_chat(folder):

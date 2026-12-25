@@ -252,6 +252,13 @@ def main():
     until = time.monotonic() + wait
     if wait and "id" in reply:
         print("Allmachine job", reply["id"], file=sys.stderr, flush=True)
+    if args["action"] == "run" and reply.get("beside"):
+        others = ", ".join(f"{job['id']} on {job['machine']}" for job in reply["beside"])
+        print(
+            f"Also running in this project: job {others}. They can change the same files.",
+            file=sys.stderr,
+            flush=True,
+        )
     while reply.get("status") in ("queued", "running") and time.monotonic() < until:
         time.sleep(1)
         reply = request(dict(action="status", id=reply["id"]))

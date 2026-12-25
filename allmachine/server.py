@@ -224,6 +224,15 @@ class Queue:
         now = int(time.time())
         mounted = body.get("mounted") is True
         report = body.get("report")
+        # A client that runs several jobs sends the rest of them beside the
+        # one report that older servers read.
+        parallel = body.get("parallel") is True
+        reports = [] if report is None else [report]
+        if parallel:
+            others = body.get("others", [])
+            if not isinstance(others, list) or len(others) > 64:
+                raise HTTPException(400, "Invalid result")
+            reports += others
         metrics = body.get("metrics", {})
         if not isinstance(metrics, dict) or any(
             key not in ("cpu", "memory", "disk")
@@ -241,6 +250,7 @@ class Queue:
                 body.get("work_session") if agent.permitted(self.sites) else None,
                 body.get("shares"),
                 body.get("carries") is True,
+                parallel,
             )
             self.live[machine] = (
                 (0 if body.get("stopped") is True else now),
@@ -266,7 +276,8 @@ class Queue:
             self.monitoring.discard(machine)
             if not mounted and body.get("monitoring") is True:
                 self.monitoring.add(machine)
-            if report is not None:
+            stops = []
+            for report in reports:
                 if (
                     not isinstance(report, dict)
                     or type(report.get("id")) is not int
@@ -297,29 +308,34 @@ class Queue:
                     )
                 if report["status"] != "running":
                     self.agents.files.end(report["id"])
-                return self.agents.handle_stop(db, report) if updated.rowcount else {}
+                if updated.rowcount and "stop_job" in self.agents.handle_stop(db, report):
+                    stops.append(report["id"])
+            if reports and not parallel:
+                return {"stop_job": stops[0]} if stops else {}
             if body.get("stopped") is True:
                 return {}
+            known = {report["id"] for report in reports}
+            running = {
+                row["id"]
+                for row in db.execute(
+                    "SELECT id FROM jobs WHERE machine=? AND status='running'", (machine,)
+                )
+            }
             # No matching report means the worker lost the job. Do not claim a
             # cancellation was confirmed in that case.
-            db.execute(
-                """DELETE FROM job_stops WHERE id IN
-                     (SELECT id FROM jobs WHERE machine=? AND status='running')""",
-                (machine,),
-            )
             # Never rerun an uncertain job after an interrupted request or power failure.
-            db.execute(
-                """UPDATE jobs SET status='interrupted', updated=?
-                WHERE machine=? AND status='running'""",
-                (now, machine),
-            )
-            self.agents.files.end_all(machine)
-            item = db.execute(
+            for lost in running - known:
+                db.execute("DELETE FROM job_stops WHERE id=?", (lost,))
+                db.execute(
+                    "UPDATE jobs SET status='interrupted',updated=? WHERE id=?", (now, lost)
+                )
+            self.agents.files.end_all(machine, known)
+            given = []
+            for item in db.execute(
                 """SELECT id,machine,project,task FROM jobs WHERE machine=?
-                AND status='queued' ORDER BY id LIMIT 1""",
-                (machine,),
-            ).fetchone()
-            if item:
+                AND status='queued' ORDER BY id LIMIT ?""",
+                (machine, agent.JOBS if parallel else 1),
+            ).fetchall():
                 job = self.agents.claim(self, item)
                 if job and (
                     job.get("location")
@@ -330,12 +346,15 @@ class Queue:
                         "UPDATE jobs SET status='running',updated=? WHERE id=?",
                         (now, item["id"]),
                     )
-                    return {"job": job}
+                    given.append(job)
+                    continue
                 db.execute(
                     "UPDATE jobs SET status='unavailable',updated=? WHERE id=?",
                     (now, item["id"]),
                 )
-            return {}
+            if parallel:
+                return dict(parallel=True, jobs=given, stop_jobs=stops)
+            return {"job": given[0]} if given else {}
 
 
 # Reachable whatever protocol a program speaks, so that it can update.

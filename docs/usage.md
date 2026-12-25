@@ -79,7 +79,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ### Jobs
 
-**Active jobs** lists queued and running commands, with **Cancel job** for those you may cancel. **Jobs** lists the most recent finished commands from every machine and project, newest first, with no filter. Click a row to see its output tail.
+**Active jobs** lists queued and running commands, with **Cancel job** for those you may cancel. Up to 32 can run at the same time on a computer, also in the same project, where they can get in each other's way. A computer whose client is older than 0.30.0 runs one at a time. **Jobs** lists the most recent finished commands from every machine and project, newest first, with no filter. Click a row to see its output tail.
 
 
 ### Settings

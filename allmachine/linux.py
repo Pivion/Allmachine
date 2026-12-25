@@ -4413,7 +4413,7 @@ class Window(W.QWidget if W else object):
         self.auto_pending = False
         if self.running():
             self.stop_event.set()
-            self.worker_state.setText("Stopping after the active command finishes…")
+            self.worker_state.setText("Stopping once the running commands have finished…")
             self.refresh_controls()
 
     def start_worker(self):

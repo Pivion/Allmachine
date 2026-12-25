@@ -33,6 +33,10 @@ def permitted(sites):
     )
 
 
+# How many jobs a computer has at a time, so that an agent in a loop cannot swamp it.
+JOBS = 32
+
+
 class AgentJobs:
     """Never persist command arguments. Drop unclaimed work on restart or session change."""
 
@@ -44,6 +48,8 @@ class AgentJobs:
         # Files that go with a command, and the computers whose client can take them.
         self.files = JobFiles(Path(path).parent / "job-files")
         self.carries = set()
+        # Those whose client runs several jobs side by side.
+        self.parallel = set()
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS agent_jobs(id INTEGER PRIMARY KEY,exit_code INTEGER)"
@@ -161,8 +167,9 @@ class AgentJobs:
                 result[key] = dict(share=item["identity"], folder=item["project"])
         return result
 
-    def observe(self, machine, value, shares=None, carries=False):
+    def observe(self, machine, value, shares=None, carries=False, parallel=False):
         (self.carries.add if carries else self.carries.discard)(machine)
+        (self.parallel.add if parallel else self.parallel.discard)(machine)
         if isinstance(value, str) and 24 <= len(value) <= 96 and value.isalnum():
             self.sessions[machine] = value
             self.shares[machine] = (
@@ -381,11 +388,20 @@ class AgentJobs:
                 raise HTTPException(
                     409, "This project is not connected on the selected machine."
                 )
-            if db.execute(
-                "SELECT 1 FROM jobs WHERE status IN ('queued','running') AND (machine=? OR (project=? AND project<>'')) LIMIT 1",
-                (machine, project),
-            ).fetchone():
-                raise HTTPException(409, "This machine or project already has a job.")
+            active = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT id,machine,project FROM jobs WHERE status IN ('queued','running') ORDER BY id"
+                )
+            ]
+            busy = sum(row["machine"] == machine for row in active)
+            if busy and machine not in self.parallel:
+                raise HTTPException(
+                    409,
+                    "This machine already has a job, and its client is too old to run more than one at a time. Wait, or update it first.",
+                )
+            if busy >= JOBS:
+                raise HTTPException(409, f"This machine already has {busy} jobs. Wait until one has ended.")
             try:
                 plan = self.files.plan(owner, body.get("files"), body.get("returns"))
             except ValueError as exc:
@@ -409,7 +425,13 @@ class AgentJobs:
                 time.monotonic() + 30,
                 place,
             )
-            return dict(id=job, status="queued")
+            # Nothing keeps two jobs from changing the same files, so say it.
+            beside = [
+                dict(id=row["id"], machine=row["machine"])
+                for row in active
+                if project and row["project"] == project
+            ]
+            return dict(id=job, status="queued", beside=beside)
 
 
 async def listen(queue, path=SOCKET, uid=1000, gid=1000):

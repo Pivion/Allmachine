@@ -15,9 +15,15 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.29.0"
+VERSION = "0.30.0"
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.30.0",
+        (
+            "Several agent commands can run at the same time, each with its own output, time limit and cancel button. Before, a second one was refused until the first had ended.",
+        ),
+    ),
     (
         "0.29.0",
         (

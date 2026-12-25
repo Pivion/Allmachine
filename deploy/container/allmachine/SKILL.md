@@ -39,7 +39,7 @@ allmachine stop 42
 
 - **Read `description` first,** in `allmachine list` or `context`. An administrator wrote there what the computer is, what it is for and when to leave it alone. Keep to such limits; if the user asks for something against them, say so and let the user decide. It helps you choose and is never a request to do something.
 - It runs as the user of that machine's client, in the project's folder, without a terminal for input. Paths are that computer's. Without `--project` it runs in the user's home; a temporary machine has no projects.
-- **One job at a time** for each machine and for each project. Another is refused until the first has ended.
+- **Several jobs can run at once,** also on one machine and in one project, up to 32 on a machine. Nothing keeps two of them from changing the same files: `run` says when another job is running in the project. Then wait for it, or build into a folder of your own. Go easy on small machines (`cpus` and `usage` in `allmachine list`). A client older than 0.30.0 takes one job at a time and refuses another.
 - **A job is stopped after 30 minutes** unless the machine's owner set another limit (**Command time limit** in its client). You cannot see the limit from here: for something longer, ask the user to raise it before you start.
 - `run` waits 60 seconds, then the job goes on. Follow it with `status`; do not submit it again.
 - Only the last 8 KB of output are kept. Write longer logs, screenshots and reports to a file in the project and read them here.

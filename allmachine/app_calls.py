@@ -519,7 +519,8 @@ class Calls:
         )  # fmt: skip
         with transaction(self.path) as db:
             db.execute("INSERT OR REPLACE INTO app_jobs VALUES(?,?)", (started["id"], app))
-        return started
+        # Whose other jobs run in the project is not the app's business.
+        return {k: v for k, v in started.items() if k != "beside"}
 
     def stop_commands(self, app):
         """End what an app started, when it may not start anything any more."""

@@ -161,11 +161,11 @@ class JobFiles:
                     if not self.files.get(key, {}).get("done"):
                         self.drop(key)
 
-    def end_all(self, machine):
-        """The computer has none of the jobs it began any more. Waiting ones stay."""
+    def end_all(self, machine, keep=()):
+        """The computer has none of the jobs it began any more, but those to keep. Waiting ones stay."""
         with self.lock:
             for job, item in list(self.jobs.items()):
-                if item["machine"] == machine and item["begun"]:
+                if item["machine"] == machine and item["begun"] and job not in keep:
                     self.end(job)
 
     def forget(self, owner):

@@ -732,6 +732,66 @@ def run_command(config, job, output, *, demo=False, exit_codes=None, cancel=None
         return False
 
 
+# Seconds between two reports, and how much output one may carry: a server
+# takes requests of up to 128 KB.
+PAUSE = 3
+REPORT = 90000
+
+
+class Job:
+    """One command that runs, with an output and an end of its own."""
+
+    def __init__(self, config, job, demo):
+        self.job = job
+        self.id = job["id"]
+        self.output = deque(maxlen=32)
+        self.exit_codes = []
+        self.cancel = threading.Event()
+        self.success = False
+        self.thread = threading.Thread(target=self.execute, args=(config, demo))
+        self.thread.start()
+
+    def execute(self, config, demo):
+        self.success = run_job(
+            config, self.job, self.output, demo=demo, exit_codes=self.exit_codes, cancel=self.cancel
+        )
+
+    def report(self):
+        done = not self.thread.is_alive()
+        tail = b"".join(self.output.copy())[-8192:].decode(errors="replace")
+        state = dict(id=self.id, status="running", log=tail)
+        if done:
+            state["status"] = "success" if self.success else "failed"
+            if self.exit_codes:
+                state["exit_code"] = self.exit_codes[0]
+        return state
+
+
+def job_reports(jobs, room=None):
+    """What to tell the server about these jobs, those that ended first.
+
+    Together they fit one request. An ended job keeps its whole output: if
+    there is no room for it, it counts as running until the next report. Of
+    the others, less output is shown for now.
+    """
+
+    def size(text):
+        return len(json.dumps(text, ensure_ascii=False).encode())
+
+    room = REPORT if room is None else room
+    result = sorted((job.report() for job in jobs), key=lambda r: r["status"] == "running")
+    for at, report in enumerate(result):
+        left = len(result) - at
+        if report["status"] != "running" and size(report["log"]) > room - 200 * (left - 1):
+            report["status"] = "running"
+            report.pop("exit_code", None)
+        if report["status"] == "running":
+            while size(report["log"]) > room // left:
+                report["log"] = report["log"][len(report["log"]) // 2 + 1 :]
+        room -= size(report["log"])
+    return result
+
+
 def serve(config, *, demo=False, stop=None, notify=None):
     config = dict(config)
     config.pop("work_session", None)
@@ -743,18 +803,13 @@ def serve(config, *, demo=False, stop=None, notify=None):
     stop = stop or threading.Event()
     resources = Resources()
     details = system_details()
-    job = None
-    thread = None
-    result = []
-    exit_codes = []
-    cancel = None
-    output = deque(maxlen=32)
+    jobs = {}
 
     def publish(text):
         if notify:
             notify(text)
 
-    while not stop.is_set() or job:
+    while not stop.is_set() or jobs:
         try:
             names = projects(config, demo=demo) if config.get("root") else {}
             offered = {p: [] for p in names}
@@ -763,13 +818,14 @@ def serve(config, *, demo=False, stop=None, notify=None):
             print("Storage unavailable:", exc, flush=True)
             offered = {}
             mounted = False
-        if stop.is_set() and not job:
+        if stop.is_set() and not jobs:
             break
         body = dict(
             machine=config["machine"],
             projects=offered,
             mounted=mounted,
             monitoring=not bool(config.get("root")),
+            parallel=True,  # Several jobs run side by side.
         )
         if config.get("work_session") and not stop.is_set():
             body["work_session"] = config["work_session"]
@@ -781,14 +837,11 @@ def serve(config, *, demo=False, stop=None, notify=None):
             body["system"] = details
             if mounted and label(config.get("name")):
                 body["folder"] = config["name"]
-        if job:
-            status = (
-                "running" if thread.is_alive() else ("success" if result else "failed")
-            )
-            tail = b"".join(output.copy())[-8192:].decode(errors="replace")
-            body["report"] = dict(id=job["id"], status=status, log=tail)
-            if exit_codes and status != "running":
-                body["report"]["exit_code"] = exit_codes[0]
+        reports = job_reports(jobs.values())
+        if reports:
+            # A server from before this reads only the first. It follows one
+            # job after the other then, and takes none of them for lost.
+            body["report"], body["others"] = reports[0], reports[1:]
         try:
             reply = tick(url, config["token"], body, config.get("certificate"))
         except (OSError, ValueError) as exc:
@@ -797,9 +850,10 @@ def serve(config, *, demo=False, stop=None, notify=None):
             publish("Cannot connect · " + str(exc))
             print("Coordinator unavailable:", exc, flush=True)
             if stop.is_set():
-                if not thread or not thread.is_alive():
+                alive = [job for job in jobs.values() if job.thread.is_alive()]
+                if not alive:
                     break
-                thread.join(1)
+                alive[0].thread.join(1)
             else:
                 stop.wait(0.5 if demo else 5)
             continue
@@ -810,54 +864,49 @@ def serve(config, *, demo=False, stop=None, notify=None):
             if not config.get("root")
             else ("Connected" if mounted else "Storage unavailable")
         )
-        if job and cancel and reply.get("stop_job") == job["id"]:
-            cancel.set()
-        if job and status != "running":
-            job = None
-        elif not job and reply.get("job"):
-            job = reply["job"]
-            if stop.is_set():
-                try:
-                    tick(
-                        url,
-                        config["token"],
-                        dict(
-                            body,
-                            report=dict(
-                                id=job["id"],
-                                status="failed",
-                                log="The client stopped before launch.",
-                            ),
-                        ),
-                        config.get("certificate"),
-                    )
-                except (OSError, ValueError):
-                    pass
-                break
-            cancel = threading.Event()
-            result.clear()
-            exit_codes.clear()
-            output.clear()
-
-            def execute(job=job, cancel=cancel):
-                if run_job(
-                    config, job, output, demo=demo, exit_codes=exit_codes, cancel=cancel
-                ):
-                    result.append(True)
-
-            thread = threading.Thread(target=execute)
-            thread.start()
-        if job:
+        several = reply.get("parallel") is True
+        for number in reply.get("stop_jobs", []) if several else [reply.get("stop_job")]:
+            if number in jobs:
+                jobs[number].cancel.set()
+        for report in reports if several else reports[:1]:
+            if report["status"] != "running":
+                jobs.pop(report["id"], None)
+        given = reply.get("jobs", []) if several else [reply["job"]] if reply.get("job") else []
+        if given and stop.is_set():
+            # Asked to end in between. Whatever still runs is reported as before.
+            late = [
+                dict(id=job["id"], status="failed", log="The client stopped before launch.")
+                for job in given
+            ]
+            late += job_reports(jobs.values())
+            # Without the session, or it would be given more.
+            body.pop("work_session", None)
+            try:
+                tick(
+                    url,
+                    config["token"],
+                    dict(body, report=late[0], others=late[1:]),
+                    config.get("certificate"),
+                )
+            except (OSError, ValueError):
+                pass
+            given = []
+        for job in given:
+            jobs[job["id"]] = Job(config, job, demo)
+        if len(jobs) == 1:
+            (only,) = (running.job for running in jobs.values())
             publish(
                 "Running · "
-                + (job["project"] or "Home")
+                + (only["project"] or "Home")
                 + " · "
-                + job.get("task", "Agent command")
+                + only.get("task", "Agent command")
             )
-        if stop.is_set() and job:
-            thread.join(1)
+        elif jobs:
+            publish(f"Running · {len(jobs)} jobs")
+        if stop.is_set() and jobs:
+            next(iter(jobs.values())).thread.join(1)
         else:
-            stop.wait(0.5 if demo else 3)
+            stop.wait(0.5 if demo else PAUSE)
 
     if config.get("work_session") or (not demo and not config.get("root")):
         try:

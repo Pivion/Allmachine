@@ -136,7 +136,7 @@ class PortalTest(unittest.TestCase):
             self.assertEqual(data["jobs"][0]["status"], "success")
             self.assertFalse(data["machines"][0]["online"])
 
-    def test_queue_serializes_project_and_handles_interruption(self):
+    def test_queue_keeps_older_clients_to_one_job_and_handles_interruption(self):
         self.login()
         self.tick()
         self.tick(OTHER, machine="vm")
@@ -148,13 +148,15 @@ class PortalTest(unittest.TestCase):
             except HTTPException as error:
                 return error.status_code
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            codes = list(pool.map(submit, ["vm", "pc"]))
-        self.assertCountEqual(codes, ["queued", 409])
+        # Two computers may work in one project. One whose client cannot run
+        # two jobs gets one, also when both are asked for at the same moment.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            codes = list(pool.map(submit, ["vm", "pc", "vm", "pc"]))
+        self.assertCountEqual(codes, ["queued", "queued", 409, 409])
         for m, t in (("vm", OTHER), ("pc", TOKEN)):
             self.tick(t, machine=m)
             self.assertEqual(self.tick(t, machine=m).json(), {})
-        self.assertEqual(self.state()["jobs"][0]["status"], "interrupted")
+        self.assertEqual({job["status"] for job in self.state()["jobs"]}, {"interrupted"})
 
     def test_mount_loss_after_queueing(self):
         self.login()

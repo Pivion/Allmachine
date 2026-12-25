@@ -76,6 +76,7 @@ What the suite covers:
 | `tests/test_admin_tool.py` | `allmachine admin`: settings of computers and of the server |
 | `tests/test_console_menu.py` | The client's menu in a terminal |
 | `tests/test_bridge.py` | The sockets in a desktop's bridge folder |
+| `tests/test_temporary.py` | The end of a temporary machine: no command goes on, whichever way it ends |
 | `tests/test_presence.py` | What agents do and the message for all, from the server to the `allmachine` command in a desktop and on a computer |
 | `tests/test_parallel_jobs.py` | Several jobs at once, and older clients and servers beside newer ones |
 | `tests/test_deploys.py` | The history of deployments |

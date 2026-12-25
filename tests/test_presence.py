@@ -201,6 +201,18 @@ class Server(unittest.TestCase):
         with self.assertRaises(HTTPException):
             self.request(action="agents", op="message", text="x")
 
+    def test_a_private_desktop_stays_unnamed_whoever_asks_as_it(self):
+        """Desktops share one connection, so which one asks is only what it says."""
+        self.q.sites.general["notes_enabled"] = True
+        self.q.presence.hello(dict(ONE, doing="secret plan"), "desktop", "hidden")
+        self.q.notes.handle(dict(op="add", text="from there"), "desktop", "hidden")
+        shared = lambda kind, origin: origin != "hidden"  # noqa: E731
+        with patch.object(self.q, "desktop_exists", lambda key: True, create=True), patch.object(self.q, "shared_place", shared):
+            for body in (dict(action="agents", op="list"), dict(action="notes", op="read"), dict(action="notes", op="search", words="there")):
+                said = str(self.request(**body, desktop_id="hidden"))
+                self.assertNotIn("secret plan", said)
+                self.assertNotIn("hidden", said)
+
     def test_the_way_in_for_computers(self):
         key = dict(authorization="Bearer " + KEY)
         self.post(dict(op="message", text="Save everything"))

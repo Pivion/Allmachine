@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import ctypes
 import getpass
 import hashlib
 import importlib.resources
@@ -1088,6 +1089,35 @@ def duration(seconds):
     return f"{max(1, minutes)} min"
 
 
+def adopt():
+    """Have programs that lose their parent become children of this one, on Linux."""
+    if sys.platform == "linux":
+        try:
+            ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+        except (OSError, AttributeError):
+            pass
+
+
+def descendants():
+    """Programs started by this one and by those, still running. Windows ends them itself."""
+    parents = {}
+    for path in Path("/proc").glob("[0-9]*/stat") if sys.platform == "linux" else ():
+        try:
+            state, parent = path.read_text().rpartition(")")[2].split()[:2]
+        except (OSError, ValueError):
+            continue
+        if state != "Z":
+            parents[int(path.parent.name)] = int(parent)
+    found, look = [], [os.getpid()]
+    while look:
+        one = look.pop()
+        for pid, parent in parents.items():
+            if parent == one and pid not in found:
+                found.append(pid)
+                look.append(pid)
+    return found
+
+
 class TemporaryRuntime(Runtime):
     """A machine that is registered only while this process runs.
 
@@ -1155,7 +1185,12 @@ class TemporaryRuntime(Runtime):
     def run(self):
         def leave(*_):
             if self.stop.is_set():
-                # Asked twice: do not wait for a running command any longer.
+                # Asked twice: do not wait for a running command, but end it.
+                self.give_up.set()
+                if self.worker_thread:
+                    self.worker_stop.set()
+                    self.worker_thread.join(8)
+                self.end_rest()
                 self.goodbye()
                 os._exit(130)
             self.stop.set()
@@ -1163,6 +1198,7 @@ class TemporaryRuntime(Runtime):
         for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), leave)
+        adopt()
         self.apply()
         next_poll = time.monotonic() + 12
         while not self.stop.wait(1):
@@ -1182,8 +1218,43 @@ class TemporaryRuntime(Runtime):
         if self.screen_thread:
             self.screen_thread.join(8)
         self.stop_terminal()
+        # It waits for a running command, though not beyond the time it was given.
+        threading.Thread(target=self.watch_end, daemon=True).start()
         self.stop_worker()
+        self.end_rest()
         self.goodbye()
+
+    def watch_end(self):
+        """While the last command runs: end it when the time is over or the server says so."""
+        polled = 0
+        while not self.give_up.wait(0.5):
+            if time.time() >= self.expires:
+                self.ended = "The time set for this session is over."
+                self.give_up.set()
+            elif time.monotonic() - polled >= 12:
+                polled = time.monotonic()
+                try:
+                    self.poll()
+                except (OSError, ValueError, KeyError):
+                    pass
+        # Asked to end and then forced to. What left the command's group and
+        # still holds its output would be waited for without this.
+        time.sleep(8)
+        self.end_rest()
+
+    @staticmethod
+    def end_rest():
+        """End every program that was started here and is still there."""
+        for _ in range(20):
+            left = descendants()
+            for pid in left:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if not left:
+                return
+            time.sleep(0.1)
 
     def goodbye(self):
         try:

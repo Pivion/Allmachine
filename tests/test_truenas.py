@@ -276,7 +276,8 @@ class Changing(Base):
             dict(name="pager", attributes=dict(service_key="SECRET-1", v3_authkey="SECRET-2", v3_privkey="SECRET-3", community="SECRET-4")),
         ]
         self.stand.box["nvmet.host.query"] = [dict(hostnqn="nqn", dhchap_key="SECRET-5", dhchap_ctrl_key="SECRET-6", bindpw="SECRET-7")]
-        self.stand.box["app.config"] = dict(env=[dict(name="DB_PASSWORD", value="SECRET-8"), dict(name="TZ", value="UTC")], lines=["MYSQL_PASSWORD=SECRET-9", "TZ=UTC"], application_key="SECRET-A")
+        self.stand.box["app.config"] = dict(env=[dict(name="DB_PASSWORD", value="SECRET-8"), dict(name="TZ", value="UTC")], lines=["MYSQL_PASSWORD=SECRET-9", "TZ=UTC", "--password=SECRET-B", "SMTP_PASS=SECRET-C"], application_key="SECRET-A", REDIS_PW="SECRET-D",
+            DATABASE_URL="postgres://app:SECRET-E@db/app")
         kept = json.dumps(self.desk("call", method="app.config"))
         self.assertNotIn("SECRET", kept)
         self.assertEqual(kept.count("UTC"), 2)
@@ -297,9 +298,17 @@ class Changing(Base):
             [[["OR", [["name", "=", "x"], ["passwd", "~", "A.*"]]]]],
             [[["name", "=", "x"], ["OR", [[["passwd", "C^", "A"]]]]]],
             [[], dict(order_by=["-passwd"])],
+            [[], dict(order_by=["nulls_first:key"])],
+            [[], dict(order_by=["-nulls_last:key"])],
+            # A place in a list, or a whole list, leads past the name.
+            [[["config.app.envs.0.value", "^", "H"]], dict(count=True)],
+            [[["config.app.environment", ">", ["MYSQL_PASSWORD=S"]]]],
+            [[["config.app", "=", {"a": 1}]]],
         ):
             with self.assertRaises((ValueError, Refused), msg=params):
                 self.desk("call", method="cloudsync.query", params=params)
+        with self.assertRaises(Refused):
+            self.desk("call", method="alertservice.query", params=[[["attributes.url", "^", "h"]]])
         self.assertEqual(len(self.stand.seen), asked)
         # Plain questions, and a password that is set, go on as they were.
         self.desk("call", method="disk.query", params=[[["name", "=", "sda"], ["OR", [["size", ">", 1], ["type", "in", ["HDD"]]]]], dict(select=["name", "size"], order_by=["-size"])])

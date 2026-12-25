@@ -36,6 +36,7 @@ EVENTS = dict(
 PRIORITIES = dict(low=2, normal=5, high=8)
 LATER = 86400  # between two looks for a new version
 WAITING = 50  # messages that may wait while Gotify is away
+PLAIN = re.compile(r"[A-Za-z0-9._+-]{1,40}")  # a name that can say nothing else
 JOBS = 20  # commands reported one by one in an hour
 HOURLY = 20  # messages one cloud desktop or cloud app may send in an hour
 TEXT, TITLE = 1000, 80
@@ -356,7 +357,9 @@ class Watch:
             if not self.notify.wants("job") or good and took < 60 * self.notify.saved.get("long", 10):
                 continue
             how = {"success": "finished", "failed": "failed", "interrupted": "was interrupted"}.get(row["status"], "did not start")
-            about = [row["project"], "exit " + str(row["exit_code"]) if row["exit_code"] else "", "after " + lasted(took)]
+            # An agent can make a folder of any name, and with it a project.
+            project = row["project"] if PLAIN.fullmatch(row["project"]) else "a project" if row["project"] else ""
+            about = [project, "exit " + str(row["exit_code"]) if row["exit_code"] else "", "after " + lasted(took)]
             now = self.now()
             while self.jobs_told and now - self.jobs_told[0] >= 3600:
                 self.jobs_told.popleft()
@@ -368,8 +371,9 @@ class Watch:
                 continue
             # The name of a program is whatever an agent calls it: only one that
             # looks like a program is passed on.
-            who, _, program = row["task"].rpartition(" · ")
-            if not re.fullmatch(r"[A-Za-z0-9._+-]{1,40}", program):
+            # The first part is ours: "Agent", or an app somebody let in.
+            who, _, program = row["task"].partition(" · ")
+            if not PLAIN.fullmatch(program):
                 program = "a command"
             self.notify.tell(
                 " · ".join(filter(None, [who, program])) + " " + how, self.name(row["machine"]) + " · " + " · ".join(part for part in about if part),

@@ -38,11 +38,12 @@ def clean(value, limit, what, lines=False):
 
 
 class Notes:
-    def __init__(self, path, projects, enabled=lambda: True, now=time.time):
+    def __init__(self, path, projects, enabled=lambda: True, now=time.time, open_to=lambda kind, origin: True):
         self.path = path
         self.enabled = enabled  # callable: an experimental feature with a switch
         self.projects = projects  # callable: project ID to its folder's name
         self.now = now
+        self.open_to = open_to  # callable: whether everybody may know of a place
         self.recent = {}
         self.lock = threading.Lock()  # for recent; requests run in threads
         with transaction(path) as db:
@@ -172,6 +173,13 @@ class Notes:
 
     def handle(self, body, kind, origin):
         """One request of an agent, whose origin the caller established."""
+        reply = self.answer(body, kind, origin)
+        for note in [*reply.get("notes", []), *reply.get("general", [])]:
+            if not self.open_to(note["kind"], note["origin"]):
+                note["origin"] = "that is private"
+        return reply
+
+    def answer(self, body, kind, origin):
         self.check()
         op = body.get("op", "read")
         if op == "projects":

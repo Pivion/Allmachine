@@ -307,6 +307,21 @@ class JobFilesTest(unittest.TestCase):
             self.assertEqual(files.results(job["id"], "desktops"), {"a": 900})
             self.assertEqual(files.results(job["id"], "app x"), {})
 
+    def test_many_small_results_in_an_hour_are_no_trouble(self):
+        for _ in range(80):
+            job = self.begin({}, ["out.bin"])
+            self.files.taken(job["id"], "pc", 0, 0, b"x", True)
+            self.offer(report=dict(id=job["id"], status="success", log=""))
+
+    def test_all_computers_together_leave_room_for_the_desktops(self):
+        with patch.object(job_files, "OWN", 1000), patch.object(job_files, "ALL", 2500):
+            for number in range(3):
+                try:
+                    self.files.add("desktops", b"x" * 900, quota=f"computer {number}")
+                except job_files.Full:
+                    break
+            self.assertTrue(self.put(b"y" * 1000))
+
     def test_empty_files_are_counted_too(self):
         with patch.object(job_files, "FILES", 3):
             for _ in range(3):

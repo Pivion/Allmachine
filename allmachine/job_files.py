@@ -21,7 +21,7 @@ EACH = 200 * 1024 * 1024  # bytes of one file
 OWN = 400 * 1024 * 1024  # bytes one app, or all desktops together, may have here
 ALL = 1024 * 1024 * 1024
 MANY = 16  # files with one command, each way
-FILES = 64  # files one owner may have here, however small
+FILES = 1000  # files one owner may have here, however small
 SPARE = 512 * 1024 * 1024  # bytes that stay free on the disk
 KEEP = 3600
 
@@ -87,7 +87,10 @@ class JobFiles:
             every = sum(f["size"] for f in self.files.values())
             if item["size"] + len(data) > EACH:
                 raise ValueError(f"A file can have at most {EACH // 1024 ** 2} MB.")
-            if mine + len(data) > OWN or every + len(data) > ALL:
+            # The computers together leave room for what is sent to them.
+            back = sum(f["size"] for f in self.files.values() if f["quota"].startswith("computer "))
+            full = quota.startswith("computer ") and back + len(data) > ALL - OWN
+            if full or mine + len(data) > OWN or every + len(data) > ALL:
                 raise Full("Too many files are on their way. Try again later.")
             self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             if shutil.disk_usage(self.folder).free < SPARE + len(data):

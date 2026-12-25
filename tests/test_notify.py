@@ -247,7 +247,20 @@ class News(Base):
         self.name_job(2, "Agent · Your bank: call +44 000 now")
         self.job(3, code=1)
         self.name_job(3, "Agent · x-build_2.sh")
-        self.assertEqual([title for title, *_ in self.later(60)], ["Agent · a command failed", "Agent · x-build_2.sh failed"])
+        # The name may hold what stands between the parts of the title.
+        self.job(4, code=1)
+        self.name_job(4, "Agent · Your bank: call +44 000 now · x")
+        self.job(5, code=1)
+        self.name_job(5, "Board (app) · make")
+        self.job(6, code=1)
+        with transaction(self.jobs.path) as db:
+            db.execute("UPDATE jobs SET project='Your bank: call +44 000 now' WHERE id=6")
+        told = self.later(60)
+        self.assertEqual(
+            [title for title, *_ in told],
+            ["Agent · a command failed", "Agent · x-build_2.sh failed", "Agent · a command failed", "Board (app) · make failed", "Agent · cmake failed"],
+        )
+        self.assertNotIn("bank", str(told))
 
     def test_many_jobs_do_not_fill_the_phone(self):
         self.connect()

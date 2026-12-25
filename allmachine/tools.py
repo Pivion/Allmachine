@@ -134,8 +134,10 @@ def start(version, folder=WORKSPACE, root=None):
     """At the start of the dashboard: publish its version, if it is another than last time."""
     files = collect(root or Path(__file__).resolve().parents[1])
     state = read(folder)
-    if state.get("server") == number(files) and (Path(folder) / "tools/current/allmachine").is_dir():
-        # Only restarted. What was published from a commit stays.
+    same = state.get("server") == number(files) and state.get("version") == version
+    if same and (Path(folder) / "tools/current/allmachine").is_dir():
+        # Only restarted. What was published from a commit stays. Another version
+        # ends it, also where its own command did not change.
         return False
     with changing(folder) as (tools, state):
         state["server"] = state["current"] = place(tools, files)

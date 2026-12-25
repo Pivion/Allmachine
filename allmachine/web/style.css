@@ -469,7 +469,8 @@ header a.brand:focus-visible{outline:2px solid currentColor;outline-offset:5px}
 .agentsMessage button{grid-row:1/3;grid-column:2;color:inherit}
 [data-theme=dark] .agentsMessage{color:#ffdba3;background:#493a22}
 .agentsList{display:grid;gap:8px}
-.agent{padding:11px 14px;border:1px solid var(--line);border-radius:10px}
+.agent{padding:11px 14px;border:1px solid var(--line);border-radius:10px;background:white}
+[data-theme=dark] .agent{background:var(--panel)}
 .agent p{margin:3px 0 0;font-size:14px;overflow-wrap:anywhere}
 .agentHead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
 .agentHead span:not(.status){color:var(--quiet);font-size:13px}

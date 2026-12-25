@@ -54,6 +54,10 @@ class Published(unittest.TestCase):
         self.assertFalse(self.start())
         self.assertEqual((self.current / "deploy/container/nas.py").read_text(), "print('commit')")
         self.assertEqual(tools.read(self.folder)["about"]["commit"], "c" * 40)
+        # Also where the next version of the server has the same commands.
+        self.assertTrue(self.start("0.51.5"))
+        self.assertEqual((self.current / "deploy/container/nas.py").read_bytes(), (ROOT / "deploy/container/nas.py").read_bytes())
+        tools.publish(files, dict(commit="c" * 40), self.folder)
         self.change("print('server')")
         self.assertTrue(self.start("0.52.0"))
         self.assertEqual((self.current / "deploy/container/nas.py").read_text(), "print('server')")

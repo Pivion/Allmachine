@@ -422,6 +422,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         db_path,
         lambda: {key: item["project"] for key, item in queue.project_catalog().items()},
         lambda: sites.general["notes_enabled"],
+        open_to=lambda *place: queue.shared_place(*place),
     )
 
     def known_project(name):
@@ -437,6 +438,7 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         item = managed.items.get(origin) if managed and kind == "desktop" else None
         return item is None or item["access"] == "shared"
 
+    queue.shared_place = shared_place
     presence = queue.presence = Presence(db_path, known_project)
 
     def agents_there(body, kind, origin):
@@ -444,9 +446,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
         if body.get("op") == "hello":
             return presence.hello(body, kind, origin)
         if body.get("op") == "list":
-            return presence.overview(
-                named, lambda *place: place == (kind, origin) or shared_place(*place)
-            )
+            # Not even to one that says it is that desktop: they share a connection.
+            return presence.overview(named, queue.shared_place)
         if body.get("op") == "projects":
             return dict(projects=notes.projects())
         raise HTTPException(400, "Unknown request for agents.")
@@ -670,7 +671,10 @@ rm -f "$f"
                 releases.check()
             elif op == "command":
                 # Running desktops go back from the command of a commit to the server's.
-                tools.back()
+                try:
+                    tools.back()
+                except OSError:
+                    raise ValueError("The command could not be changed. Try again in a moment.") from None
             elif op == "install":
                 if not host_abilities().get("update"):
                     raise ValueError(

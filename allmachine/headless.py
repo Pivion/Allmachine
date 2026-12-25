@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-from . import client, updates
+from . import client, updates, worker
 from .common import DEVICE_SWITCHES, device_settings, label, load
 
 try:
@@ -1089,6 +1089,9 @@ def duration(seconds):
     return f"{max(1, minutes)} min"
 
 
+GRACE = 8  # seconds a command has to end when the time of a temporary machine is over
+
+
 def adopt():
     """Have programs that lose their parent become children of this one, on Linux."""
     if sys.platform == "linux":
@@ -1102,13 +1105,13 @@ def collect():
     """Let go of adopted programs that have ended, or they would pile up.
 
     One that this client started itself is left alone, since somebody waits
-    for its result: it leads its own group or is in the client's.
+    for its result: a command, or a helper in the client's own group.
     """
     for path in Path("/proc").glob("[0-9]*/stat") if sys.platform == "linux" else ():
         try:
             state, parent, group = path.read_text().rpartition(")")[2].split()[:3]
             pid = int(path.parent.name)
-            if state == "Z" and int(parent) == os.getpid() and int(group) not in (pid, os.getpgrp()):
+            if state == "Z" and int(parent) == os.getpid() and int(group) != os.getpgrp() and pid not in worker.STARTED:
                 os.waitpid(pid, os.WNOHANG)
         except (OSError, ValueError):
             continue
@@ -1256,16 +1259,18 @@ class TemporaryRuntime(Runtime):
                     pass
         # Asked to end and then forced to. What left the command's group and
         # still holds its output would be waited for without this.
-        time.sleep(8)
+        time.sleep(GRACE)
         self.end_rest()
         if self.worker_thread:
             self.worker_thread.join(5)
             if self.worker_thread.is_alive():
                 # Something out of reach holds on to it, such as a program that
                 # detached itself on Windows. There it ends with this process.
-                print("A command could not be ended in the ordinary way.", self.ended, flush=True)
-                self.goodbye()
-                os._exit(0)
+                try:
+                    print("A command could not be ended in the ordinary way.", self.ended, flush=True)
+                    self.goodbye()
+                finally:
+                    os._exit(0)
 
     @staticmethod
     def end_rest():
@@ -1505,7 +1510,35 @@ def temporary(profile):
         raise
 
 
+class Quiet:
+    """Output that may get lost: with its window closed, a session has no terminal
+    any more, and an error about that must not keep it from ending in order."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except (OSError, ValueError):
+            pass
+
+
 def temporary_run(runtime, use, names, server):
+    with contextlib.redirect_stdout(Quiet(sys.stdout)), contextlib.redirect_stderr(Quiet(sys.stderr)):
+        return temporary_session(runtime, use, names, server)
+
+
+def temporary_session(runtime, use, names, server):
     machine = runtime.machine
     try:
         for service, reason in temporary_tools(use, server).items():

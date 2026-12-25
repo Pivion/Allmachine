@@ -114,9 +114,12 @@ def own_group():
     return dict(start_new_session=True)
 
 
+STARTED = set()  # commands whose end somebody here waits for
+
+
 def start(args, cwd):
     """Start a command so that everything it starts can be stopped with it."""
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         command_line(args),
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -125,6 +128,8 @@ def start(args, cwd):
         env=command_environment(),
         **own_group(),
     )
+    STARTED.add(proc.pid)
+    return proc
 
 
 def stop_tree(proc, *, force):
@@ -783,6 +788,7 @@ def run_command(config, job, output, *, demo=False, exit_codes=None, cancel=None
                 while data := proc.stdout.read1(2048):
                     output.append(data)
             code = proc.wait()
+            STARTED.discard(proc.pid)
         finally:
             finished.set()
             if timer is not None:

@@ -23,7 +23,7 @@ def tick(url, token, body, cert):
     session = body.get("work_session")
     jobs = [dict(id=1, project="", argv=["sh", "-c", command], work_session=session)] if len(polls) == 1 else []
     return dict(parallel=True, jobs=jobs, stop_jobs=[])
-worker.tick, worker.PAUSE = tick, 0.1
+worker.tick, worker.PAUSE, headless.GRACE = tick, 0.1, 1
 class Portal:
     def __init__(self, server): pass
     def call(self, action, body): return dict(expires=int(time.time() + 600))
@@ -78,6 +78,47 @@ class End(unittest.TestCase):
         client.send_signal(signal.SIGINT)
         self.quiet(client, 20)
 
+    def test_closing_its_window_does_not_leave_the_command_behind(self):
+        """The terminal is gone then, and nothing can be printed any more."""
+        import pty
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mark = Path(tmp.name) / "mark"
+        real = CLIENT.split("try:\n    run.run()")[0] + """
+machine["name"] = "Temp"
+headless.temporary_tools = lambda use, server: {}
+headless.temporary_run(run, {}, {}, "https://x.example")
+"""
+        loop = f"while :; do date +%s%N > {self.mark}; sleep 0.05; done"
+        pid, window = pty.fork()
+        if not pid:
+            os.environ.update(PYTHONPATH=str(ROOT), HOME=tmp.name)
+            os.chdir(tmp.name)
+            os.execv(sys.executable, [sys.executable, "-B", "-c", real, loop, "4"])
+        ended = False
+        try:
+            for _ in range(200):
+                if self.mark.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(self.mark.exists())
+            os.close(window)
+            for _ in range(200):
+                ended = ended or os.waitpid(pid, os.WNOHANG)[0] == pid
+                if ended:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(ended, "The client is still there.")
+            last = self.mark.read_text()
+            time.sleep(0.4)
+            self.assertEqual(self.mark.read_text(), last)
+        finally:
+            subprocess.run(["pkill", "-KILL", "-f", str(self.mark)])
+            if not ended:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
     def test_it_ends_also_when_a_program_is_out_of_reach(self):
         client = self.begin("setsid sh -c '{loop}' & echo $! > pid; sleep 0.2; exit 0", 3, "out of reach")
         try:
@@ -88,18 +129,27 @@ class End(unittest.TestCase):
     def test_adopted_programs_do_not_pile_up(self):
         code = """
 import os, subprocess, sys, time
-from allmachine import headless
+from pathlib import Path
+from allmachine import headless, worker
 headless.adopt()
-own = subprocess.Popen(["sh", "-c", "exit 7"], start_new_session=True)
+own = worker.start(["sh", "-c", "exit 7"], "/")
 near = subprocess.Popen(["sh", "-c", "exit 5"])
-job = subprocess.Popen(["sh", "-c", "for i in 1 2 3 4 5; do (sleep 0.2 &) ; done"], start_new_session=True)
+job = subprocess.Popen(["sh", "-c", "for i in 1 2 3 4 5; do (sleep 0.2 &) ; setsid sleep 0.2 & done"], start_new_session=True)
 job.wait(); time.sleep(0.8)
-def dead(): return [p for p in os.listdir("/proc") if p.isdigit() and (s := open(f"/proc/{p}/stat").read().rpartition(")")[2].split())[0] == "Z" and int(s[1]) == os.getpid()]
-before = len(dead()); headless.collect()
-print(before, len(dead()), own.wait(), near.wait())
+def dead():
+    found = 0
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, parent = path.read_text().rpartition(")")[2].split()[:2]
+        except OSError:
+            continue  # Gone in between.
+        found += state == "Z" and int(parent) == os.getpid()
+    return found
+before = dead(); headless.collect()
+print(before, dead(), own.wait(), near.wait())
 """
         done = subprocess.run([sys.executable, "-B", "-c", code], env=dict(os.environ, PYTHONPATH=str(ROOT)), capture_output=True, text=True, timeout=20)
-        self.assertEqual(done.stdout.split(), ["7", "2", "7", "5"], done.stderr)
+        self.assertEqual(done.stdout.split(), ["12", "2", "7", "5"], done.stderr)
 
     def test_a_command_that_leaves_its_session_ends_too(self):
         client = self.begin("setsid sh -c '{loop}' & sleep 0.2; exit 0", 4)

@@ -21,7 +21,7 @@ CHANGES = (
     (
         "0.30.1",
         (
-            "Security: when the time of a temporary machine is over, or it is ended from the dashboard, a command that still runs there is ended too.",
+            "Security: when the time of a temporary machine is over, its window is closed or it is ended from the dashboard, a command that still runs there is ended too.",
             "allmachine -x alone shows the message for all agents.",
             "On Windows another account of the same computer could stop the allmachine command from reaching the client.",
         ),

@@ -51,6 +51,26 @@
 	],
 	"syscalls": [
 		{
+			"comment": "Older than openat2, so without this they would be refused as forbidden and not as missing. Programs only do without clone3 when it is missing.",
+			"names": [
+				"pidfd_send_signal",
+				"open_tree",
+				"move_mount",
+				"fsopen",
+				"fsconfig",
+				"fsmount",
+				"fspick",
+				"pidfd_open",
+				"clone3",
+				"close_range"
+			],
+			"action": "SCMP_ACT_ERRNO",
+			"errnoRet": 38,
+			"args": [],
+			"includes": {},
+			"excludes": {}
+		},
+		{
 			"comment": "Allow create user namespaces",
 			"names": [
 				"clone",
@@ -241,6 +261,7 @@
 				"_newselect",
 				"open",
 				"openat",
+				"openat2",
 				"pause",
 				"pipe",
 				"pipe2",

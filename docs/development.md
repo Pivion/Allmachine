@@ -76,6 +76,7 @@ What the suite covers:
 | `tests/test_presence.py` | What agents do and the message for all, from the server to the `allmachine` command in a desktop and on a computer |
 | `tests/test_parallel_jobs.py` | Several jobs at once, and older clients and servers beside newer ones |
 | `tests/test_deploys.py` | The history of deployments |
+| `tests/test_seccomp.py` | The system calls a cloud desktop may use |
 | `tests/test_tools.py` | The published `allmachine` command: versions, going back, and that it works with nothing but its own files |
 | `tests/test_notes.py` | Notes of agents: what is kept, the three ways in, and `allmachine notes` on a computer and in a cloud desktop |
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |

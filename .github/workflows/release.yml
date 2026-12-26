@@ -1,6 +1,7 @@
-# Publishes a server release when the stable or the edge branch moves.
+# The edge branch holds source only. Push a prepared commit to edge-release
+# to publish it. The edge tag and :edge image still track the published build.
 #
-# edge:   builds <version>-edge.<run number> and releases it as
+# edge-release: builds <version>-edge.<run number> and releases it as
 #         v<version>-edge.<run number>, which stays. The release tagged "edge"
 #         is replaced each time: installations on the edge channel read it.
 #         If the recorded security and documentation reviews cover exactly this
@@ -16,7 +17,7 @@
 name: release
 on:
   push:
-    branches: [stable, edge]
+    branches: [stable, edge-release]
 permissions:
   contents: read
 concurrency:
@@ -50,22 +51,25 @@ jobs:
         id: version
         run: |
           base=$(python -c "from allmachine import release; print(release.SERVER_VERSION)")
-          if [ "$GITHUB_REF_NAME" = edge ]; then
+          if [ "$GITHUB_REF_NAME" = edge-release ]; then
             echo "version=$base-edge.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "tag=edge" >> "$GITHUB_OUTPUT"
             echo "edge=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
             echo "$base-edge.$GITHUB_RUN_NUMBER" > allmachine/BUILD
-          else
+          elif [ "$GITHUB_REF_NAME" = stable ]; then
             echo "version=$base" >> "$GITHUB_OUTPUT"
             echo "tag=v$base" >> "$GITHUB_OUTPUT"
             echo "edge=" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only edge-release and stable may publish." >&2
+            exit 1
           fi
       - name: See whether this is a release candidate
         # The guides and pictures were reviewed for this version, and the
         # security review covers exactly this code. An ordinary edge build
         # says here what is missing and goes on.
         id: candidate
-        if: github.ref_name == 'edge'
+        if: github.ref_name == 'edge-release'
         run: |
           candidate=true
           python deploy/release/check_docs.py --release || candidate=
@@ -98,12 +102,13 @@ jobs:
         # The change log goes back to it. Both channels list everything since.
         env:
           GH_TOKEN: ${{ github.token }}
+          EDGE: ${{ steps.version.outputs.edge }}
         run: |
           tag=$(gh release view --json tagName --jq .tagName)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
           # No change without a version, and no version that stable has already.
-          python deploy/release/release.py ready --since "$tag"
+          python deploy/release/release.py ready --since "$tag" ${EDGE:+--edge "$EDGE"}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -111,6 +116,8 @@ jobs:
           password: ${{ github.token }}
       - name: Build and push the image
         id: image
+        env:
+          CHANNEL_TAG: ${{ steps.version.outputs.tag }}
         run: |
           name=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           docker build -t "$name:${{ steps.version.outputs.version }}" .
@@ -120,7 +127,8 @@ jobs:
             test ! -e /opt/google'
           docker push "$name:${{ steps.version.outputs.version }}"
           # The tag a compose file follows: latest for stable, edge for edge.
-          moving=$([ "$GITHUB_REF_NAME" = edge ] && echo edge || echo latest)
+          moving=latest
+          if [ "$CHANNEL_TAG" = edge ]; then moving=edge; fi
           docker tag "$name:${{ steps.version.outputs.version }}" "$name:$moving"
           docker push "$name:$moving"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$name:${{ steps.version.outputs.version }}")
@@ -158,7 +166,7 @@ jobs:
           CANDIDATE: ${{ needs.build.outputs.candidate }}
         run: |
           python deploy/release/release.py notes --since "$LAST" > notes.md
-          if [ "$GITHUB_REF_NAME" = edge ]; then
+          if [ "$TAG" = edge ]; then
             # Each build keeps a release of its own.
             build="v$VERSION"
             before=$(BUILD="$build" gh release list --limit 100 --json tagName --jq '[.[].tagName | select(contains("-edge.") and . != $ENV.BUILD)][0] // ""')

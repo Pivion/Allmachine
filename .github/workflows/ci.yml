@@ -1,11 +1,8 @@
-# Runs the same checks as a developer runs locally, on every pull request and
-# on every push to main. For edge and stable the release workflow runs them
-# first, and publishes nothing when one fails.
+# Pull requests run these checks directly. Both release channels call them
+# before publication. Ordinary edge source pushes run neither workflow.
 name: checks
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_call:
 permissions:
   contents: read

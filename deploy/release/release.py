@@ -2,7 +2,7 @@
 """Publish a server release: make the signing key once, then sign each manifest.
 
     release.py prepare --since TAG --server feature|fix [--client feature|fix]
-    release.py ready --since TAG
+    release.py ready --since TAG [--edge BUILD]
     release.py candidate --commit SHA < RELEASES
     release.py keygen PRIVATE_KEY_FILE
     release.py manifest --image NAME@sha256:DIGEST --out FOLDER [--edge BUILD] [--since TAG]
@@ -73,10 +73,8 @@ def bump(version, kind):
     return f"{major}.{minor + 1}.0" if kind == "feature" else f"{major}.{minor}.{patch + 1}"
 
 
-def rewrite(text, name, changes, version, notes, merge):
-    """A module's source with its unreleased notes moved into a version.
-
-    With merge they join the newest entry, which is on edge only so far."""
+def rewrite(text, name, changes, version, notes):
+    """Move all pending notes into one new entry, keeping past releases intact."""
     lines = text.splitlines(keepends=True)
     nodes = {
         node.targets[0].id: node.value
@@ -88,7 +86,7 @@ def rewrite(text, name, changes, version, notes, merge):
     entry = f'    (\n        "{version}",\n        (\n{listed}        ),\n    ),\n'
     first = nodes[changes].elts[0]
     # From the end of the file to its start, so that line numbers stay right.
-    lines[first.lineno - 1 : first.end_lineno if merge else first.lineno - 1] = [entry]
+    lines.insert(first.lineno - 1, entry)
     for constant, value in ((waiting, "()"), (name, f'"{version}"')):
         node = nodes[constant]
         lines[node.lineno - 1 : node.end_lineno] = [f"{constant} = {value}\n"]
@@ -103,12 +101,14 @@ def prepare(args, root=ROOT):
     for what, notes, kind in (("client", updates.NEXT, args.client), ("server", release.SERVER_NEXT, args.server)):
         if bool(notes) != bool(kind):
             raise SystemExit(f"Name --{what} feature or fix exactly when its notes say what changed.")
-    # The server's number rises once from stable to stable: edge builds count beside it.
-    merge = release.SERVER_VERSION != released
-    version = max(bump(released, args.server), release.SERVER_VERSION if merge else "0.0.0", key=numbers)
-    notes = (*release.SERVER_NEXT, *(release.SERVER_CHANGES[0][1] if merge else ()))
+    if numbers(release.SERVER_VERSION) < numbers(released):
+        raise SystemExit("This checkout is older than the last stable release.")
+    # Each explicit edge release starts from the previous release, even when
+    # several edge versions have been published since the last stable one.
+    version = bump(release.SERVER_VERSION, args.server)
+    notes = release.SERVER_NEXT
     path = root / "allmachine/release.py"
-    path.write_text(rewrite(path.read_text(), "SERVER_VERSION", "SERVER_CHANGES", version, notes, merge))
+    path.write_text(rewrite(path.read_text(), "SERVER_VERSION", "SERVER_CHANGES", version, notes))
     print("Server", version)
     if len(notes) >= 20:
         print("Shorten its notes to fewer than 20: a manifest holds no more.")
@@ -116,7 +116,7 @@ def prepare(args, root=ROOT):
         # A client compares versions and nothing else, so each change needs one.
         version = bump(updates.VERSION, args.client)
         path = root / "allmachine/updates.py"
-        path.write_text(rewrite(path.read_text(), "VERSION", "CHANGES", version, updates.NEXT, False))
+        path.write_text(rewrite(path.read_text(), "VERSION", "CHANGES", version, updates.NEXT))
         print("Client", version)
 
 
@@ -130,9 +130,29 @@ def unready(released):
     return problems
 
 
+def check_edge_version(version, build, commit, refs):
+    """An edge release needs a fresh version. A retry can finish its own tag."""
+    retry = f"refs/tags/v{version}-edge.{build}"
+    for line in refs.splitlines():
+        target, ref = line.split()
+        match = re.fullmatch(r"refs/tags/v(\d+\.\d+\.\d+)-edge\.\d+", ref)
+        if not match or (ref == retry and target == commit):
+            continue
+        if numbers(match[1]) >= numbers(version):
+            raise SystemExit(f"Edge already has {ref.removeprefix('refs/tags/')}. Prepare a newer version.")
+
+
 def ready(args):
     if problems := unready(versions_at(args.since)[0]):
         raise SystemExit(" ".join(problems) + " Run release.py prepare: see deploy/release/README.md.")
+    if args.edge is not None:
+        # The checkout in CI is shallow. Use the permanent tags, since the
+        # moving edge feed may still point at an earlier release after a failure.
+        refs = subprocess.check_output(
+            ["git", "ls-remote", "--refs", "origin", "refs/tags/v*-edge.*"], cwd=ROOT, text=True
+        )
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        check_edge_version(release.SERVER_VERSION, args.edge, commit, refs)
     print("Ready:", release.SERVER_VERSION)
 
 
@@ -275,6 +295,7 @@ def main():
     number.add_argument("--client", choices=("feature", "fix"))
     able = sub.add_parser("ready", help="Fail unless this code has a version to publish")
     able.add_argument("--since", required=True, help="Tag of the last stable release")
+    able.add_argument("--edge", type=int, help="Check this edge run against published edge tags")
     passed = sub.add_parser("candidate", help="Fail unless a release candidate was made from a commit")
     passed.add_argument("--commit", required=True)
     make = sub.add_parser("keygen", help="Create the signing key pair, once")

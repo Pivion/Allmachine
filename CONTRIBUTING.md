@@ -10,6 +10,8 @@ Thank you for looking. Allmachine is a small project with one maintainer, so the
 
 ## Working on it
 
+The repository opens on `stable`. Start your work from the `edge` branch and select `edge` as the base of your pull request.
+
 The [development guide](docs/development.md) has the layout of the code, the checks and the conventions. In short:
 
 ```sh
@@ -26,7 +28,7 @@ The demo runs the dashboard with sample data and no Docker. For anything that to
 
 - **Tests** for behaviour that can be tested without Docker. The suite must pass.
 - **The guides updated** when behaviour or wording changes: `README.md`, `docs/usage.md`, `deploy/README.md`. `python deploy/release/check_docs.py` finds broken links and unused pictures.
-- **A version bump and a change note** following the policy in [AGENTS.md](AGENTS.md): a feature raises the middle number, a fix the last. The server (`allmachine/release.py`) and the client (`allmachine/updates.py`) are versioned separately; bump the client only when the client package changes.
+- **A change note** in `SERVER_NEXT` in `allmachine/release.py`. For client changes, also add a line to `NEXT` in `allmachine/updates.py`. Leave version numbers unchanged until an [edge release](deploy/release/README.md#publish-an-edge-release).
 - **No weakening of the security rules** in AGENTS.md without saying so plainly in the pull request: what holds the Docker socket, what the manager accepts, what a cloud desktop can reach.
 - **Plain wording** in anything a user reads. Say what a switch does and what it grants.
 

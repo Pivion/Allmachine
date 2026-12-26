@@ -17,10 +17,10 @@ An installation accepts a manifest only if the signature matches one of the publ
 
 ## Channels
 
-| Channel | Branch | Version | Where the manifest lives |
+| Channel | Publishing branch | Version | Where the manifest lives |
 | --- | --- | --- | --- |
 | Stable | `stable` | `X.Y.Z` from `SERVER_VERSION` | The latest GitHub release, tagged `vX.Y.Z`. The image is also pushed as `:latest` |
-| Edge | `edge` | `X.Y.Z-edge.N`, N being the workflow run number | The GitHub release tagged `edge`, replaced by each build. The image is also pushed as `:edge`. Every build also keeps a release of its own, tagged `vX.Y.Z-edge.N` |
+| Edge | `edge-release` | `X.Y.Z-edge.N`, N being the workflow run number | The GitHub release tagged `edge`, replaced by each build. The image is also pushed as `:edge`. Every build also keeps a release of its own, tagged `vX.Y.Z-edge.N` |
 
 An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as newer than every `X.Y.Z-edge.N`. Channels do not cross: an installation follows only the channel chosen in **Server updates**, and an administrator switches there to leave edge.
 
@@ -30,7 +30,8 @@ What is deployed from a commit is not published and has no version: it shows the
 
 | Step | What it needs |
 | --- | --- |
-| **Edge build:** push to `edge` | A version for every change, and all tests |
+| **Source push** to `edge` | Keep adding pending notes. No workflow runs and no version changes. |
+| **Edge release** from `edge-release` | One new server version for the batch, a new client version if needed, and passing checks |
 | **Release candidate:** an edge build titled "Release candidate X.Y.Z-edge.N" | Also the documentation review and the security review below, recorded for exactly this code |
 | **Stable release:** push the same commit to `stable` | A published release candidate made from this commit |
 
@@ -85,9 +86,38 @@ Do not run `--approve` to get a release out. A vulnerability that is already in 
 
 ## Publishing
 
-- **Edge:** run `python deploy/release/release.py prepare --since vX.Y.Z --server feature|fix`, with `--client feature|fix` if the client changed, and commit what it wrote. It turns the lines in `SERVER_NEXT` and `NEXT` into versions. Then push to `edge`. Every push publishes a new build once the tests passed; the workflow refuses changes without a version and a version that stable has already.
-- **Stable:** do both reviews on the prepared version, commit the records, push to `edge` and wait for the release candidate. Then push that commit to `stable`, and once it is published, to `main`, which shows visitors the last stable release.
-- **Failed builds:** run only the newest build again if one failed: an older one would move the channel back to it until the next push.
+### Push source
+
+Use `git push origin HEAD:refs/heads/edge` for ordinary work. The full name distinguishes the branch from the `edge` tag that installations follow. Add notes to `SERVER_NEXT` in `allmachine/release.py` and, for client changes, `NEXT` in `allmachine/updates.py`. Leave the version numbers alone. These pushes leave the published tag, image and update feed unchanged.
+
+### Publish an edge release
+
+Start from the latest source on `edge`. Prepare once for all pending changes. This example includes a server feature and a client fix.
+
+```sh
+last=$(gh release view --json tagName --jq .tagName)
+git fetch origin "refs/tags/$last:refs/tags/$last"
+python deploy/release/release.py prepare --since "$last" --server feature --client fix
+python deploy/release/release.py notes --since "$last"
+git add allmachine/release.py allmachine/updates.py
+git commit -m "Prepare the next edge release"
+```
+
+Choose `feature` if the batch adds a feature, otherwise `fix`. Choose separately for the client and omit `--client` if it has no pending changes. Each edge release gets a new server version even when stable has not moved. For example, two successive fixes after 0.52.0 give 0.52.1 then 0.52.2. The release page lists all changes since the last stable tag.
+
+For a **release candidate**, complete both reviews on that version and commit the records before publishing. Run the tests on Python 3.12. Push the prepared commit to both branches in one operation so that if either branch rejects the push, neither moves.
+
+```sh
+git push --atomic origin HEAD:refs/heads/edge HEAD:refs/heads/edge-release
+```
+
+Only `edge-release` starts the edge workflow. Pending notes or a version already published on either channel stop the build before the image is pushed. If a run fails, retry that run on the same commit before publishing another version.
+
+### Promote a candidate
+
+Wait for the published release candidate. Push its exact commit to `stable` without preparing another version. The repository opens on `stable`, so this also updates the source that visitors see.
+
+### Manual publishing
 
 `.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches the files to the release. The release page gets the change log of the server and the client since the last stable release, on both channels (`release.py notes --since vX.Y.Z`). The dashboard's **Server updates** shows the newest version's changes and links there. To do it by hand:
 

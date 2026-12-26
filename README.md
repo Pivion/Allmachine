@@ -151,7 +151,7 @@ To use a computer once without installing anything on it, **Clients → Linux** 
 
 ### Staying up to date
 
-**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. Administrators check for a newer signed server release with **Server updates** on the home page, on the stable or the edge channel. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.
+**What's new** lists what changed in each server and client version. Clients get their updates from your server: install them on the machine, or request them from the dashboard where the machine allows it. Administrators check for a newer signed server release with **Server updates** on the home page, on the stable or the edge channel. The edge channel updates only when an edge release is published. Installing it is `docker compose pull` and `docker compose up -d` on the host, or one button in the dashboard once the host set `SELF_UPDATE=1`.
 
 ![The What's new dialog listing server and client changes](docs/images/dashboard-whats-new.png)
 

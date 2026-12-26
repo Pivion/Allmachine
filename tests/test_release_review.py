@@ -57,6 +57,29 @@ class SecurityReview(unittest.TestCase):
             (self.root / review.RECORD).write_text(text)
             self.assertIn("no security review", review.stale(self.root, NOW)[0])
 
+    def test_source_pushes_do_not_start_publication_or_checks(self):
+        workflows = ROOT / ".github/workflows"
+        checks = (workflows / "ci.yml").read_text().split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotIn("push:", checks)
+        self.assertIn("pull_request:", checks)
+        self.assertIn("workflow_call:", checks)
+        text = (workflows / "release.yml").read_text()
+        trigger = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(trigger.strip(), "push:\n    branches: [stable, edge-release]")
+        self.assertIn("if: github.ref_name == 'edge-release'", text)
+        self.assertIn('ready --since "$tag" ${EDGE:+--edge "$EDGE"}', text)
+        self.assertIn('if [ "$GITHUB_REF_NAME" = edge-release ]; then', text)
+
+    def test_existing_edge_installations_keep_their_feed_and_image_tag(self):
+        from allmachine import release
+
+        text = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertEqual(release.UPDATE_FEEDS["edge"], "https://github.com/Pivion/Allmachine/releases/download/edge/")
+        self.assertIn('echo "tag=edge" >> "$GITHUB_OUTPUT"', text)
+        self.assertIn('gh release create edge ', text)
+        self.assertIn('if [ "$TAG" = edge ]; then', text)
+        self.assertIn('if [ "$CHANNEL_TAG" = edge ]; then moving=edge; fi', text)
+
     def test_stable_takes_only_an_approved_candidate(self):
         steps = (ROOT / ".github/workflows/release.yml").read_text()
         gate = steps[steps.index("- name: Check that this commit is an approved") : steps.index("- name: Refuse to publish")]
@@ -147,17 +170,35 @@ class Versions(unittest.TestCase):
         self.assertEqual(server["SERVER_CHANGES"], (("0.53.0", ('A "new" thing.', "Größer.")), ("0.52.0", ("Old.",))))
         self.assertEqual((client["VERSION"], len(client["CHANGES"])), ("0.31.0", 1))
 
-    def test_later_edge_builds_keep_the_servers_number_and_raise_the_clients(self):
+    def test_each_edge_release_groups_changes_without_rewriting_past_releases(self):
         going = (("0.52.1", ("Fixed.",)),)
-        server, client = self.prepare("0.52.1", going, ("Fixed too.",), "0.31.1", ("Also.",), s="fix", c="fix")
-        self.assertEqual(server["SERVER_CHANGES"], (("0.52.1", ("Fixed too.", "Fixed.")), ("0.52.0", ("Old.",))))
+        server, client = self.prepare(
+            "0.52.1", going, ("One fix.", "Another fix."), "0.31.1", ("Also.", "And this."), s="fix", c="fix"
+        )
+        self.assertEqual((server["SERVER_VERSION"], server["SERVER_NEXT"]), ("0.52.2", ()))
+        self.assertEqual(server["SERVER_CHANGES"], (
+            ("0.52.2", ("One fix.", "Another fix.")), *going, ("0.52.0", ("Old.",))
+        ))
         self.assertEqual((client["VERSION"], client["NEXT"]), ("0.31.2", ()))
-        self.assertEqual(client["CHANGES"][0], ("0.31.2", ("Also.",)))
-        # The first feature makes a feature release of it. A fix does not turn that back.
-        server, _ = self.prepare("0.52.1", going, ("New.",), s="feature")
-        self.assertEqual([number for number, _ in server["SERVER_CHANGES"]], ["0.53.0", "0.52.0"])
+        self.assertEqual(client["CHANGES"][0], ("0.31.2", ("Also.", "And this.")))
+        server, client = self.prepare("0.52.1", going, ("New.",), s="feature")
+        self.assertEqual([number for number, _ in server["SERVER_CHANGES"]], ["0.53.0", "0.52.1", "0.52.0"])
+        self.assertEqual(client["VERSION"], "0.31.0")
         server, _ = self.prepare("0.53.0", (("0.53.0", ("New.",)),), ("Fixed.",), s="fix")
-        self.assertEqual(server["SERVER_CHANGES"][0], ("0.53.0", ("Fixed.", "New.")))
+        self.assertEqual(server["SERVER_VERSION"], "0.53.1")
+
+    def test_edge_rejects_reuse_and_rollback_but_can_retry_the_same_run(self):
+        check = self.tool.check_edge_version
+        commit = "a" * 40
+        previous = f"{commit}\trefs/tags/v0.52.9-edge.19\n"
+        check("0.52.10", 20, commit, previous)
+        current = previous + f"{commit}\trefs/tags/v0.52.10-edge.20\n"
+        check("0.52.10", 20, commit, current)
+        for version, build, target in (
+            ("0.52.10", 21, commit), ("0.52.10", 20, "b" * 40), ("0.52.9", 19, commit)
+        ):
+            with self.assertRaisesRegex(SystemExit, "Edge already has"):
+                check(version, build, target, current)
 
     def test_nothing_is_numbered_without_saying_what_changed(self):
         for news, client_news, kinds in (((), (), dict(s="fix")), (("New.",), (), {}), (("New.",), ("New.",), dict(s="fix")), (("New.",), (), dict(s="fix", c="fix"))):

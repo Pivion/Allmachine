@@ -20,8 +20,7 @@ PROTOCOL_MINIMUM = 1
 SOURCE_URL = "https://github.com/Pivion/Allmachine"
 # Release channels and where each announces its latest release, as
 # release.json and release.json.sig. Stable is what most installations follow.
-# Edge is the newest build from the development branch: it gets features
-# first and has had the least testing.
+# Edge follows explicit development releases. Source pushes leave the feed alone.
 UPDATE_FEEDS = dict(
     stable="https://github.com/Pivion/Allmachine/releases/latest/download/",
     edge="https://github.com/Pivion/Allmachine/releases/download/edge/",
@@ -63,7 +62,10 @@ def client_build():
 
 # What changed since SERVER_VERSION and is in no published version yet, a line
 # for each change. deploy/release/release.py prepare moves it into a version.
-SERVER_NEXT = ("Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",)
+SERVER_NEXT = (
+    "Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",
+    "The edge channel now receives updates only when an edge release is published. Several source changes can ship together under one version.",
+)
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
     (

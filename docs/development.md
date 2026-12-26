@@ -40,7 +40,7 @@ docker compose --env-file /dev/null config --quiet
 docker compose --env-file /dev/null -f deploy/compose.two-service.yaml config --quiet
 ```
 
-The `checks` workflow on GitHub runs nearly the same on every pull request and on pushes to `main`. A push to `edge` or `stable` runs them first, and publishes only when they pass.
+The `checks` workflow on GitHub runs nearly the same on every pull request. A push to `edge` stores source without starting a workflow. The release workflow runs the checks on `edge-release` and `stable` before publishing.
 
 One test module or test at a time:
 
@@ -164,8 +164,9 @@ Only what is published on edge or stable has a version. In between, a server dep
 1. **While developing,** say what changed in a line of `SERVER_NEXT` in `allmachine/release.py`, which covers the dashboard, the manager and the desktop image. For a change to the client package, add one to `NEXT` in `allmachine/updates.py` as well, and mention the new client in `SERVER_NEXT`. Leave the versions alone. **What’s new** shows these lines on a server that runs a build. A client is offered a build only while `NEXT` says something, so a change to the server alone does not make every client update.
 2. Run the checks above.
 3. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures.
-4. **For an edge build,** run `python deploy/release/release.py prepare --since vX.Y.Z --server feature` with the last stable version, or `fix` for bug fixes and slight changes, and `--client feature` or `fix` when the client changed. It moves the lines into a version: a feature raises the middle number and resets the last (`0.6.12` → `0.7.0`), a fix raises the last (`0.7.0` → `0.7.1`). The server's number rises once from one stable release to the next, and later edge builds add to the same entry. The client's rises each time. Commit that and push to `edge`.
-5. **For a stable release,** have the guides and the code reviewed first, record both and push that to `edge`: the build is then a release candidate. Push the same commit to `stable`, which takes nothing else. See [From edge to stable](../deploy/release/README.md#from-edge-to-stable).
+4. **Push source** with `git push origin HEAD:refs/heads/edge` as often as needed. Pending notes accumulate across commits. No workflow runs and neither version changes.
+5. **For an edge release**, run `python deploy/release/release.py prepare --since vX.Y.Z --server feature` with the last stable tag. Choose `fix` for fixes or small changes. Add `--client feature` or `--client fix` only if the client changed. Each component gets one bump for the batch, starting from its latest version including earlier edge releases. Commit the prepared files.
+6. **To publish**, push the prepared commit with `git push --atomic origin HEAD:refs/heads/edge HEAD:refs/heads/edge-release`. For a stable candidate, first complete and commit both reviews on the prepared version. After the candidate is published, push that exact commit to `stable` without another bump. See [From edge to stable](../deploy/release/README.md#from-edge-to-stable).
 
 ## A Windows virtual machine that installs itself
 
@@ -254,7 +255,7 @@ Before 1.0 the protocol, the container's settings and the data folder layout may
 
 ## Deploying
 
-The running application is separate from the checkout; committing publishes nothing. Work is pushed to `edge`, which publishes a build on the edge channel; pushing an approved candidate to `stable` publishes a stable release. `main` is what people see first in the repository: it follows the stable releases and moves to the commit of each once it is published. In outline:
+The running application is separate from the checkout; committing publishes nothing. Source goes to `edge`. Pushing a prepared commit to `edge-release` publishes an edge build. Pushing an approved candidate to `stable` publishes a stable release. The default branch is `stable`, so visitors see the stable source and new clones start there. In outline:
 
 1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
 2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes, the data volumes of cloud apps and the previous image.

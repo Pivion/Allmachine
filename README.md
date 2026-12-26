@@ -2,7 +2,7 @@
 
 **Your own cloud workspace, on a server you control.** Allmachine turns one Linux box into a home base for your projects, your computers and your AI agents: full Linux desktops that open in a browser tab, project folders that every machine shares without syncing, and a way to hand work to whichever computer is best for it.
 
-![The Allmachine dashboard: the server, cloud desktops, registered machines and projects on one page, with the agents at work](docs/images/dashboard-home.jpg)
+![The Allmachine dashboard: the server, cloud desktops, registered machines and projects on one page, with the agents at work](docs/images/dashboard-home.png)
 
 ## What you get
 

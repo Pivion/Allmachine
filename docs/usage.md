@@ -13,7 +13,7 @@ This guide covers day-to-day use. For installing the server see the [README quic
 
 Sign in at your server's HTTPS address. The home page is one overview with four sections. **Cloud apps** is a fifth while that feature is on, **Storage** shows the pools of a connected TrueNAS to administrators, **Agents** shows who is at work (see [Agents](#agents-what-they-do-and-a-message-for-all-of-them)), and **Active jobs** appears while something runs. **Arrange**, at the top right of the server panel, changes the order of the sections: drag them, or move them with the arrows. The order belongs to your account and is the same in every browser you sign in with; **Usual order** brings back the first one. At the top right, choose the monitor to follow your system’s appearance, the sun for **Light** or the moon for **Dark**. This browser remembers your choice.
 
-![Dashboard home with the server panel, cloud desktops, machines, projects and agents](images/dashboard-home.jpg)
+![Dashboard home with the server panel, cloud desktops, machines, projects and agents](images/dashboard-home.png)
 
 ### Cloud desktops
 
@@ -402,6 +402,8 @@ A headless machine's browser terminal blocks `sudo` by default. To let it use th
 Closing a browser tab keeps a cloud desktop running. Replacing the dashboard briefly disconnects viewers and PC folder mounts; running cloud desktops stay up. Restarting a cloud desktop closes its programs. Accounts, settings, job history and projects kept on the server live in the data folder you mapped to `/config`; cloud desktop homes live in Docker volumes. Back up both, separately from any NAS snapshots.
 
 ## Updating clients
+
+Update to client 0.31.0 or later to follow builds deployed from individual commits. Older clients still receive published versions. If you follow stable, you can update directly to server 0.52.0 and then update each client from that server.
 
 Three ways, all from the server the client was installed from:
 

@@ -64,6 +64,16 @@ class PortalTest(unittest.TestCase):
             200,
         )
 
+    def test_deployment_notice_is_only_for_authenticated_workers(self):
+        with patch("allmachine.server.BUS", self.db.parent):
+            self.assertNotIn("deploying", self.tick().json())
+            marker = self.db.parent / "deploying"
+            marker.mkdir()
+            self.assertTrue(self.tick(parallel=True).json()["deploying"])
+            self.assertNotIn("deploying", self.tick(token=OTHER).text)
+            marker.rmdir()
+            self.assertNotIn("deploying", self.tick().json())
+
     def test_auth(self):
         self.assertEqual(self.client.get("/api/state").status_code, 401)
         self.assertEqual(self.send("jobs", JOB).status_code, 401)

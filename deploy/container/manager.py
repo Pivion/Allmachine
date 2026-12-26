@@ -765,6 +765,10 @@ class Controller:
             ):
                 (directory / child).unlink(missing_ok=True)
             try:
+                (directory / "deploying").rmdir()
+            except OSError:
+                pass
+            try:
                 directory.rmdir()
             except OSError:
                 # A nonempty directory is never recursively deleted.

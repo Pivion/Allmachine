@@ -23,16 +23,78 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from allmachine import deploys, tools, updates
-from allmachine.desktop_spec import WORKSPACE
+from allmachine.desktop_spec import WORKSPACE, valid_id
 
 STATUS = Path("/run/allmachine-desktops/deploy.json")
 BUILD = "allmachine/BUILD"  # the number of a version that is not published
 state = dict(state="running", step="Starting", log=[])
 BACK = "Putting the previous release back"
+
+
+# Refresh a short lease even during a long pull, build or rollback. The bus
+# itself is private. Each desktop sees only the marker in its own bridge.
+switch_after = 0.0
+
+
+def mark_deployment(bus, active):
+    for folder in [bus, *(p for p in bus.iterdir() if valid_id(p.name))]:
+        # A bridge can contain untrusted names. Never follow links, open
+        # files for writing or remove anything other than an empty directory.
+        with suppress(OSError):
+            parent = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if not active:
+                    os.rmdir("deploying", dir_fd=parent)
+                    continue
+                try:
+                    os.mkdir("deploying", mode=0o755, dir_fd=parent)
+                except FileExistsError:
+                    fd = os.open("deploying", os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        os.utime(fd)
+                    finally:
+                        os.close(fd)
+            finally:
+                os.close(parent)
+
+
+@contextmanager
+def announcement():
+    global switch_after
+    stop = threading.Event()
+
+    def refresh():
+        while not stop.wait(15):
+            with suppress(OSError):
+                mark_deployment(STATUS.parent, True)
+
+    with suppress(OSError):
+        mark_deployment(STATUS.parent, True)
+    switch_after = time.monotonic() + 20
+    thread = threading.Thread(target=refresh, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        switch_after = 0.0
+        stop.set()
+        thread.join()
+        with suppress(OSError):
+            mark_deployment(STATUS.parent, False)
+
+
+def wait_for_clients():
+    # Build and download time count towards the notice period.
+    if switch_after:
+        remaining = switch_after - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
 
 
 def history(change, *args):
@@ -277,6 +339,7 @@ def replace(workdir, owner, backup, tag, build):
         if build:
             report("Building the image")
             compose(workdir, "build", "-q")
+        wait_for_clients()
         report("Replacing the dashboard and manager")
         compose(workdir, "up", "-d", "--no-build", "--wait", timeout=600)
     except (RuntimeError, subprocess.TimeoutExpired):
@@ -413,6 +476,7 @@ def single_switch(workdir, image, dashboard, tag, previous, done, marker):
     is put back under the name and started the same way.
     """
     try:
+        wait_for_clients()
         report("Replacing the manager and the dashboard")
         compose(workdir, "up", "-d", "--wait", timeout=600)
         # The old dashboard is healthy too until the new manager replaces it.
@@ -666,11 +730,12 @@ def start():
         state["by"] = os.environ["DEPLOY_BY"]
     if os.environ.get("DEPLOY_TOOLS") == "1":
         return only_tools()
-    if not os.environ.get("UPDATE_MANIFEST"):
-        return main()
-    if os.environ.get("DEPLOY_SINGLE") == "1":
-        return single_update()
-    return update()
+    with announcement():
+        if not os.environ.get("UPDATE_MANIFEST"):
+            return main()
+        if os.environ.get("DEPLOY_SINGLE") == "1":
+            return single_update()
+        return update()
 
 
 if __name__ == "__main__":

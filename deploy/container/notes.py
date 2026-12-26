@@ -24,6 +24,15 @@ def library():
 
 
 def ask(body, path=SOCKET):
+    try:
+        return connected(body, path)
+    except (OSError, json.JSONDecodeError):
+        if os.environ.get("SHARED_WORKSPACE") != "0" and (notice := library().desktop_notice()):
+            raise ConnectionError(notice) from None
+        raise
+
+
+def connected(body, path):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(12)
         try:
@@ -33,7 +42,10 @@ def ask(body, path=SOCKET):
         request = dict(body, action="notes", desktop_id=os.environ.get("DESKTOP_ID", "main"))
         conn.sendall(json.dumps(request).encode() + b"\n")
         with conn.makefile("rb") as stream:
-            data = json.loads(stream.read() or b'{"error": "The server did not answer."}')
+            line = stream.read()
+            if not line:
+                raise ConnectionError("The server did not answer.")
+            data = json.loads(line)
     if "error" in data:
         raise ValueError(data["error"])
     return data

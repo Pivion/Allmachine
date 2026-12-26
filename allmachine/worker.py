@@ -34,11 +34,15 @@ from urllib.request import (
 )
 
 from .common import (
+    DEPLOYING,
     PIECE,
     PROTOCOL,
     PROTOCOL_HEADER,
+    cache_notice,
+    deployment_error,
     job_file_name,
     label,
+    notice_active,
     projects,
     web_url,
 )
@@ -337,6 +341,12 @@ def tick(url, token, body, certificate=None):
     return reply
 
 
+def desktop_notice():
+    if notice_active(Path("/run/allmachine-desktop/deploying")):
+        return DEPLOYING
+    return ""
+
+
 def machine_post(url, action, token, body, certificate=None):
     """One request to the server as this registered computer. ValueError says it refused."""
     request = Request(
@@ -358,6 +368,9 @@ def machine_post(url, action, token, body, certificate=None):
         with build_opener(*handlers).open(request, timeout=12) as response:
             return json.load(response)
     except HTTPError as exc:
+        if deployment_error(url, exc):
+            exc.close()
+            raise ConnectionError(DEPLOYING) from None
         # The server says why in plain text. A page of a proxy before it is no reason.
         try:
             said = exc.read(500).decode("utf-8", "replace").strip()
@@ -366,6 +379,10 @@ def machine_post(url, action, token, body, certificate=None):
         if not said.isprintable() or said.startswith("<"):
             said = ""
         raise ValueError(said or f"The server answered {exc.code}.") from None
+    except OSError as exc:
+        if deployment_error(url, exc):
+            raise ConnectionError(DEPLOYING) from None
+        raise
 
 
 def job_piece(config, job, query, data=b"", *, demo=False, cancel=None):
@@ -935,6 +952,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
         except UNHEARD as exc:
             if not config.get("certificate") and prime_certificates(url, exc):
                 continue
+            if not demo and config.get("give_up") is None and deployment_error(url, exc):
+                exc = ConnectionError(DEPLOYING)
             publish("Cannot connect · " + str(exc))
             print("Coordinator unavailable:", exc, flush=True)
             if stop.is_set():
@@ -945,6 +964,8 @@ def serve(config, *, demo=False, stop=None, notify=None):
             else:
                 stop.wait(0.5 if demo else 5)
             continue
+        if not demo and config.get("give_up") is None:
+            cache_notice(url, reply.get("deploying"))
         publish(
             "Online · Agents can run commands"
             if config.get("work_session")

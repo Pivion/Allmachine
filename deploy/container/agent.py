@@ -13,6 +13,16 @@ from pathlib import Path
 
 
 def exchange(body, timeout=12):
+    try:
+        return connected_exchange(body, timeout)
+    except (OSError, json.JSONDecodeError):
+        notice = library().desktop_notice()
+        if notice and os.environ.get("SHARED_WORKSPACE") != "0":
+            raise ConnectionError(notice) from None
+        raise
+
+
+def connected_exchange(body, timeout):
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(timeout)
         conn.connect("/opt/allmachine/workspace/agent.sock")
@@ -156,8 +166,24 @@ def begin():
         if not words:
             raise SystemExit(library().agent_doing(why, agents, err))
     if words and not words[0].startswith("-"):
+        # Older desktop relays cannot explain a lost dashboard connection.
+        # Keep the hello best effort even for commands using a private relay.
+        def hello(body):
+            try:
+                return agents(body)
+            except (OSError, ValueError):
+                if (
+                    words[0] in ("vm", "nas", "home", "notify", "app", "apis", "admin")
+                    and "--help" not in words
+                    and "-h" not in words
+                ):
+                    notice = library().desktop_notice()
+                    if notice:
+                        err(notice)
+                raise
+
         library().agent_hello(
-            agents, err,
+            hello, err,
             words[0] if words[0] in TOOLS else "", why,
         )  # fmt: skip
     return why

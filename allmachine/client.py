@@ -37,8 +37,10 @@ from zipfile import BadZipFile, ZipFile
 
 from . import updates, worker
 from .common import (
+    DEPLOYING,
     PROTOCOL,
     PROTOCOL_HEADER,
+    deployment_error,
     label,
     private_ipv4,
     projects,
@@ -412,6 +414,8 @@ def network_failure(url, exc):
         text = f"The certificate for {host} could not be verified. Check the server address."
     elif isinstance(reason, ssl.SSLError):
         text = f"Could not make a secure connection to {host}. Check the server address."
+    elif deployment_error(url, exc):
+        text = DEPLOYING
     elif isinstance(reason, TimeoutError):
         text = f"{host} did not respond in time. Check your network connection."
     elif isinstance(reason, socket.gaierror):
@@ -489,6 +493,8 @@ class Portal:
                 detail = exc.read(300).decode(errors="replace").strip()
             if exc.code == 401:
                 raise PermissionError("Your sign-in expired. Sign in again.") from None
+            if deployment_error(self.url, exc):
+                raise ConnectionError(DEPLOYING) from None
             if not detail or "<" in detail:
                 detail = f"Server returned HTTP {exc.code}."
             raise ValueError(detail) from None

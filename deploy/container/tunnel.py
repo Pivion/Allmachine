@@ -35,6 +35,9 @@ class Channel:
         try:
             self.sock.connect(path)
         except OSError:
+            self.sock.close()
+            if os.environ.get("SHARED_WORKSPACE") != "0" and (notice := library().desktop_notice()):
+                raise SystemExit(notice) from None
             raise SystemExit(
                 "Port tunnels are not available: this desktop has a separate home, or the server is older."
             ) from None
@@ -112,7 +115,7 @@ def main(argv=None, path=SOCKET, out=print):
         while True:
             frame = channel.receive()
             if frame is None:
-                raise SystemExit("The server closed the connection.")
+                raise SystemExit(worker.desktop_notice() or "The server closed the connection.")
             message = end.feed(frame)
             if not isinstance(message, dict):
                 continue

@@ -13,7 +13,7 @@ from queue import SimpleQueue
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import ZipFile
 
-from .common import PROTOCOL, PROTOCOL_HEADER, web_url
+from .common import DEPLOYING, PROTOCOL, PROTOCOL_HEADER, deployment_error, web_url
 
 VERSION = "0.31.0"
 # The server writes its number here when it was deployed from a commit whose
@@ -22,7 +22,7 @@ BUILD = 0
 # What changed since VERSION and is in no published version yet, a line for each
 # change. deploy/release/release.py prepare moves it into a version. While this
 # is empty, no client is offered a build.
-NEXT = ()
+NEXT = ("Commands explain when a dashboard deployment interrupts the connection to the server.",)
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
     (
@@ -395,6 +395,15 @@ class DirectOnly(HTTPRedirectHandler):
 
 def read(origin, endpoint, limit):
     address = web_url(origin, origin=True)
+    try:
+        return read_package(address, endpoint, limit)
+    except OSError as exc:
+        if deployment_error(address, exc):
+            raise ConnectionError(DEPLOYING) from None
+        raise
+
+
+def read_package(address, endpoint, limit):
     with build_opener(DirectOnly()).open(
         Request(
             address + "/api/" + endpoint,

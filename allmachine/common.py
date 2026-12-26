@@ -1,10 +1,15 @@
+import hashlib
 import json
 import os
 import re
+import ssl
+import stat
 import subprocess
+import time
 import tomllib
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 # The interface between the server and whatever talks to it as a program:
@@ -17,6 +22,50 @@ PROTOCOL_HEADER = "Allmachine-Protocol"
 
 # Files that go with a command and come back from it travel in pieces.
 PIECE = 512 * 1024
+
+
+DEPLOYING = "The Allmachine dashboard is being deployed. Try again shortly."
+
+
+def notice_active(marker):
+    """Only the age of an empty directory matters. Never read a message from it."""
+    try:
+        info = marker.lstat()
+        return stat.S_ISDIR(info.st_mode) and 0 <= time.time() - info.st_mtime < 120
+    except OSError:
+        return False
+
+
+def notice_path(url):
+    # Shared by the command and background client, separate for each server.
+    if os.name == "nt":
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "Allmachine"
+    else:
+        root = Path.home() / ".config/allmachine"
+    return root / ("deploying-" + hashlib.sha256(url.rstrip("/").encode()).hexdigest())
+
+
+def cache_notice(url, active):
+    marker = notice_path(url)
+    try:
+        if active is True:
+            marker.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not marker.is_symlink():
+                os.utime(marker, None)
+        elif marker.exists():
+            marker.rmdir()
+    except OSError:
+        pass  # An advisory must never interrupt a worker.
+
+
+def deployment_error(url, exc):
+    """Keep refusals, TLS errors and local errors distinct from downtime."""
+    if isinstance(exc, HTTPError):
+        if exc.code not in (502, 503, 504):
+            return False
+    elif isinstance(getattr(exc, "reason", exc), (ssl.SSLError, PermissionError)):
+        return False
+    return notice_active(notice_path(url))
 
 
 def job_file_name(name):

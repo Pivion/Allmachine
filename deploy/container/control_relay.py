@@ -16,6 +16,7 @@ import struct
 import threading
 from pathlib import Path
 
+from allmachine.common import DEPLOYING, notice_active
 from allmachine.desktop_spec import BRIDGE
 
 LOCAL = Path("/run/allmachine-admin/admin.sock")
@@ -91,12 +92,14 @@ class Relay:
                     line = b""
                 reply = relay.forward(line) if line.endswith(b"\n") else None
                 if reply is None:
+                    deploying = notice_active(relay.upstream_path.parent / "deploying")
                     reply = (
                         json.dumps(
                             dict(
                                 status=503,
+                                deploying=deploying,
                                 data=dict(
-                                    error="The dashboard is not connected to this desktop. An administrator has to give it a control level or Proxmox permissions first; right after that, try again in a few seconds."
+                                    error=DEPLOYING if deploying else "The dashboard is not connected to this desktop. An administrator has to give it a control level or Proxmox permissions first; right after that, try again in a few seconds."
                                 ),
                             )
                         ).encode()

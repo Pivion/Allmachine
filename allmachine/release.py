@@ -63,7 +63,7 @@ def client_build():
 
 # What changed since SERVER_VERSION and is in no published version yet, a line
 # for each change. deploy/release/release.py prepare moves it into a version.
-SERVER_NEXT = ()
+SERVER_NEXT = ("Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",)
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
     (

@@ -40,9 +40,9 @@ from .accounts import (
 from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
-from .common import PIECE, PROTOCOL, PROTOCOL_HEADER, label, web_url
+from .common import PIECE, PROTOCOL, PROTOCOL_HEADER, label, notice_active, web_url
 from .control import SERVICE, Control, guard, raises, rank
-from .desktop_spec import prefix
+from .desktop_spec import BUS, prefix
 from .desktops import Desktops as ManagedDesktops
 from .devices import TEMPORARY_COMMAND, Devices
 from .download import (
@@ -1319,11 +1319,12 @@ rm -f "$f"
         except (ValueError, RecursionError):
             raise HTTPException(400, "Expected JSON object") from None
         if action == "worker":
-            return JSONResponse(
-                await run_in_threadpool(
-                    queue.tick, body, request.headers.get("authorization")
-                )
+            reply = await run_in_threadpool(
+                queue.tick, body, request.headers.get("authorization")
             )
+            if not demo and notice_active(BUS / "deploying"):
+                reply["deploying"] = True
+            return JSONResponse(reply)
         if action in ("notes-machine", "agents-machine") and not demo:
             # An agent on a registered computer, known by that computer's key.
             machine = body.get("machine")

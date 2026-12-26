@@ -143,7 +143,7 @@ def ask(body):
             reply = json.loads(conn.makefile("rb").readline(4 * 1024 * 1024))
     except (OSError, ValueError):
         raise SystemExit("The dashboard did not answer.") from None
-    if reply.get("status") == 503:
+    if reply.get("status") == 503 and not reply.get("deploying"):
         raise SystemExit(
             "This desktop may not publish apps, and no app offers functions to it. An "
             "administrator allows publishing in the dashboard under Settings, Experimental "

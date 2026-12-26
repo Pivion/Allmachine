@@ -1329,7 +1329,14 @@ class DesktopIntegration(unittest.TestCase):
                     return json.loads(conn.makefile("rb").readline())
 
             # Before the dashboard connects, the desktop is told to wait.
-            self.assertEqual(desktop(dict(op="level"))["status"], 503)
+            unavailable = desktop(dict(op="level"))
+            self.assertEqual(unavailable["status"], 503)
+            self.assertFalse(unavailable["deploying"])
+            (Path(tmp) / "deploying").mkdir()
+            waiting = desktop(dict(op="level"))
+            self.assertTrue(waiting["deploying"])
+            self.assertIn("being deployed", waiting["data"]["error"])
+            # An announcement must never stop a working connection.
 
             def dashboard():
                 with socket.socket(socket.AF_UNIX) as conn:

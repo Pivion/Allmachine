@@ -417,6 +417,8 @@ Installing restarts the client and briefly disconnects shared folders, agent com
 
 ## When something is stuck
 
+During a server deployment, a command that loses its connection may say that the dashboard is being deployed. Check the result of any action before repeating it. The notice reaches cloud desktops and computers with a connected worker. A computer that was offline may show a connection error instead. The notice clears after deployment and expires within two minutes if the deployer stops unexpectedly.
+
 | What you see | What to do |
 | --- | --- |
 | The CLI says the client is waiting for an answer on its screen | `allmachine cancel` |

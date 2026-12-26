@@ -375,8 +375,13 @@ class DeployRun(unittest.TestCase):
         from allmachine import deploys
 
         folder = self.source.parent
-        with patch.dict(os.environ, dict(DEPLOY_BY="Agent desktop")):
+        with (
+            patch.dict(os.environ, dict(DEPLOY_BY="Agent desktop")),
+            patch.object(self_deploy.time, "sleep") as pause,
+        ):
             self_deploy.start()
+        self.assertFalse((folder / "deploying").exists())
+        self.assertTrue(0 < pause.call_args.args[0] <= 20)
         (entry,) = deploys.describe(folder)
         self.assertEqual(
             (entry["state"], entry["commit"], entry["change"], entry["by"]),

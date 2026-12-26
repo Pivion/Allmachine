@@ -40,7 +40,7 @@ docker compose --env-file /dev/null config --quiet
 docker compose --env-file /dev/null -f deploy/compose.two-service.yaml config --quiet
 ```
 
-The `checks` workflow on GitHub runs nearly the same on every pull request and on pushes to `main`, `stable` and `edge`.
+The `checks` workflow on GitHub runs nearly the same on every pull request and on pushes to `main`. A push to `edge` or `stable` runs them first, and publishes only when they pass.
 
 One test module or test at a time:
 
@@ -86,7 +86,7 @@ What the suite covers:
 | `tests/test_retired.py` | Deleting what the removed agent chat left on the server and on a computer |
 | `tests/test_tunnels.py` | Port tunnels end to end: real sockets on both ends through the real broker, TCP and UDP, the allowed ports, closing |
 | `tests/test_base_image.py` | The base image: what is taken out of it, and the comparison with what it was made from |
-| `tests/test_release_review.py` | The security review a stable release needs, the release notes and the release workflow |
+| `tests/test_release_review.py` | The security review a release candidate needs, what gets a version, the release notes and the release workflow |
 | `tests/test_windows_setup.py` | The Windows `.exe` as the dashboard joins it, what gets into the image, and temporary machines on Windows |
 | `tests/test_windows_runtime.py` | The bundled Windows runtime's entry program, and the installer's use of a published runtime |
 | `tests/test_windows_vm.py` | The Windows answer file and its build tool; the ISO build itself runs where `xorriso` is installed |
@@ -159,11 +159,13 @@ Its limits matter when testing: it shows two sample cloud desktops that cannot b
 
 ## Releasing
 
-1. Bump the version of what changed, following the version policy: a new feature raises the middle number and resets the last (`0.6.12` → `0.7.0`); a bug fix or a slight change to an existing feature raises the last number (`0.7.0` → `0.7.1`). Several changes released together take one bump, the larger of the two. There are two versions. `SERVER_VERSION` in `allmachine/release.py` covers the dashboard, the manager and the desktop image, and gets an entry at the top of `SERVER_CHANGES`. `VERSION` in `allmachine/updates.py` covers the client package; bump it only when the client changes, because every client is then offered an update.
-2. Add an entry at the top of `SERVER_CHANGES` in `release.py` for a server change; the dashboard's **What’s new** shows it. For a client change, add an entry at the top of `CHANGES` in `updates.py`; What’s new shows that too. The client's Updates page and `allmachine update` show it, and a test checks that the first entry matches `VERSION`.
-3. Run the checks above.
-4. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures. Before a stable release, review every guide and picture against the product and record it with `--approve`; publishing to stable refuses without a current record. See [Publishing a server release](../deploy/release/README.md#documentation-review-before-a-stable-release).
-5. Before a stable release, have the code reviewed for security by someone who did not write it, fix what comes up and record it with `python deploy/release/check_security.py --approve`. Publishing to stable refuses without a record of exactly the code being released. See [Security review before a stable release](../deploy/release/README.md#security-review-before-a-stable-release).
+Only what is published on edge or stable has a version. In between, a server deployed from a commit shows the last version and a build number, such as `0.52.0 build 1260`: the number of commits up to the deployed one.
+
+1. **While developing,** say what changed in a line of `SERVER_NEXT` in `allmachine/release.py`, which covers the dashboard, the manager and the desktop image. For a change to the client package, add one to `NEXT` in `allmachine/updates.py` as well, and mention the new client in `SERVER_NEXT`. Leave the versions alone. **What’s new** shows these lines on a server that runs a build. A client is offered a build only while `NEXT` says something, so a change to the server alone does not make every client update.
+2. Run the checks above.
+3. Update `README.md`, `docs/usage.md` and `deploy/README.md` when behaviour or wording changes. Run `python deploy/release/check_docs.py` to catch broken links, missing anchors and unused or undescribed pictures.
+4. **For an edge build,** run `python deploy/release/release.py prepare --since vX.Y.Z --server feature` with the last stable version, or `fix` for bug fixes and slight changes, and `--client feature` or `fix` when the client changed. It moves the lines into a version: a feature raises the middle number and resets the last (`0.6.12` → `0.7.0`), a fix raises the last (`0.7.0` → `0.7.1`). The server's number rises once from one stable release to the next, and later edge builds add to the same entry. The client's rises each time. Commit that and push to `edge`.
+5. **For a stable release,** have the guides and the code reviewed first, record both and push that to `edge`: the build is then a release candidate. Push the same commit to `stable`, which takes nothing else. See [From edge to stable](../deploy/release/README.md#from-edge-to-stable).
 
 ## A Windows virtual machine that installs itself
 
@@ -235,7 +237,9 @@ Allmachine is released as the server. "Allmachine 0.13" is a server version: the
 | A further client that is a program of its own | Its own version, same bump rules | Inside the server image, or through that platform's own channel |
 | A plugin for another system | Its own version, in its own repository | On its own schedule, never in the server image |
 
-The Linux and Windows clients share one version, so a fix for either is offered to both. When a server release carries a new client version, say so in its `SERVER_CHANGES` entry: the published release notes are that entry.
+A build that is not published has no version of its own: it shows the last one and a build number. The client's manifest names the build beside the version, so that clients from before 0.31.0, which know no builds, go on as before and are offered the next version.
+
+The Linux and Windows clients share one version, so a fix for either is offered to both. When a server release carries a new client version, say so in its `SERVER_CHANGES` entry, by a line in `SERVER_NEXT`: the published release notes are that entry.
 
 What keeps these working together is not matching version numbers but the protocol number, `PROTOCOL` in `allmachine/common.py`. It is one whole number for the interface that programs use: the API calls and sockets of clients, the command line and plugins.
 
@@ -250,7 +254,7 @@ Before 1.0 the protocol, the container's settings and the data folder layout may
 
 ## Deploying
 
-The running application is separate from the checkout; committing publishes nothing. Work is pushed to `edge`, which publishes a build on the edge channel; pushing to `stable` publishes a stable release. `main` is what people see first in the repository and moves only when the maintainer decides. In outline:
+The running application is separate from the checkout; committing publishes nothing. Work is pushed to `edge`, which publishes a build on the edge channel; pushing an approved candidate to `stable` publishes a stable release. `main` is what people see first in the repository: it follows the stable releases and moves to the commit of each once it is published. In outline:
 
 1. Check that no jobs are active and warn people using the desktop: replacing the dashboard briefly disconnects browsers and PC mounts.
 2. Back up the compose file, the data folder (at least its database), the cloud desktops' home volumes, the data volumes of cloud apps and the previous image.

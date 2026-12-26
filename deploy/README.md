@@ -218,7 +218,7 @@ With that set, a desktop at the Development level can run `allmachine admin depl
 
 1. checks that the commit exists in the checkout,
 2. backs up the running release into `before-deploy-<first 8 characters of the commit>.<random>` in the release folder, with `.env`, `compose.override.yaml`, `RELEASE` and a copy of the job database, and tags the current image `allmachine:before-deploy-<first 8 characters>`,
-3. unpacks the commit into the release folder and writes `RELEASE`,
+3. unpacks the commit into the release folder and writes `RELEASE`, and gives it a build number: the dashboard then shows the last version with it, such as `0.52.0 build 1260`,
 4. runs `docker compose build` and `docker compose up -d --wait` with the host's own Docker programs,
 5. if the new containers do not become healthy, restores the files and the image and starts the previous release again.
 
@@ -355,7 +355,7 @@ Connecting, choosing more devices and allowing a desktop more ask for your passw
 
 Administrators see **Server updates** in the panel at the top of the home page. It shows the running version, checks the chosen channel for a newer published release, lists its notes and installs it. When a newer release is known, the button reads **Update to X.Y.Z**.
 
-- **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing.
+- **Channels:** *Stable* follows tested releases. *Edge* follows the newest development build, which gets features first and has had the least testing. A build that was approved to become the next stable release is titled “Release candidate” on GitHub.
 - **Host opt-in:** checking always works. Installing needs `SELF_UPDATE=1` on the container (in `.env` in the older two-service layout), followed by `docker compose up -d`. Without it the dialog explains this instead of installing, and you update on the host with `docker compose pull` and `docker compose up -d`. If the host keeps Docker's programs elsewhere, set `SELF_DEPLOY_DOCKER` and `SELF_DEPLOY_PLUGINS`.
 - **What is installed:** a prebuilt image, named by digest in a manifest signed by the publisher. The manager's update container verifies the signature again with the keys in its own image and refuses anything that is not newer. It copies the compose file and the database to `backups/before-update-<version>.<random>` in the data folder, keeps the running image as `allmachine:before-update-<version>`, pulls the new image by its digest and gives it the name your compose file uses. Compose then starts the manager again, and the new manager replaces the dashboard. If the dashboard does not become healthy, the previous image is put back the same way. Your compose file is never changed. (The older two-service layout also takes a new `compose.yaml` from the image and backs up `.env` and `compose.override.yaml`.)
 - **What it needs:** the container started with Compose, and an image the host can pull without signing in, since the update container has no registry credentials. After such an update the name in your compose file, such as `:latest`, points at the installed release on this host, whatever the registry's tag says.

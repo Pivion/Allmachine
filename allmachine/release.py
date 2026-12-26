@@ -4,9 +4,12 @@ The client package has a separate version in updates.py, so a release that
 only changes the server does not offer every client an update. Both follow the
 same policy: a new feature raises the middle number, a bug fix or a slight
 change to an existing feature raises the last.
+
+Only what is published on edge or stable gets a version. What is deployed from
+a commit in between has the last version and a build number.
 """
 
-SERVER_VERSION = "0.51.2"
+SERVER_VERSION = "0.52.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -33,17 +36,45 @@ UPDATE_KEYS = (
 )
 
 
-def running_version():
-    """The version this image was published as. An edge build records its own."""
+def _recorded():
+    """What the image was built as: the server's version, then "client N"."""
     from pathlib import Path
 
     try:
-        text = Path(__file__).with_name("BUILD").read_text().strip()
+        return Path(__file__).with_name("BUILD").read_text().split("\n")
     except OSError:
-        return SERVER_VERSION
-    return text or SERVER_VERSION
+        return []
+
+
+def running_version():
+    """The version this image was published as, such as 0.52.0-edge.18, or for one
+    deployed from a commit "0.52.0 build 1260"."""
+    return (_recorded() or [""])[0].strip() or SERVER_VERSION
+
+
+def client_build():
+    """The build number of the client package in this image, 0 for a published one."""
+    for line in _recorded()[1:]:
+        word, _, number = line.strip().partition(" ")
+        if word == "client" and number.isascii() and number.isdigit():
+            return int(number)
+    return 0
+
+
+# What changed since SERVER_VERSION and is in no published version yet, a line
+# for each change. deploy/release/release.py prepare moves it into a version.
+SERVER_NEXT = ()
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.52.0",
+        (
+            "Only what is published gets a version. A server deployed from a commit shows the last version and a build number, such as 0.52.0 build 1260, and What’s new lists what that build changed.",
+            "A stable release is now always an edge build that was approved as a release candidate: its code had a security review and its guides were checked. Such builds are titled “Release candidate” on GitHub.",
+            "Edge builds are published only after all tests passed.",
+            "Client 0.31.0 understands build numbers. Update clients to it to have them follow a server that is deployed from commits.",
+        ),
+    ),
     (
         "0.51.2",
         (

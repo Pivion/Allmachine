@@ -3,7 +3,8 @@
 
     check_security.py              what changed since the last recorded review
     check_security.py --release    fail unless the review covers exactly this
-                                   code. The stable workflow runs this.
+                                   code. This makes an edge build a release
+                                   candidate, and stable takes no other.
     check_security.py --approve    record a review, after actually doing it
 
 What a review consists of is in deploy/release/README.md. The record,

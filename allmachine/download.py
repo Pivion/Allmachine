@@ -12,6 +12,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from . import windows_setup
+from .release import client_build
 from .updates import COSMIC_HELPER, MODULES, VERSION
 
 
@@ -58,6 +59,8 @@ sys.exit(main())
 def launcher_source(name):
     root = Path(__file__).parent
     data = (root / name).read_bytes()
+    if name == "updates.py" and client_build():
+        data = data.replace(b"\nBUILD = 0\n", b"\nBUILD = %d\n" % client_build(), 1)
     if name == "linux.py":
         data += (
             b"\nCOMMAND_ARCHIVE = " + repr(desktop_command()).encode("ascii") + b"\n"
@@ -89,7 +92,18 @@ def launcher_update():
                 compress_type=ZIP_DEFLATED,
             )
     payload = data.getvalue()
-    return dict(version=VERSION, sha256=hashlib.sha256(payload).hexdigest()), payload
+    return numbered(payload), payload
+
+
+def numbered(payload):
+    """The manifest of a client package. A client before 0.31.0 reads only the
+    version, and is offered a build together with the next one."""
+    build = client_build()
+    return dict(
+        version=VERSION,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        **(dict(build=build) if build else {}),
+    )
 
 
 def licence():

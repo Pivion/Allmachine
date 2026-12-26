@@ -811,3 +811,9 @@ test("agents are listed with what they do, and the message with who has seen it"
   show(null, true);
   assert.equal(web.$("#agentsSection").hidden, true);
 });
+
+test("a client's build is written out", () => {
+  const web = page("app.js");
+  for (const [version, shown] of [["0.31.0.1255", "0.31.0 build 1255"], ["0.31.0", "0.31.0"], ["", ""], [undefined, ""]])
+    assert.equal(web.run(`clientLabel(${JSON.stringify(version)})`), shown);
+});

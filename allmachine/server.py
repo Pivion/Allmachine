@@ -28,7 +28,7 @@ from starlette.responses import (
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
-from . import agent, registry, tools, windows_setup
+from . import agent, registry, tools, updates, windows_setup
 from .accounts import (
     CONFIRM,
     LAUNCHER_PREFIX,
@@ -50,6 +50,7 @@ from .download import (
     client_zip,
     install_script,
     launcher_update,
+    numbered,
     wayland_helper,
 )
 from .homeassistant import Home
@@ -64,7 +65,9 @@ from .proxmox import Proxmox, Refused
 from .release import (
     PROTOCOL_MINIMUM,
     SERVER_CHANGES,
+    SERVER_NEXT,
     SOURCE_URL,
+    client_build,
     running_version,
 )
 from .remote import Desktops
@@ -458,11 +461,18 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     queue.screens = desktops.online
     queue.terminals = terminals.online
     queue.share_id = shares.identity
-    from .updates import CHANGES, VERSION
+    client_version = updates.with_build(updates.VERSION, client_build())
+    # What's new, newest first: a build deployed from a commit has notes of its own.
+    client_news = [dict(version=number, notes=list(notes)) for number, notes in updates.CHANGES]
+    if client_build() and updates.NEXT:
+        client_news.insert(0, dict(version=client_version, notes=list(updates.NEXT)))
+    server_news = [dict(version=number, notes=list(notes)) for number, notes in SERVER_CHANGES]
+    if " build " in running_version() and SERVER_NEXT:
+        server_news.insert(0, dict(version=running_version(), notes=list(SERVER_NEXT)))
 
     queue.details = dict(
         version=running_version(),
-        client_version=VERSION,
+        client_version=client_version,
     )
     managed = (
         ManagedDesktops(db_path, graphics)
@@ -855,17 +865,11 @@ rm -f "$f"
             and site.secure
         ):
             if action == "launcher-changes":
-                return JSONResponse(
-                    [dict(version=number, notes=list(notes)) for number, notes in CHANGES]
-                )
+                return JSONResponse(client_news)
             if action in ("cli-update", "cli-version"):
                 payload = cli_package(site.origin)
                 if action == "cli-version":
-                    return JSONResponse(
-                        dict(
-                            version=VERSION, sha256=hashlib.sha256(payload).hexdigest()
-                        )
-                    )
+                    return JSONResponse(numbered(payload))
                 return Response(payload, media_type="application/octet-stream")
             helper, archive = wayland_helper()
             if action == "wayland-helper":
@@ -964,16 +968,12 @@ rm -f "$f"
                 return JSONResponse(
                     dict(
                         server_version=running_version(),
-                        client_version=VERSION,
+                        client_version=client_version,
                         source=SOURCE_URL,
-                        server=[
-                            dict(version=number, notes=list(notes))
-                            for number, notes in SERVER_CHANGES
-                        ],
-                        client=[
-                            dict(version=number, notes=list(notes))
-                            for number, notes in CHANGES
-                        ],
+                        # The newest entry is what runs, also in an edge build of it.
+                        running=server_news[0]["version"],
+                        server=server_news,
+                        client=client_news,
                     )
                 )
             if (
@@ -1169,7 +1169,7 @@ rm -f "$f"
                         if not demo and sites.permits("command_access", user)
                         else None,
                         can_notes=bool(admin and not demo and notes.enabled()),
-                        client_version=VERSION,
+                        client_version=client_version,
                         server_version=running_version(),
                         can_choose_worker=sites.permits("command_access", user),
                         can_cancel_jobs=can_cancel,
@@ -1199,7 +1199,7 @@ rm -f "$f"
                             devices.list, folders=shares.permitted(user)
                         ),
                         updates=sites.general["updates"],
-                        version=VERSION,
+                        version=client_version,
                     )
                 )
             if action == "settings" and not demo:

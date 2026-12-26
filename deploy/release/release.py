@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Publish a server release: make the signing key once, then sign each manifest.
 
+    release.py prepare --since TAG --server feature|fix [--client feature|fix]
+    release.py ready --since TAG
+    release.py candidate --commit SHA < RELEASES
     release.py keygen PRIVATE_KEY_FILE
     release.py manifest --image NAME@sha256:DIGEST --out FOLDER [--edge BUILD] [--since TAG]
     release.py notes --since TAG
@@ -12,6 +15,7 @@ file named by --key, or from the ALLMACHINE_RELEASE_KEY environment variable
 """
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -19,7 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
@@ -63,6 +68,106 @@ def keygen(args):
     print(public_hex(key))
 
 
+def bump(version, kind):
+    major, minor, patch = map(int, version.split("."))
+    return f"{major}.{minor + 1}.0" if kind == "feature" else f"{major}.{minor}.{patch + 1}"
+
+
+def rewrite(text, name, changes, version, notes, merge):
+    """A module's source with its unreleased notes moved into a version.
+
+    With merge they join the newest entry, which is on edge only so far."""
+    lines = text.splitlines(keepends=True)
+    nodes = {
+        node.targets[0].id: node.value
+        for node in ast.parse(text).body
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+    }
+    waiting = "NEXT" if name == "VERSION" else "SERVER_NEXT"
+    listed = "".join(" " * 12 + json.dumps(note, ensure_ascii=False) + ",\n" for note in notes)
+    entry = f'    (\n        "{version}",\n        (\n{listed}        ),\n    ),\n'
+    first = nodes[changes].elts[0]
+    # From the end of the file to its start, so that line numbers stay right.
+    lines[first.lineno - 1 : first.end_lineno if merge else first.lineno - 1] = [entry]
+    for constant, value in ((waiting, "()"), (name, f'"{version}"')):
+        node = nodes[constant]
+        lines[node.lineno - 1 : node.end_lineno] = [f"{constant} = {value}\n"]
+    return "".join(lines)
+
+
+def prepare(args, root=ROOT):
+    """Give what is waiting in SERVER_NEXT and NEXT a version, for an edge build."""
+    released = versions_at(args.since)[0]
+    if not release.SERVER_NEXT:
+        raise SystemExit("SERVER_NEXT is empty. Say there what changed, also for a new client.")
+    for what, notes, kind in (("client", updates.NEXT, args.client), ("server", release.SERVER_NEXT, args.server)):
+        if bool(notes) != bool(kind):
+            raise SystemExit(f"Name --{what} feature or fix exactly when its notes say what changed.")
+    # The server's number rises once from stable to stable: edge builds count beside it.
+    merge = release.SERVER_VERSION != released
+    version = max(bump(released, args.server), release.SERVER_VERSION if merge else "0.0.0", key=numbers)
+    notes = (*release.SERVER_NEXT, *(release.SERVER_CHANGES[0][1] if merge else ()))
+    path = root / "allmachine/release.py"
+    path.write_text(rewrite(path.read_text(), "SERVER_VERSION", "SERVER_CHANGES", version, notes, merge))
+    print("Server", version)
+    if len(notes) >= 20:
+        print("Shorten its notes to fewer than 20: a manifest holds no more.")
+    if updates.NEXT:
+        # A client compares versions and nothing else, so each change needs one.
+        version = bump(updates.VERSION, args.client)
+        path = root / "allmachine/updates.py"
+        path.write_text(rewrite(path.read_text(), "VERSION", "CHANGES", version, updates.NEXT, False))
+        print("Client", version)
+
+
+def unready(released):
+    """Why this code cannot be published on edge or stable, or an empty list."""
+    problems = []
+    if release.SERVER_NEXT or updates.NEXT:
+        problems.append("There are changes without a version.")
+    if numbers(release.SERVER_VERSION) <= numbers(released):
+        problems.append(f"Version {release.SERVER_VERSION} is published on stable already.")
+    return problems
+
+
+def ready(args):
+    if problems := unready(versions_at(args.since)[0]):
+        raise SystemExit(" ".join(problems) + " Run release.py prepare: see deploy/release/README.md.")
+    print("Ready:", release.SERVER_VERSION)
+
+
+CANDIDATE = "Release candidate "
+
+
+def candidates(releases, commit):
+    """The tags of the published release candidates of this version made from a commit."""
+    tag = re.compile(rf"v{re.escape(release.SERVER_VERSION)}-edge\.\d+", re.A)
+    return [
+        item["tag_name"]
+        for item in releases
+        if item["target_commitish"] == commit
+        and item["prerelease"]
+        and not item["draft"]
+        and tag.fullmatch(item["tag_name"])
+        and item["name"] == CANDIDATE + item["tag_name"][1:]
+    ]
+
+
+def candidate(args):
+    # One release on each line, the way the workflow asks GitHub for them.
+    found = candidates([json.loads(line) for line in sys.stdin if line.strip()], args.commit)
+    if not found:
+        raise SystemExit(
+            f"No release candidate of {release.SERVER_VERSION} was published from this commit. "
+            "Only an approved one can become stable: see deploy/release/README.md."
+        )
+    print(found[0])
+
+
+def numbers(version):
+    return tuple(int(part) for part in version.split("."))
+
+
 def versions_at(tag):
     """The server and client version a published tag was made from."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
@@ -71,17 +176,14 @@ def versions_at(tag):
     for path, name in (("allmachine/release.py", "SERVER_VERSION"), ("allmachine/updates.py", "VERSION")):
         text = subprocess.run(
             ["git", "show", f"{tag}:{path}"], check=True, capture_output=True, text=True,
-            cwd=Path(__file__).resolve().parents[2],
+            cwd=ROOT,
         ).stdout  # fmt: skip
         found.append(re.search(rf'^{name} = "([\d.]+)"$', text, re.M)[1])
     return found
 
 
 def later(changes, version):
-    def number(text):
-        return tuple(int(part) for part in text.split("."))
-
-    return [entry for entry in changes if number(entry[0]) > number(version)]
+    return [entry for entry in changes if numbers(entry[0]) > numbers(version)]
 
 
 def unmentioned(text):
@@ -167,6 +269,14 @@ def verify(args):
 def main():
     top = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = top.add_subparsers(dest="action", required=True)
+    number = sub.add_parser("prepare", help="Give the unreleased changes a version")
+    number.add_argument("--since", required=True, help="Tag of the last stable release")
+    number.add_argument("--server", choices=("feature", "fix"))
+    number.add_argument("--client", choices=("feature", "fix"))
+    able = sub.add_parser("ready", help="Fail unless this code has a version to publish")
+    able.add_argument("--since", required=True, help="Tag of the last stable release")
+    passed = sub.add_parser("candidate", help="Fail unless a release candidate was made from a commit")
+    passed.add_argument("--commit", required=True)
     make = sub.add_parser("keygen", help="Create the signing key pair, once")
     make.add_argument("file")
     sign = sub.add_parser("manifest", help="Write and sign release.json")
@@ -180,7 +290,7 @@ def main():
     check = sub.add_parser("verify", help="Check a manifest the way an installation does")
     check.add_argument("folder")
     args = top.parse_args()
-    dict(keygen=keygen, manifest=manifest, notes=notes, verify=verify)[args.action](args)
+    dict(prepare=prepare, ready=ready, candidate=candidate, keygen=keygen, manifest=manifest, notes=notes, verify=verify)[args.action](args)
 
 
 if __name__ == "__main__":

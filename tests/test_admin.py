@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import re
@@ -331,6 +332,38 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(self.c.get("/api/state").json()["server_version"], release.SERVER_VERSION)
         self.assertEqual(self.client(URL).get("/api/changes").status_code, 401)
 
+    def test_a_deployed_build_is_shown_and_offered_to_clients(self):
+        from allmachine import release
+
+        def cached():
+            launcher_update.cache_clear()
+
+        with (
+            patch.object(release, "_recorded", return_value=["0.52.0 build 1260", "client 1255", ""]),
+            patch("allmachine.server.SERVER_NEXT", ("Server news.",)),
+            patch.object(updates, "NEXT", ("Client news.",)),
+        ):
+            cached()
+            self.addCleanup(cached)
+            self.app = self.open()
+            self.c = self.client(URL)
+            self.post("login", ADMIN)
+            number = updates.VERSION + ".1255"
+            news = self.c.get("/api/changes").json()
+            self.assertEqual((news["server_version"], news["running"]), ("0.52.0 build 1260",) * 2)
+            self.assertEqual(news["server"][0], dict(version="0.52.0 build 1260", notes=["Server news."]))
+            self.assertEqual(news["client"][0], dict(version=number, notes=["Client news."]))
+            self.assertEqual(self.c.get("/api/state").json()["client_version"], number)
+            for name, package in (("launcher", "launcher-update"), ("cli", "cli-update")):
+                info = self.c.get(f"/api/{name}-version").json()
+                # A client from before builds reads the version alone, and has it already.
+                self.assertEqual((info["version"], info["build"]), (updates.VERSION, 1255))
+                data = self.c.get("/api/" + package).content
+                self.assertEqual(hashlib.sha256(data).hexdigest(), info["sha256"])
+                with ZipFile(io.BytesIO(data)) as pack:
+                    name = next(n for n in pack.namelist() if n.endswith("updates.py"))
+                    self.assertIn(b"\nBUILD = 1255\n", pack.read(name))
+
     def test_optional_wayland_download_uses_update_policy(self):
         meta = dict(
             version=updates.COSMIC_HELPER, architecture="x86_64", sha256="0" * 64
@@ -583,6 +616,29 @@ class LauncherTest(unittest.TestCase):
         if record is None:
             self.assertTrue(check.reviewed())
 
+    def test_a_client_compares_builds_after_versions(self):
+        def found(version, build=None):
+            info = dict(version=version, sha256="0" * 64, **({} if build is None else dict(build=build)))
+            with patch.object(updates, "read", return_value=json.dumps(info).encode()):
+                return bool(updates.check(URL))
+
+        with patch.object(updates, "VERSION", "0.31.0"):
+            self.assertTrue(found("0.31.0", 1255))
+            self.assertFalse(found("0.31.0"))
+            self.assertEqual(updates.label(), "0.31.0")
+            with patch.object(updates, "BUILD", 1255), patch.object(updates, "NEXT", ("New.",)):
+                self.assertEqual((updates.installed(), updates.label()), ("0.31.0.1255", "0.31.0 build 1255"))
+                self.assertFalse(found("0.31.0", 1255))
+                self.assertFalse(found("0.31.0"))
+                self.assertTrue(found("0.31.0", 1256))
+                self.assertTrue(found("0.31.1"))
+                self.assertTrue(updates.describe(updates.news()).startswith("Version 0.31.0 build 1255 · installed\n  • New."))
+            for bad in (-1, True, "7", 10**8):
+                with self.assertRaises(ValueError):
+                    found("0.31.0", bad)
+        # An older server takes what a client reports.
+        self.assertRegex("0.31.0.1255", r"^[0-9.]{1,32}$")
+
     def test_change_log_marks_newer_and_installed_versions(self):
         from allmachine import release
 
@@ -601,6 +657,6 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(updates.CHANGES[0][0], updates.VERSION)
         self.assertEqual(updates.news(), updates.CHANGES)
         # Read on the dashboard and on other computers too, where "this PC" is another one.
-        for number, notes in (*updates.CHANGES, *release.SERVER_CHANGES):
+        for number, notes in (("next", (*updates.NEXT, *release.SERVER_NEXT)), *updates.CHANGES, *release.SERVER_CHANGES):
             for note in notes:
                 self.assertNotRegex(note, r"(?i)\b(this (pc|computer|machine)|here)\b", number)

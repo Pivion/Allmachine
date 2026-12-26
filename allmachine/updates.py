@@ -15,9 +15,22 @@ from zipfile import ZipFile
 
 from .common import PROTOCOL, PROTOCOL_HEADER, web_url
 
-VERSION = "0.30.1"
+VERSION = "0.31.0"
+# The server writes its number here when it was deployed from a commit whose
+# client is not published yet (see download.launcher_source). Otherwise 0.
+BUILD = 0
+# What changed since VERSION and is in no published version yet, a line for each
+# change. deploy/release/release.py prepare moves it into a version. While this
+# is empty, no client is offered a build.
+NEXT = ()
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.31.0",
+        (
+            "The client can update to a build that its server was deployed with, between two versions. It then shows a build number after its version.",
+        ),
+    ),
     (
         "0.30.1",
         (
@@ -370,6 +383,8 @@ MODULES = (
     "linux.py",
     "updates.py",
 )
+# Everything of which a client is made, inside allmachine/.
+PARTS = (*MODULES, "desktop_cli.py", "headless.py", "console_menu.py", "terminal_host.py", "share_fs.py")
 MAX_SIZE = 2 * 1024 * 1024
 
 
@@ -398,16 +413,46 @@ def read(origin, endpoint, limit):
 
 
 def version(value):
+    """A client version to compare: X.Y.Z, or X.Y.Z.N for build N after it."""
     if not isinstance(value, str) or not re.fullmatch(
-        r"\d{1,8}\.\d{1,8}\.\d{1,8}", value
+        r"\d{1,8}\.\d{1,8}\.\d{1,8}(\.\d{1,8})?", value, re.A
     ):
         raise ValueError("Invalid client version.")
-    return tuple(map(int, value.split(".")))
+    parts = tuple(map(int, value.split(".")))
+    return parts if len(parts) == 4 else (*parts, 0)
+
+
+def with_build(number, build):
+    return f"{number}.{build}" if build else number
+
+
+def installed():
+    """This copy's version, the way it is compared and reported to the server."""
+    return with_build(VERSION, BUILD)
+
+
+def offered(info):
+    """The version a server's manifest names. An older client reads only its
+    "version", so the build stands beside it."""
+    build = info.get("build", 0)
+    if type(build) is not int or not 0 <= build < 10**8:
+        raise ValueError("Invalid client version.")
+    return with_build(info["version"], build)
+
+
+def label(number=None):
+    """A version for people: X.Y.Z, or "X.Y.Z build N"."""
+    *parts, build = version(number or installed())
+    return ".".join(map(str, parts)) + (f" build {build}" if build else "")
+
+
+def is_newer(info):
+    return version(offered(info)) > version(installed())
 
 
 def check(origin):
     info = json.loads(read(origin, "launcher-version", 4096))
-    if version(info["version"]) <= version(VERSION):
+    if not is_newer(info):
         return None
     if not re.fullmatch(r"[a-f0-9]{64}", info["sha256"]):
         raise ValueError("Invalid update checksum.")
@@ -420,7 +465,7 @@ def news(origin=None):
     With an origin, ask the server so that versions newer than this copy are
     included. Older servers have no change log, so fall back to the local one.
     """
-    entries = CHANGES
+    local = entries = ((installed(), NEXT), *CHANGES) if BUILD and NEXT else CHANGES
     if origin:
         try:
             listed = json.loads(read(origin, "launcher-changes", 32768))
@@ -430,18 +475,18 @@ def news(origin=None):
                 if version(item["version"])
             )
         except (OSError, ValueError, KeyError, TypeError):
-            entries = CHANGES
+            entries = local
     return entries
 
 
-def describe(entries, installed=VERSION):
+def describe(entries):
     """Plain text for a change log, marking versions newer than this copy."""
     lines = []
     for number, notes in entries:
-        newer = version(number) > version(installed)
-        current = number == installed
+        newer = version(number) > version(installed())
+        current = number == installed()
         lines.append(
-            f"Version {number}"
+            f"Version {label(number)}"
             + (" · available" if newer else " · installed" if current else "")
         )
         lines.extend("  • " + note for note in notes)
@@ -450,7 +495,7 @@ def describe(entries, installed=VERSION):
 
 
 def install(origin, info, base):
-    if version(info["version"]) <= version(VERSION):
+    if not is_newer(info):
         raise ValueError("A newer client is required.")
     data = read(origin, "launcher-update", MAX_SIZE)
     if hashlib.sha256(data).hexdigest() != info["sha256"]:
@@ -493,7 +538,7 @@ def update_bar(root, frame, config):
     incoming = SimpleQueue()
     row = ttk.Frame(frame)
     row.pack(fill="x", pady=(12, 0))
-    caption = ttk.Label(row, text="Client " + VERSION)
+    caption = ttk.Label(row, text="Client " + label())
     caption.pack(side="left")
     button = ttk.Button(row, text="Check for updates")
     button.pack(side="right")
@@ -524,7 +569,7 @@ def update_bar(root, frame, config):
                 root.destroy()
                 os.execv(sys.executable, [sys.executable, str(base / "run.py")])
             elif state == "error":
-                caption.configure(text="Client " + VERSION)
+                caption.configure(text="Client " + label())
                 if not automatic:
                     messagebox.showwarning(
                         "Allmachine",
@@ -532,12 +577,12 @@ def update_bar(root, frame, config):
                         + value,
                     )
             elif value:
-                caption.configure(text="Client " + VERSION)
+                caption.configure(text="Client " + label())
                 button.configure(
-                    text="Update to " + value["version"], command=lambda: start(value)
+                    text="Update to " + label(offered(value)), command=lambda: start(value)
                 )
             else:
-                caption.configure(text="Up to date · " + VERSION)
+                caption.configure(text="Up to date · " + label())
 
         root.after(100, result)
 

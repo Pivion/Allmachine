@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -192,6 +193,7 @@ class DeployRun(unittest.TestCase):
                 ),
             ).stdout.strip()
 
+        self.git = git
         git("init", "-q")
         (self.source / "app").mkdir()
         (self.source / "app" / "main.py").write_text("old\n")
@@ -260,6 +262,38 @@ class DeployRun(unittest.TestCase):
                 "docker compose up -d --no-build --wait",
             ],
         )
+
+    def commit(self, **files):
+        """Commit files of allmachine/ and deploy them next."""
+        (self.source / "allmachine").mkdir(exist_ok=True)
+        for name, text in files.items():
+            (self.source / "allmachine" / (name + ".py")).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "more")
+        os.environ["DEPLOY_COMMIT"] = self.git("rev-parse", "HEAD")
+        self.calls.clear()
+        self_deploy.main()
+        number = self.work / "allmachine/BUILD"
+        return number.read_text() if number.is_file() else None
+
+    def test_a_deployed_commit_gets_a_build_number(self):
+        release = 'SERVER_VERSION = "0.52.0"\nSERVER_NEXT = ()\n'
+        # Two commits are there already. The client has nothing new.
+        self.assertEqual(self.commit(release=release, updates="NEXT = ()\n"), "0.52.0 build 3\n")
+        self.assertEqual(self.status()["version"], "0.52.0 build 3")
+        self.assertEqual(self.commit(updates='NEXT = ("New.",)\n'), "0.52.0 build 4\nclient 4\n")
+        # A change to the server alone offers clients nothing.
+        self.assertEqual(self.commit(server="1\n"), "0.52.0 build 5\nclient 4\n")
+        self.assertEqual(self.commit(headless="1\n"), "0.52.0 build 6\nclient 6\n")
+        backup = self.work / self.status()["backup"]
+        self.assertEqual((backup / "allmachine/BUILD").read_text(), "0.52.0 build 5\nclient 4\n")
+        # An older commit has no number, and does not keep the last one.
+        self.assertIsNone(self.commit(release='SERVER_VERSION = "0.51.2"\n'))
+        self.assertEqual(self.status()["version"], "0.51.2")
+        # What cannot be read stops no deployment, and is not run either.
+        self.assertIsNone(self.commit(release='SERVER_VERSION = "0.52.0"\nSERVER_NEXT = open("x")\n'))
+        self.assertIsNone(self.commit(release="SERVER_NEXT = (\n"))
+        self.assertEqual(self.status()["state"], "succeeded")
 
     def test_tampered_checkout_cannot_change_what_a_commit_builds(self):
         # The checkout is on storage every workspace desktop can write to.
@@ -417,6 +451,9 @@ class SingleLayoutRun(unittest.TestCase):
 
         git("init", "-q")
         (self.source / "Dockerfile").write_text("FROM scratch\n")
+        (self.source / "allmachine").mkdir()
+        (self.source / "allmachine/release.py").write_text('SERVER_VERSION = "0.52.0"\nSERVER_NEXT = ("New.",)\n')
+        (self.source / "allmachine/updates.py").write_text('NEXT = ("New.",)\n')
         git("add", "-A")
         git("commit", "-q", "-m", "one")
         self.commit = git("rev-parse", "HEAD")
@@ -439,6 +476,9 @@ class SingleLayoutRun(unittest.TestCase):
                 self.tags[command[3]] = self.tags[command[2]]
             if command[1] == "build":
                 self.built = Path(options["stdin"]).stat().st_size
+                with tarfile.open(options["stdin"]) as pack:
+                    self.number = pack.extractfile("allmachine/BUILD").read().decode()
+                    self.assertIn("Dockerfile", pack.getnames())
                 self.tags["example/allmachine:latest"] = "sha256:new"
             if command[1] == "compose":
                 # The new manager replaces the dashboard with its own image.
@@ -490,6 +530,8 @@ class SingleLayoutRun(unittest.TestCase):
         self_deploy.main()
         self.assertEqual(self.status()["state"], "succeeded")
         self.assertGreater(self.built, 0)
+        self.assertEqual(self.number, "0.52.0 build 1\nclient 1\n")
+        self.assertEqual(self.status()["version"], "0.52.0 build 1")
         self.assertEqual(self.running, "sha256:new")
         self.assertEqual((self.config / "RELEASE").read_text().strip(), self.commit)
         backup = self.config / self.status()["backup"]

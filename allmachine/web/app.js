@@ -563,7 +563,7 @@ function draw() {
       shared?"sharing "+shared+(shared===1?" folder":" folders"):"",
     ].filter(Boolean).join(" · ")));
     card.append(line("","usage"));
-    card.append(line(m.system?.version?"Client "+m.system.version+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless",windows:"Windows"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
+    card.append(line(m.system?.version?"Client "+clientLabel(m.system.version)+(m.system.session?" · "+({wayland:"Wayland",x11:"Xorg",headless:"Headless",windows:"Windows"})[m.system.session]:"")+(m.system.os?" · "+m.system.os:""):"Client not reporting"));
     if(m.tunnel_ports!==undefined)card.append(line("Port tunnels · publishes "+m.tunnel_ports));
     const actions=el("div",undefined,"controls");
     {
@@ -700,10 +700,14 @@ async function refresh(){
 function newsSeen(){
   try{return localStorage.getItem("allmachine.news");}catch{return null;}
 }
+// "0.31.0.1255" is the client's build 1255 after 0.31.0.
+function clientLabel(version){
+  return String(version||"").replace(/^(\d+\.\d+\.\d+)\.(\d+)$/,"$1 build $2");
+}
 function newsList(entries,mark){
   const parts=[];
   for(const entry of entries){
-    const title=el("h4","Version "+entry.version);
+    const title=el("h4","Version "+clientLabel(entry.version));
     const note=mark?.(entry.version);
     if(note)title.append(el("small"," · "+note));
     const list=el("ul");
@@ -720,13 +724,13 @@ $("#news").onclick=async()=>{
       $("#newsClientTab").setAttribute("aria-selected",String(client));
       $("#newsBody").setAttribute("aria-labelledby",client?"newsClientTab":"newsServerTab");
       $("#newsBody").replaceChildren(...(client
-        ?[el("p","Each registered PC shows its own client version on its card. Clients older than "+news.client_version+" can update to get these."),
+        ?[el("p","Each registered PC shows its own client version on its card. Clients older than "+clientLabel(news.client_version)+" can update to get these."),
           ...newsList(news.client,v=>v===news.client_version?"latest":"")]
-        :newsList(news.server,v=>v===news.server_version?"running now":"")));
+        :newsList(news.server,v=>v===news.running?"running now":"")));
       $("#newsBody").scrollTop=0;
     };
     $("#newsServerTab").textContent="Server · "+news.server_version;
-    $("#newsClientTab").textContent="Client · "+news.client_version;
+    $("#newsClientTab").textContent="Client · "+clientLabel(news.client_version);
     $("#newsServerTab").onclick=()=>show(false);
     $("#newsClientTab").onclick=()=>show(true);
     $("#newsSource").href=news.source;

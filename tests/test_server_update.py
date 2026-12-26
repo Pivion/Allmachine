@@ -67,6 +67,15 @@ class Verification(unittest.TestCase):
             with self.assertRaises(ValueError, msg=body[:80]):
                 self.check(body, signature)
 
+    def test_a_build_of_a_commit_sorts_after_its_version_and_is_never_published(self):
+        order = ["0.52.0", "0.52.0 build 9", "0.52.0 build 1260", "0.52.1-edge.1", "0.53.0"]
+        self.assertEqual(sorted(reversed(order), key=selfupdate.rank), order)
+        for bad in ("0.52.0 build", "0.52.0 build 0", "0.52.0 build x", "0.52.0 build 1 build 2"):
+            with self.assertRaises(ValueError):
+                selfupdate.rank(bad)
+        with self.assertRaises(ValueError):
+            self.check(*signed(version="99.0.0 build 4"))
+
     def test_edge_builds_sort_before_their_release(self):
         order = ["0.9.0", "0.10.0-edge.2", "0.10.0-edge.11", "0.10.0", "0.10.1-edge.1"]
         self.assertEqual(sorted(reversed(order), key=selfupdate.rank), order)

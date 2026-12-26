@@ -299,7 +299,7 @@ def print_news(origin):
     newer = [
         entry
         for entry in updates.news(origin)
-        if updates.version(entry[0]) > updates.version(updates.VERSION)
+        if updates.version(entry[0]) > updates.version(updates.installed())
     ]
     if newer:
         print(updates.describe(newer))
@@ -310,10 +310,10 @@ def upgrade(machine, check=False):
 
     url = web_url(machine["server"], origin=True)
     manifest = json.loads(updates.read(url, "cli-version", 4096))
-    if updates.version(manifest["version"]) <= updates.version(updates.VERSION):
-        print("Up to date", updates.VERSION)
+    if not updates.is_newer(manifest):
+        print("Up to date", updates.label())
         return False
-    print("Available", manifest["version"])
+    print("Available", updates.label(updates.offered(manifest)))
     print_news(url)
     if check:
         return False
@@ -1010,7 +1010,7 @@ class Runtime:
             client.private_json(
                 CONFIG / "state.json",
                 dict(
-                    version=updates.VERSION,
+                    version=updates.installed(),
                     worker=self.worker_status,
                     terminal=self.terminal_status,
                     time=int(time.time()),
@@ -1600,7 +1600,7 @@ class Local:
     """This headless client as the menu in console_menu.py sees it."""
 
     graphical = False
-    version = updates.VERSION
+    version = updates.label()
 
     def command(self, *argv):
         return dispatch(parser().parse_args(argv))
@@ -1782,7 +1782,7 @@ def parser(*, graphical=False):
         if graphical
         else "Allmachine headless Linux client",
     )
-    top.add_argument("--version", action="version", version=updates.VERSION)
+    top.add_argument("--version", action="version", version=updates.label())
     sub = top.add_subparsers(dest="action", required=True)
     if not graphical:
         p = sub.add_parser("install", help="Install for this Linux user")
@@ -2044,7 +2044,7 @@ def dispatch(args):
         return configure(machine, setting_change(args.setting, args.value))
     if action == "status":
         report = dict(
-            version=updates.VERSION,
+            version=updates.installed(),
             machine=machine["machine"],
             server=machine["server"],
             settings=options(machine),

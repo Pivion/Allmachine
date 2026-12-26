@@ -29,9 +29,12 @@ CHANNELS = tuple(UPDATE_FEEDS)
 
 
 def rank(version):
-    """Order versions: an edge build comes before the release it leads to."""
+    """Order versions: an edge build comes before the release it leads to, and
+    what was deployed from a commit, "X.Y.Z build N", after its version. No
+    published release has such a number: see VERSION."""
+    version, mark, own = version.partition(" build ")
     match = VERSION.fullmatch(version)
-    if not match:
+    if not match or (mark and not re.fullmatch("[1-9][0-9]{0,8}", own)):
         raise ValueError("Invalid version.")
     major, minor, patch, build = match.groups()
     return (
@@ -40,6 +43,7 @@ def rank(version):
         int(patch),
         0 if build is not None else 1,
         int(build or 0),
+        int(own or 0),
     )
 
 

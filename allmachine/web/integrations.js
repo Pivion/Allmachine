@@ -41,8 +41,8 @@ function integrationControls(){
   $("#download").href=windows?"/api/windows-setup":cli?"/api/cli":"/api/client";
   $("#download").textContent=windows?"Download installer (.exe)":cli?"Download program":"Download ZIP";
   $("#installSummary").textContent=windows?
-    "Windows 10 and 11 · "+Math.round(current.windows_setup/1e6)+" MB, needs nothing else · Client "+current.client_version:
-    "Needs Python 3.11 or newer · Client "+current.client_version;
+    "Windows 10 and 11 · "+Math.round(current.windows_setup/1e6)+" MB, needs nothing else · Client "+clientLabel(current.client_version):
+    "Needs Python 3.11 or newer · Client "+clientLabel(current.client_version);
   $("#personalize").hidden=!secure||!admin||editing||temporary;
   $("#deviceIdentity").hidden=editing;
   $("#permissionsInstall").hidden=editing||temporary;

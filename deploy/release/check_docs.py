@@ -9,10 +9,10 @@
 What a program can check, it checks every time: every relative link leads to
 a file, every #anchor to a heading, every picture exists, has a description
 and is used. What it cannot check is whether the text and the screenshots
-still describe the product. For that, a stable release needs docs/review.json
+still describe the product. For that, a release candidate needs docs/review.json
 to name the version being released and the exact pictures that were looked
-at. Changing a picture or the version makes the record stale, and publishing
-to stable stops until someone reviews again and runs --approve.
+at. Changing a picture or the version makes the record stale: what is built
+then is no candidate, and only a candidate can become a stable release.
 """
 
 import argparse

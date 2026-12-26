@@ -1,10 +1,15 @@
 # Publishes a server release when the stable or the edge branch moves.
 #
-# stable: builds the version in allmachine/release.py, tags it v<version> and
-#         makes it the latest release. Bump SERVER_VERSION before merging.
 # edge:   builds <version>-edge.<run number> and releases it as
 #         v<version>-edge.<run number>, which stays. The release tagged "edge"
 #         is replaced each time: installations on the edge channel read it.
+#         If the recorded security and documentation reviews cover exactly this
+#         code, the build is titled "Release candidate".
+# stable: builds the version in allmachine/release.py, tags it v<version> and
+#         makes it the latest release. Only the commit of a published release
+#         candidate gets here.
+#
+# Both run the checks of ci.yml first. deploy/release/README.md has the steps.
 #
 # Needs the repository secret ALLMACHINE_RELEASE_KEY: the private key made by
 # deploy/release/release.py keygen. Its public half is in UPDATE_KEYS.
@@ -18,8 +23,11 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
-  # Checks and builds. It never sees the signing key.
+  checks:
+    uses: ./.github/workflows/ci.yml
+  # Builds. It never sees the signing key.
   build:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -29,6 +37,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       edge: ${{ steps.version.outputs.edge }}
       last: ${{ steps.last.outputs.tag }}
+      candidate: ${{ steps.candidate.outputs.candidate }}
       image: ${{ steps.image.outputs.ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -51,16 +60,30 @@ jobs:
             echo "tag=v$base" >> "$GITHUB_OUTPUT"
             echo "edge=" >> "$GITHUB_OUTPUT"
           fi
-      - name: Check the guides and their pictures
-        # Stable only. Edge publishes without any review. Stable
-        # needs working links and pictures, and docs/review.json covering this
-        # exact version and these exact pictures: see deploy/release/README.md.
+      - name: See whether this is a release candidate
+        # The guides and pictures were reviewed for this version, and the
+        # security review covers exactly this code. An ordinary edge build
+        # says here what is missing and goes on.
+        id: candidate
+        if: github.ref_name == 'edge'
+        run: |
+          candidate=true
+          python deploy/release/check_docs.py --release || candidate=
+          python deploy/release/check_security.py --release || candidate=
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+      - name: Check that this commit is an approved release candidate
         if: github.ref_name == 'stable'
-        run: python deploy/release/check_docs.py --release
-      - name: Check that this code had a security review
-        # Stable only: deploy/release/security.json must cover this exact code.
-        if: github.ref_name == 'stable'
-        run: python deploy/release/check_security.py --release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python deploy/release/check_docs.py --release
+          python deploy/release/check_security.py --release
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {tag_name, name, draft, prerelease, target_commitish}' > "$RUNNER_TEMP/releases"
+          tag=$(python deploy/release/release.py candidate --commit "$GITHUB_SHA" < "$RUNNER_TEMP/releases")
+          # The tag itself, and not only what the release says about it.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          echo "Approved as $tag."
       - name: Refuse to publish a stable version twice
         if: github.ref_name == 'stable'
         env:
@@ -78,6 +101,9 @@ jobs:
         run: |
           tag=$(gh release view --json tagName --jq .tagName)
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          # No change without a version, and no version that stable has already.
+          python deploy/release/release.py ready --since "$tag"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
@@ -129,23 +155,31 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}
           LAST: ${{ needs.build.outputs.last }}
+          CANDIDATE: ${{ needs.build.outputs.candidate }}
         run: |
           python deploy/release/release.py notes --since "$LAST" > notes.md
           if [ "$GITHUB_REF_NAME" = edge ]; then
             # Each build keeps a release of its own.
             build="v$VERSION"
             before=$(BUILD="$build" gh release list --limit 100 --json tagName --jq '[.[].tagName | select(contains("-edge.") and . != $ENV.BUILD)][0] // ""')
+            # Stable looks for this title: see candidates in release.py.
+            title="Edge $VERSION"
+            [ -z "$CANDIDATE" ] || title="Release candidate $VERSION"
             {
-              printf 'Development build. Least tested.\n\n'
+              if [ -n "$CANDIDATE" ]; then
+                printf 'Release candidate for %s. Its code had a security review, and its guides were checked. Unless something is found, it becomes the stable release.\n\n' "${VERSION%%-edge.*}"
+              else
+                printf 'Development build. Least tested.\n\n'
+              fi
               [ -z "$before" ] || printf '[Code changes since the previous edge build](%s/%s/compare/%s...%s)\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$before" "$build"
               cat notes.md
             } > edge.md
             # Running the job again completes it, with the files of the newer attempt.
             if gh release view "$build" >/dev/null 2>&1; then
               gh release upload "$build" out/release*.json out/release*.json.sig out/release.txt --clobber
-              gh release edit "$build" --draft=false --prerelease
+              gh release edit "$build" --draft=false --prerelease --title "$title"
             else
-              gh release create "$build" out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "Edge $VERSION" --notes-file edge.md
+              gh release create "$build" out/release*.json out/release*.json.sig out/release.txt --prerelease --target "$GITHUB_SHA" --title "$title" --notes-file edge.md
             fi
             # Where installations on the edge channel look for the newest one.
             printf 'Installations on the edge channel read their updates here. The newest build is [%s](%s/%s/releases/tag/%s), with its changes; earlier ones keep their own release.\n' "$build" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$build" > feed.md

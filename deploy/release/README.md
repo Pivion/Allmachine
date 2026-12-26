@@ -24,6 +24,18 @@ An installation accepts a manifest only if the signature matches one of the publ
 
 An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as newer than every `X.Y.Z-edge.N`. Channels do not cross: an installation follows only the channel chosen in **Server updates**, and an administrator switches there to leave edge.
 
+What is deployed from a commit is not published and has no version: it shows the last one with a build number, `X.Y.Z build N`, and sorts after it. A server that runs a build of a version still on its way to stable is not offered that version when it is out. Deploy it there, or let the server wait for the next one.
+
+## From edge to stable
+
+| Step | What it needs |
+| --- | --- |
+| **Edge build:** push to `edge` | A version for every change, and all tests |
+| **Release candidate:** an edge build titled "Release candidate X.Y.Z-edge.N" | Also the documentation review and the security review below, recorded for exactly this code |
+| **Stable release:** push the same commit to `stable` | A published release candidate made from this commit |
+
+The workflow decides itself whether an edge build is a candidate, and its log says what is missing. A candidate updates the edge channel like any other build. Its version keeps the form `X.Y.Z-edge.N`, because installations accept no other. When something is found in a candidate, fix it, have the change reviewed, and publish the next one.
+
 ## One-time setup
 
 1. Create the signing key somewhere outside the repository:
@@ -38,24 +50,24 @@ An edge build sorts before the stable release it leads to, so `X.Y.Z` counts as 
 
 To replace a key, list the new public key beside the old one, publish a release signed with the old key, then remove the old key in a later release.
 
-## Documentation review before a stable release
+## Documentation review of a release candidate
 
-Publishing to stable stops unless the guides and their pictures were reviewed for the version being released. Edge has no review at all: it publishes whatever is on the `edge` branch. `deploy/release/check_docs.py` does two things:
+An edge build is a release candidate only if the guides and their pictures were reviewed for its version. Other edge builds are published without it. `deploy/release/check_docs.py` does two things:
 
-- **In the test suite and for stable:** every relative link in the top-level `*.md` files, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
-- **For stable only (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
+- **On every run of the tests:** every relative link in the top-level `*.md` files, `docs/` and `deploy/` leads to a file, every `#anchor` to a real heading, and every picture under `docs/` exists, has a description and is used by a guide.
+- **For a candidate (`--release`):** `docs/review.json` must name the server and client versions being released and the checksum of every picture. Bumping a version, changing a picture or adding one makes the record stale.
 
-A program cannot tell whether a paragraph or a screenshot still matches the product, so the record is a statement that a person or an agent checked. Before a stable release:
+A program cannot tell whether a paragraph or a screenshot still matches the product, so the record is a statement that a person or an agent checked. For a candidate:
 
 1. Read `README.md`, `docs/usage.md`, `docs/development.md`, `deploy/README.md` and this guide against the running product. Fix names, steps and options that changed.
 2. Open every picture in `docs/images/` beside the screen it shows. Retake any that shows an old layout, old wording or a control that moved. Use the demo or a test installation, never a screen with real names, addresses or projects.
-3. Run `python deploy/release/check_docs.py --approve` and commit `docs/review.json` with the release.
+3. Run `python deploy/release/check_docs.py --approve` and commit `docs/review.json`.
 
-Do not run `--approve` to get a release out. If the pictures are stale, the release waits or goes to edge.
+Do not run `--approve` to get a release out. If the pictures are stale, publish an ordinary edge build and let stable wait.
 
-## Security review before a stable release
+## Security review of a release candidate
 
-Publishing to stable also stops unless the code being released had a security review. `deploy/release/check_security.py --release` compares the code with `deploy/release/security.json`, which holds the versions and a checksum of every file that is shipped or that publishes a release. Any change to them after the review makes it stale. Edge has no such check, so what is on edge may not have been reviewed yet.
+A candidate also needs a security review of its code. `deploy/release/check_security.py --release` compares the code with `deploy/release/security.json`, which holds the versions and a checksum of every file that is shipped or that publishes a release. Any change to them after the review makes it stale. An edge build that is no candidate may not have been reviewed yet.
 
 The record is a statement that a person or an agent did the review. Do it like this:
 
@@ -66,15 +78,16 @@ The record is a statement that a person or an agent did the review. Do it like t
    - **Containers and code nobody reviewed:** what reaches the manager and its Docker socket, cloud apps, control levels, Proxmox, server updates and the release workflow.
 3. **Hold every promise in SECURITY.md against the code**, and look for what a new feature should promise there. For each new way in, ask who can use it, what they need for it and where the server checks that. A check that only our own client makes is not a check.
 4. **Look up the dependencies:** `pip-audit -r requirements.txt`, and whether the base image in the `Dockerfile` has a newer build.
-5. **Confirm each finding in the code or with a test, then fix it**, with a test that fails without the fix. What is left open on purpose goes into SECURITY.md, under what is by design or as a known limitation. A way around one of its promises is never left open in a stable release.
-6. **Review the fixes too**, then run `python deploy/release/check_security.py --approve` and commit `deploy/release/security.json` with the release.
+5. **Confirm each finding in the code or with a test, then fix it**, with a test that fails without the fix. What is left open on purpose goes into SECURITY.md, under what is by design or as a known limitation. A way around one of its promises is never left open in a candidate.
+6. **Review the fixes too**, then run `python deploy/release/check_security.py --approve` and commit `deploy/release/security.json`.
 
 Do not run `--approve` to get a release out. A vulnerability that is already in a published version is fixed on edge as well, and named in the `SERVER_CHANGES` entry with **Security:** in front.
 
 ## Publishing
 
-- **Stable:** bump `SERVER_VERSION`, add the `SERVER_CHANGES` entry, do the documentation review and the security review above, merge into `stable`. The workflow refuses a version that is already published.
-- **Edge:** merge into `edge`. Every push publishes a new build. Run only the newest build again if one failed: an older one would move the channel back to it until the next push.
+- **Edge:** run `python deploy/release/release.py prepare --since vX.Y.Z --server feature|fix`, with `--client feature|fix` if the client changed, and commit what it wrote. It turns the lines in `SERVER_NEXT` and `NEXT` into versions. Then push to `edge`. Every push publishes a new build once the tests passed; the workflow refuses changes without a version and a version that stable has already.
+- **Stable:** do both reviews on the prepared version, commit the records, push to `edge` and wait for the release candidate. Then push that commit to `stable`, and once it is published, to `main`, which shows visitors the last stable release.
+- **Failed builds:** run only the newest build again if one failed: an older one would move the channel back to it until the next push.
 
 `.github/workflows/release.yml` builds the image, pushes it, signs the manifest and attaches the files to the release. The release page gets the change log of the server and the client since the last stable release, on both channels (`release.py notes --since vX.Y.Z`). The dashboard's **Server updates** shows the newest version's changes and links there. To do it by hand:
 

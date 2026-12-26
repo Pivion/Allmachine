@@ -154,7 +154,7 @@ def stop_tree(proc, *, force):
 
 
 def system_details():
-    from .updates import VERSION
+    from .updates import installed
 
     if WINDOWS:
         system = " ".join(
@@ -169,7 +169,7 @@ def system_details():
         os=system[:120],
         architecture=platform.machine(),
         cpus=os.cpu_count() or 1,
-        version=VERSION,
+        version=installed(),
         session=session_type(),
     )
 

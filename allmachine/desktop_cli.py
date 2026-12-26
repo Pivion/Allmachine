@@ -404,9 +404,9 @@ def upgrade(site, active, check=False):
     origin = site.get("updates_url", site["url"])
     info = updates.check(origin)
     if not info:
-        print("Up to date", updates.VERSION)
+        print("Up to date", updates.label())
         return False
-    print("Available", info["version"])
+    print("Available", updates.label(updates.offered(info)))
     headless.print_news(origin)
     if check:
         return False
@@ -654,7 +654,7 @@ def dispatch(args):
             json.dumps(
                 dict(
                     status,
-                    version=updates.VERSION,
+                    version=updates.installed(),
                     kind="client",
                     server=prefs["server"],
                 ),

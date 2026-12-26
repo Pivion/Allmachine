@@ -36,7 +36,7 @@ Administrators see **Server updates** in the panel at the top of the home page: 
 
 Under **Server updates**, open **Deployment history** to see what was put on the server when: the version, what changed, who started it, how it went and the name of its backup. One that failed names the step it stopped at. Deployments from before server 0.50.0 are listed from their backups and say **Not recorded** where the result is unknown. The newest 500 are kept.
 
-**What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet.
+**What’s new** in the page header lists what changed in each server version and each client version. A dot on the button marks a server release you have not opened yet. A server that was deployed from a commit in between shows a build number after its version, and what is new in that build comes first.
 
 ![The What’s new dialog listing server and client changes](images/dashboard-whats-new.png)
 

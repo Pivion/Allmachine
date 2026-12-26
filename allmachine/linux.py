@@ -568,7 +568,7 @@ class Window(W.QWidget if W else object):
         nav.addWidget(self.account)
         self.web = button("Dashboard  ↗", self.open_dashboard)
         nav.addWidget(self.web)
-        nav.addWidget(text("  Client " + updates.VERSION, "subtle"))
+        nav.addWidget(text("  Client " + updates.label(), "subtle"))
         box.addWidget(sidebar)
         right = W.QVBoxLayout()
         right.setSpacing(0)
@@ -4502,7 +4502,7 @@ class Window(W.QWidget if W else object):
 
     def updates_page(self, p):
         self.checking = False
-        p.addWidget(text("Installed version " + updates.VERSION, "section"))
+        p.addWidget(text("Installed version " + updates.label(), "section"))
         self.update_text = text("Not checked yet.", "subtle")
         p.addWidget(self.update_text)
         self.update_btn = button("Check for updates", self.check_update)
@@ -4519,7 +4519,7 @@ class Window(W.QWidget if W else object):
         self.change_log = W.QPlainTextEdit()
         self.change_log.setReadOnly(True)
         self.change_log.setAccessibleName("Change log")
-        self.change_log.setPlainText(updates.describe(updates.CHANGES))
+        self.change_log.setPlainText(updates.describe(updates.news()))
         p.addWidget(self.change_log, 1)
 
     def show_update(self, info):
@@ -4733,13 +4733,12 @@ class Window(W.QWidget if W else object):
             self.change_log.setPlainText(updates.describe(entries))
             self.refresh_controls()
             if info:
-                self.install_btn.setText("Install " + info["version"])
-                self.update_text.setText(
-                    "Version " + info["version"] + " available. " + self.update_origin()
-                )
-                self.report("Client " + info["version"] + " available in Updates.")
+                number = updates.label(updates.offered(info))
+                self.install_btn.setText("Install " + number)
+                self.update_text.setText("Version " + number + " available. " + self.update_origin())
+                self.report("Client " + number + " available in Updates.")
             else:
-                self.update_text.setText("Up to date · " + updates.VERSION)
+                self.update_text.setText("Up to date · " + updates.label())
 
         def failed(exc):
             self.checking = False
@@ -4770,7 +4769,7 @@ class Window(W.QWidget if W else object):
             terminal=True,
             prompt=(
                 "Install update",
-                f"Install client {info['version']} from {origin} and restart? Close open files first. Shared folders will disconnect.",
+                f"Install client {updates.label(updates.offered(info))} from {origin} and restart? Close open files first. Shared folders will disconnect.",
             ),
         )
 
@@ -5022,7 +5021,7 @@ def windows_cli(argv, base, folder):
         return 1
     if action == "status":
         on = lambda value: "on" if value else "off"  # noqa: E731
-        print("Allmachine", updates.VERSION, "is running.")
+        print("Allmachine", updates.label(), "is running.")
         print("Signed in as:", reply.get("signed_in_as") or "nobody")
         print("Agent presence:", on(reply.get("worker")), "| terminal:", on(reply.get("terminal")), "| remote desktop:", on(reply.get("desktop")))
         print("Connected folders:", ", ".join(reply.get("mounted") or []) or "none")

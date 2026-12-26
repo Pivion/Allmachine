@@ -10,7 +10,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from .updates import VERSION
+from .release import client_build
+from .updates import VERSION, label, with_build
 
 RECORD = Path(__file__).with_name("windows.json")
 # Where the image keeps the two published files.
@@ -48,7 +49,7 @@ def installer(client, server, folder=None):
     said = json.dumps(
         dict(
             server=server,
-            version=VERSION,
+            version=label(with_build(VERSION, client_build())),
             runtime_size=size,
             # Checked when the image was built. The PC checks the bytes it got.
             runtime_sha256=published()["runtime"]["sha256"],

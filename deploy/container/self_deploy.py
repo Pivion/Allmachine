@@ -11,6 +11,7 @@ It runs with the Docker socket, the host's own docker and compose programs,
 the release folder at its host path and the source storage read-only.
 """
 
+import ast
 import base64
 import io
 import json
@@ -25,10 +26,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from allmachine import deploys, tools
+from allmachine import deploys, tools, updates
 from allmachine.desktop_spec import WORKSPACE
 
 STATUS = Path("/run/allmachine-desktops/deploy.json")
+BUILD = "allmachine/BUILD"  # the number of a version that is not published
 state = dict(state="running", step="Starting", log=[])
 BACK = "Putting the previous release back"
 
@@ -164,10 +166,51 @@ def described(source, commit, reader):
             git("show", whole + ":allmachine/release.py"),
             re.M,
         )
-        result["version"] = found[1] if found else ""
+        result["version"] = numbered(source, whole, reader).partition("\n")[0] or (
+            found[1] if found else ""
+        )
     except (RuntimeError, subprocess.TimeoutExpired):
         pass  # From before the server had a version of its own.
     return result
+
+
+def constants(text, *names):
+    """Plain values a module sets at its top level. Nothing of it is run."""
+    found = {}
+    for node in ast.parse(text).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in names:
+                found[node.targets[0].id] = ast.literal_eval(node.value)
+    return found
+
+
+def numbered(source, commit, reader):
+    """What allmachine/BUILD says in an image made from a commit: the last version
+    with the number of commits up to this one, and the same for the client while
+    it has changes that are in no version. Empty for a commit from before builds
+    had numbers, or where they cannot be told: that must not stop a deployment.
+    """
+
+    def git(*args):
+        return run("git", "-C", source, *args, reader=reader, capture=True, timeout=60).decode()
+
+    try:
+        server = constants(
+            git("show", commit + ":allmachine/release.py"), "SERVER_VERSION", "SERVER_NEXT"
+        )
+        client = constants(git("show", commit + ":allmachine/updates.py"), "NEXT")
+        if "SERVER_NEXT" not in server or not re.fullmatch(
+            r"\d+\.\d+\.\d+", str(server.get("SERVER_VERSION")), re.A
+        ):
+            return ""
+        text = f"{server['SERVER_VERSION']} build {int(git('rev-list', '--count', commit, '--'))}\n"
+        if client.get("NEXT"):
+            files = ["allmachine/" + name for name in updates.PARTS]
+            last = git("log", "-1", "--format=%H", commit, "--", *files).strip()
+            text += f"client {int(git('rev-list', '--count', last, '--'))}\n"
+        return text
+    except (RuntimeError, subprocess.TimeoutExpired, SyntaxError, ValueError):
+        return ""
 
 
 def remember(source, commit, reader, backups, prefix=""):
@@ -501,6 +544,11 @@ def single():
     with tempfile.NamedTemporaryFile(suffix=".tar") as pack:
         pack.write(archive)
         pack.flush()
+        if text := numbered(source, commit, reader).encode():
+            with tarfile.open(pack.name, "a:") as more:
+                entry = tarfile.TarInfo("allmachine/BUILD")
+                entry.size, entry.mode = len(text), 0o644
+                more.addfile(entry, io.BytesIO(text))
         run("docker", "build", "-q", "-t", image, "-f", "Dockerfile", "-", stdin=pack.name)
     single_switch(workdir, image, dashboard, tag, previous, "Deployed", commit)
 
@@ -534,7 +582,7 @@ def main():
     backup = Path(tempfile.mkdtemp(prefix=f"before-deploy-{commit[:8]}.", dir=workdir))
     tag = "allmachine:before-deploy-" + commit[:8]
     report("Backing up the running release", backup=backup.name)
-    names = ["RELEASE", ".env", "compose.override.yaml"]
+    names = ["RELEASE", ".env", "compose.override.yaml", BUILD]
     if re.fullmatch("[0-9a-f]{40}", previous):
         try:
             names += tracked(source, previous, reader)
@@ -543,6 +591,11 @@ def main():
     keep(workdir, owner, backup, names, tag)
     report("Unpacking the new source")
     unpack(source, commit, workdir, reader, owner)
+    # Never the one of the deployment before, which no commit replaces.
+    (workdir / BUILD).unlink(missing_ok=True)
+    if text := numbered(source, commit, reader):
+        (workdir / BUILD).write_text(text)
+        os.chown(workdir / BUILD, *owner)
     marker.write_text(commit + "\n")
     os.chown(marker, *owner)
     replace(workdir, owner, backup, tag, build=True)

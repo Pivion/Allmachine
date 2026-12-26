@@ -44,7 +44,7 @@ from .common import (
     projects,
     web_url,
 )
-from .updates import VERSION, DirectOnly
+from .updates import VERSION, DirectOnly, installed
 
 # What differs between Linux and Windows. Kept above everything else: the
 # headless package is this file with later sections cut out.
@@ -2024,7 +2024,7 @@ def device_poll(machine, *, feedback=None, folders=None):
         dict(
             machine=machine["machine"],
             key=machine["token"],
-            version=VERSION,
+            version=installed(),
             applied=state["applied"],
             checked=state["checked"],
             kind=state["kind"],

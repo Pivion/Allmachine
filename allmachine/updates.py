@@ -15,20 +15,24 @@ from zipfile import ZipFile
 
 from .common import DEPLOYING, PROTOCOL, PROTOCOL_HEADER, deployment_error, web_url
 
-VERSION = "0.31.0"
+VERSION = "0.32.0"
 # The server writes its number here when it was deployed from a commit whose
 # client is not published yet (see download.launcher_source). Otherwise 0.
 BUILD = 0
 # What changed since VERSION and is in no published version yet, a line for each
 # change. deploy/release/release.py prepare moves it into a version. While this
 # is empty, no client is offered a build.
-NEXT = (
-    "Commands explain when a dashboard deployment interrupts the connection to the server.",
-    "On Windows the page Remote desktop can allow dashboard administrators to use windows with administrator rights. Windows asks for permission, and nothing is allowed by itself.",
-    "On Windows the remote desktop tells the viewer when a window with administrator rights or a protected screen blocks the mouse and keyboard, and can show the desktop.",
-)
+NEXT = ()
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
+    (
+        "0.32.0",
+        (
+            "Commands explain when a dashboard deployment interrupts the connection to the server.",
+            "On Windows the page Remote desktop can allow dashboard administrators to use windows with administrator rights. Windows asks for permission, and nothing is allowed by itself.",
+            "On Windows the remote desktop tells the viewer when a window with administrator rights or a protected screen blocks the mouse and keyboard, and can show the desktop.",
+        ),
+    ),
     (
         "0.31.0",
         (

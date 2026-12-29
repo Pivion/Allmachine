@@ -9,7 +9,7 @@ Only what is published on edge or stable gets a version. What is deployed from
 a commit in between has the last version and a build number.
 """
 
-SERVER_VERSION = "0.52.0"
+SERVER_VERSION = "0.53.0"
 # The oldest protocol this server still serves (see PROTOCOL in common.py).
 # Raise it to stop serving programs older than a breaking change; they are
 # told to update, and can still reach the update endpoints to do so.
@@ -62,14 +62,18 @@ def client_build():
 
 # What changed since SERVER_VERSION and is in no published version yet, a line
 # for each change. deploy/release/release.py prepare moves it into a version.
-SERVER_NEXT = (
-    "Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",
-    "An administrator can control windows with administrator rights through the remote desktop of a Windows computer, where that was allowed at the computer. A small helper there takes only input that this server signed.",
-    "The remote desktop of a Windows computer says when a window with administrator rights is in front, which makes Windows block mouse and keyboard, and has a button to show the desktop. Needs the next client.",
-    "The edge channel now receives updates only when an edge release is published. Several source changes can ship together under one version.",
-)
+SERVER_NEXT = ()
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
+    (
+        "0.53.0",
+        (
+            "Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",
+            "An administrator can control windows with administrator rights through the remote desktop of a Windows computer, where that was allowed at the computer. A small helper there takes only input that this server signed.",
+            "The remote desktop of a Windows computer says when a window with administrator rights is in front, which makes Windows block mouse and keyboard, and has a button to show the desktop. Needs client 0.32.0.",
+            "The edge channel now receives updates only when an edge release is published. Several source changes can ship together under one version.",
+        ),
+    ),
     (
         "0.52.0",
         (

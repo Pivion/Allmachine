@@ -2993,10 +2993,10 @@ class ScreenShare:
     def serve_windows(self, machine, cert, notify):
         """Share this Windows desktop: the client answers the viewer itself."""
         while not self.stop_event.is_set():
-            screen = None
+            screen = notice = None
             try:
                 with folder_connection(machine["server"], cert, "/api/screen") as ws:
-                    ws.send(json.dumps(dict(machine=machine["machine"], key=machine["token"])))
+                    ws.send(json.dumps(dict(machine=machine["machine"], key=machine["token"], notices=True)))
                     if ws.recv(timeout=8) != "ready":
                         raise ValueError("Desktop registration was refused.")
                     notify("Ready · Waiting for a dashboard viewer")
@@ -3010,13 +3010,17 @@ class ScreenShare:
                     if started and not self.stop_event.is_set():
                         notify("Viewer connected · Disable remote desktop to disconnect")
                         screen = WindowsScreen()
+                        notice = InputNotice(screen, ws.send)
 
-                        def receive(wait, ws=ws):
+                        def receive(wait, ws=ws, notice=notice):
                             try:
                                 data = ws.recv(timeout=wait)
                             except TimeoutError:
                                 return None
-                            return data if isinstance(data, bytes) else None
+                            if isinstance(data, bytes):
+                                return data
+                            notice.hear(data)
+                            return None
 
                         RfbSession(screen, receive, ws.send, self.stop_event.is_set).run()
             except (ValueError, PermissionError) as exc:
@@ -3027,6 +3031,8 @@ class ScreenShare:
                 if not self.stop_event.is_set():
                     notify("Reconnecting desktop · Check server access and registration")
             finally:
+                if notice:
+                    notice.close()
                 if screen:
                     # A key or button the viewer still held must not stay down.
                     screen.release()
@@ -3556,6 +3562,41 @@ def pointer_pixels(black, white, width):
     return bytes(pixels)
 
 
+class InputNotice:
+    """Tells the viewer when Windows takes no input from this client, and why.
+
+    Texts beside the pictures on the same connection. The dashboard says
+    "notices" when it understands them, since an older one would hang up.
+    """
+
+    def __init__(self, screen, send, pause=0.5):
+        self.screen, self.send, self.pause = screen, send, pause
+        self.ended = threading.Event()
+        self.thread = None
+
+    def hear(self, said):
+        if said == "notices" and not self.thread:
+            self.thread = threading.Thread(target=self.watch, daemon=True)
+            self.thread.start()
+        elif said == "show-desktop":
+            self.screen.show_desktop()
+
+    def watch(self):
+        told = "input-free"
+        with suppress(Exception):  # The connection is gone, and its session ends.
+            while not self.ended.is_set():
+                now = "input-" + (self.screen.blocked() or "free")
+                if now != told:
+                    self.send(now)
+                    told = now
+                self.ended.wait(self.pause)
+
+    def close(self):
+        self.ended.set()
+        if self.thread:
+            self.thread.join(3)
+
+
 class WindowsScreen:
     """The signed-in person's Windows desktop: its picture, and input into it."""
 
@@ -3599,6 +3640,7 @@ class WindowsScreen:
         self.shape = 0  # the pointer whose shape was last told, None when hidden
         self.asleep = False  # Windows hides it until a mouse moves, as after a touch
         self.canvas = None  # what the screen is copied into, kept between pictures
+        self.own = None  # this client's rights, see blocked()
 
     def size(self):
         return self.user.GetSystemMetrics(0), self.user.GetSystemMetrics(1)
@@ -3785,6 +3827,69 @@ class WindowsScreen:
             if mask & bit and not self.buttons & bit:
                 self.user.mouse_event(0x0800, 0, 0, turn, 0)
         self.buttons = mask
+
+    def rights(self, process):
+        """How much a process may do: 0x2000 is ordinary, 0x3000 an administrator's.
+
+        None when it has ended. One that may not even be asked counts as more."""
+        c, w = self.c, self.w
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        security = c.WinDLL("advapi32", use_last_error=True)
+        kernel.OpenProcess.restype = w.HANDLE
+        kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        kernel.CloseHandle.argtypes = [w.HANDLE]
+        security.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
+        security.GetTokenInformation.argtypes = [
+            w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD),
+        ]  # fmt: skip
+        security.GetSidSubAuthorityCount.restype = c.POINTER(c.c_ubyte)
+        security.GetSidSubAuthorityCount.argtypes = [c.c_void_p]
+        security.GetSidSubAuthority.restype = c.POINTER(w.DWORD)
+        security.GetSidSubAuthority.argtypes = [c.c_void_p, w.DWORD]
+        opened, token = kernel.OpenProcess(0x1000, False, process), w.HANDLE()  # only to ask about it
+        if not opened:
+            return 0xFFFF if c.get_last_error() == 5 else None
+        try:
+            if not security.OpenProcessToken(opened, 0x0008, c.byref(token)):
+                return 0xFFFF if c.get_last_error() == 5 else None
+            try:
+                said, size = c.create_string_buffer(128), w.DWORD()
+                if not security.GetTokenInformation(token, 25, said, len(said), c.byref(size)):
+                    return None
+                sid = c.cast(said, c.POINTER(c.c_void_p))[0]
+                last = security.GetSidSubAuthorityCount(sid)[0] - 1
+                return security.GetSidSubAuthority(sid, last)[0]
+            finally:
+                kernel.CloseHandle(token)
+        finally:
+            kernel.CloseHandle(opened)
+
+    def blocked(self):
+        """Why Windows takes no input from here: "window" while one with more rights
+        is in front, also for the pointer elsewhere, "prompt" on a protected
+        screen such as the question for such rights, or "" when it does."""
+        self.user.OpenInputDesktop.restype = self.w.HANDLE
+        self.user.CloseDesktop.argtypes = [self.w.HANDLE]
+        desktop = self.user.OpenInputDesktop(0, False, 0x0100)
+        if not desktop:
+            return "prompt"
+        self.user.CloseDesktop(desktop)
+        self.user.GetForegroundWindow.restype = self.w.HWND
+        self.user.GetWindowThreadProcessId.argtypes = [self.w.HWND, self.c.c_void_p]
+        window, process = self.user.GetForegroundWindow(), self.w.DWORD()
+        if not window or not self.user.GetWindowThreadProcessId(window, self.c.byref(process)):
+            return ""
+        if self.own is None:
+            self.own = self.rights(os.getpid()) or 0x2000
+        return "window" if (self.rights(process.value) or 0) > self.own else ""
+
+    def show_desktop(self):
+        """Have Windows minimize all windows. Its shell may, where this client may not."""
+        self.user.FindWindowW.restype = self.w.HWND
+        self.user.PostMessageW.argtypes = [self.w.HWND, self.w.UINT, self.w.WPARAM, self.w.LPARAM]
+        shell = self.user.FindWindowW("Shell_TrayWnd", None)
+        if shell:
+            self.user.PostMessageW(shell, 0x0111, 419, 0)  # its command "Show the desktop"
 
     def release(self):
         """Let go of whatever the viewer still held when it left."""

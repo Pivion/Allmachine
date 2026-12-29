@@ -11,12 +11,18 @@ from starlette.websockets import WebSocketDisconnect
 from . import registry
 from .common import label
 
+# What a computer may tell its viewer beside the pictures, and be told. Nothing
+# else is passed on, so neither side can say more through it.
+FROM_HOST = frozenset(("input-free", "input-window", "input-prompt"))
+FROM_VIEWER = frozenset(("show-desktop",))
+
 
 @dataclass
 class Screen:
     host: object
     viewer: object = None
     viewing: bool = False
+    notices: bool = False  # the computer's client sends and takes such texts
 
 
 async def close(ws):
@@ -25,7 +31,7 @@ async def close(ws):
             await ws.close(code=1000)
 
 
-async def relay(ws, receive, authorized):
+async def relay(ws, receive, authorized, hear=None):
     async def watch():
         while True:
             await asyncio.sleep(3)
@@ -34,7 +40,11 @@ async def relay(ws, receive, authorized):
 
     async def read():
         while True:
-            data = (await ws.receive()).get("bytes")
+            message = await ws.receive()
+            data = message.get("bytes")
+            if hear and not data and message.get("text"):
+                await hear(message["text"])
+                continue
             if not data or len(data) > 1024 * 1024:
                 return
             await receive(data)
@@ -94,6 +104,7 @@ class Desktops:
 
             if not await allowed():
                 return
+            screen.notices = hello.get("notices") is True
             await ws.send_text("ready")
             self.online[machine] = screen
 
@@ -102,7 +113,12 @@ class Desktops:
                     raise ValueError()
                 await screen.viewer.send_bytes(data)
 
-            await relay(ws, transfer, allowed)
+            async def tell(text):
+                if not screen.viewer or text not in FROM_HOST:
+                    raise ValueError()
+                await screen.viewer.send_text(text)
+
+            await relay(ws, transfer, allowed, tell if screen.notices else None)
         except (ValueError, RecursionError, WebSocketDisconnect, OSError, TimeoutError):
             pass
         finally:
@@ -135,7 +151,16 @@ class Desktops:
             await ws.accept()
             screen.viewer = ws
             await screen.host.send_text("start")
-            await relay(ws, screen.host.send_bytes, allowed)
+            if screen.notices:
+                await screen.host.send_text("notices")
+
+            async def ask(text):
+                if text not in FROM_VIEWER:
+                    raise ValueError()
+                if screen.notices:
+                    await screen.host.send_text(text)
+
+            await relay(ws, screen.host.send_bytes, allowed, ask)
         except (RuntimeError, WebSocketDisconnect, OSError):
             pass
         finally:

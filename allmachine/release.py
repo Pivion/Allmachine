@@ -64,6 +64,7 @@ def client_build():
 # for each change. deploy/release/release.py prepare moves it into a version.
 SERVER_NEXT = (
     "Cloud desktops and connected clients can tell when a deployment interrupts the dashboard. Update clients to see the notice on registered computers.",
+    "The remote desktop of a Windows computer says when a window with administrator rights is in front, which makes Windows block mouse and keyboard, and has a button to show the desktop. Needs the next client.",
     "The edge channel now receives updates only when an edge release is published. Several source changes can ship together under one version.",
 )
 # Newest first. The first entry matches SERVER_VERSION.

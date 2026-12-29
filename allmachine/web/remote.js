@@ -120,12 +120,34 @@ function trackpad(screen) {
     }
   };
 }
+// Why the other computer takes no mouse and keyboard at the moment.
+const BLOCKED={
+  "input-window":"A window with administrator rights is in front on that computer, so Windows blocks the mouse and keyboard from here.",
+  "input-prompt":"Windows shows a protected screen, such as a permission prompt or the lock screen. It can only be used at that computer.",
+};
 function connect() {
   if(!machine || location.protocol!=="https:"){
     $("connection").textContent="Open the machine from the HTTPS dashboard.";
     return;
   }
-  const viewer=new RFB($("screen"),"wss://"+location.host+"/api/remote/"+encodeURIComponent(machine));
+  // The pictures' own connection also carries short texts, which the viewer passes over.
+  const channel=new WebSocket("wss://"+location.host+"/api/remote/"+encodeURIComponent(machine));
+  const viewer=new RFB($("screen"),channel);
+  let blocked="";
+  function showBlocked() {
+    $("blockedWhy").textContent=BLOCKED[blocked]||"";
+    $("blocked").hidden=!BLOCKED[blocked];
+    $("showDesktop").hidden=blocked!=="input-window" || viewer.viewOnly;
+  }
+  channel.addEventListener("message",ev=>{
+    if(typeof ev.data!=="string")return;
+    blocked=ev.data;
+    showBlocked();
+  });
+  $("showDesktop").onclick=()=>{
+    channel.send("show-desktop");
+    viewer.focus();
+  };
   viewer.scaleViewport=true;
   viewer.resizeSession=false;
   const setPad=trackpad($("screen"));
@@ -151,6 +173,8 @@ function connect() {
   });
   viewer.addEventListener("disconnect",()=>{
     $("connection").textContent=stopped?"Disconnected":"Session ended. Check sharing, sign-in or another active viewer.";
+    blocked="";
+    showBlocked();
     $("disconnect").disabled=true;
     $("retry").hidden=false;
     $("view").disabled=true;
@@ -159,6 +183,7 @@ function connect() {
   $("view").onclick=()=>{
     viewer.viewOnly=!viewer.viewOnly;
     $("view").textContent=viewer.viewOnly?"Take control":"View only";
+    showBlocked();
     viewer.focus();
   };
   $("capture").onclick=()=>viewer.toBlob(blob=>{

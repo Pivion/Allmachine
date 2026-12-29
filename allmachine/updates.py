@@ -22,7 +22,10 @@ BUILD = 0
 # What changed since VERSION and is in no published version yet, a line for each
 # change. deploy/release/release.py prepare moves it into a version. While this
 # is empty, no client is offered a build.
-NEXT = ("Commands explain when a dashboard deployment interrupts the connection to the server.",)
+NEXT = (
+    "Commands explain when a dashboard deployment interrupts the connection to the server.",
+    "On Windows the remote desktop tells the viewer when a window with administrator rights or a protected screen blocks the mouse and keyboard, and can show the desktop.",
+)
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
     (

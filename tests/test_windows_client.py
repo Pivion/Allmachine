@@ -962,8 +962,78 @@ class ScreenProtocol(unittest.TestCase):
         self.assertTrue(self.client.RFB_MODIFIERS <= set(keys.values()))
 
 
+class BlockedInput(unittest.TestCase):
+    def notice(self, states):
+        from allmachine import client
+
+        class Screen:
+            shown = 0
+
+            def blocked(self):
+                state = states.pop(0) if len(states) > 1 else states[0]
+                if isinstance(state, Exception):
+                    raise state
+                return state
+
+            def show_desktop(self):
+                self.shown += 1
+
+        self.sent, self.screen = [], Screen()
+        made = client.InputNotice(self.screen, self.sent.append, 0.01)
+        self.addCleanup(made.close)
+        return made
+
+    def until(self, count):
+        import time
+
+        for _ in range(200):
+            if len(self.sent) >= count:
+                break
+            time.sleep(0.01)
+        return self.sent
+
+    def test_each_change_is_told_once(self):
+        notice = self.notice(["", "", "window", "window", "prompt", ""])
+        notice.hear("notices")
+        self.assertEqual(self.until(3), ["input-window", "input-prompt", "input-free"])
+        thread = notice.thread
+        notice.hear("notices")
+        self.assertIs(notice.thread, thread)
+        notice.close()
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(self.sent), 3)
+
+    def test_an_older_dashboard_hears_nothing(self):
+        import time
+
+        notice = self.notice(["window"])
+        notice.hear("something else")
+        time.sleep(0.05)
+        self.assertEqual((self.sent, self.screen.shown), ([], 0))
+        notice.hear("show-desktop")
+        self.assertEqual(self.screen.shown, 1)
+
+    def test_an_error_ends_only_the_notices(self):
+        notice = self.notice(["window", OSError("gone")])
+        notice.hear("notices")
+        notice.thread.join(3)
+        self.assertFalse(notice.thread.is_alive())
+        self.assertEqual(self.sent, ["input-window"])
+
+
 @unittest.skipUnless(os.name == "nt", "needs a Windows desktop")
 class RealScreen(unittest.TestCase):
+    def test_what_windows_says_about_rights(self):
+        from allmachine import client
+
+        screen = client.WindowsScreen()
+        own = screen.rights(os.getpid())
+        self.assertIn(own, (0x2000, 0x2100, 0x3000, 0x4000))
+        # The system's own processes have more, or may not be asked.
+        self.assertGreater(screen.rights(4) or 0xFFFF, own)
+        self.assertIsNone(screen.rights(0x7FFFFFF0))
+        self.assertIn(screen.blocked(), ("", "window", "prompt"))
+
     def test_the_picture_and_the_pointer_of_this_desktop(self):
         from allmachine import client
 

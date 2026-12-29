@@ -443,6 +443,98 @@ class AgentTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertNotIn("client", self.q.screens)
 
+    def let_go(self, host):
+        """Finish as a real client would, before TestClient cancels the server's task."""
+        host.close(1000)
+        for _ in range(200):
+            if "client" not in self.q.screens:
+                return
+            time.sleep(0.01)
+        self.fail("The screen is still registered.")
+
+    def test_a_blocked_desktop_is_told_beside_the_pictures(self):
+        with self.c.websocket_connect(HOST, headers=ORIGIN) as host:
+            host.send_json(dict(machine="client", key=KEY, notices=True))
+            self.assertEqual(host.receive_text(), "ready")
+            with self.c.websocket_connect(DESKTOP, headers=ORIGIN) as view:
+                self.assertEqual((host.receive_text(), host.receive_text()), ("start", "notices"))
+                for text in ("input-window", "input-free", "input-prompt"):
+                    host.send_text(text)
+                    self.assertEqual(view.receive_text(), text)
+                host.send_bytes(b"picture")
+                self.assertEqual(view.receive_bytes(), b"picture")
+                view.send_text("show-desktop")
+                self.assertEqual(host.receive_text(), "show-desktop")
+                # Nothing else goes through, in either direction.
+                view.send_text("notices")
+                with self.assertRaises(WebSocketDisconnect):
+                    host.receive_text()
+                self.let_go(host)
+
+    def test_only_known_notices_come_from_a_computer(self):
+        import asyncio
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from allmachine import registry
+        from allmachine.remote import Desktops
+
+        class Side:
+            def __init__(self, *frames):
+                self.frames, self.sent, self.closed = list(frames), [], False
+
+            async def accept(self):
+                pass
+
+            async def receive(self):
+                return self.frames.pop(0)
+
+            async def send_text(self, text):
+                self.sent.append(text)
+
+            send_bytes = send_text
+
+            async def close(self, code):
+                self.closed = True
+
+        def told(*frames, notices=True):
+            """What reaches the viewer of what a computer sends."""
+            viewer = Side()
+            desktops = Desktops(None, SimpleNamespace(general={"remote_access": "on"}), SimpleNamespace(machines={"pc": {}}))
+            hello = dict(machine="pc", key="k", notices=notices)
+            host, first = Side(dict(text=json.dumps(hello)), *frames), Side.receive
+
+            async def receive():
+                if "pc" in desktops.online:  # The greeting is over.
+                    desktops.online["pc"].viewer = viewer
+                return await first(host)
+
+            host.receive = receive
+            with patch.object(desktops, "site", return_value="site"), patch.object(registry, "authorized", return_value=True):
+                asyncio.run(asyncio.wait_for(desktops.host(host), 5))
+            self.assertTrue(viewer.closed)
+            return viewer.sent
+
+        picture, free, end = dict(bytes=b"picture"), dict(text="input-free"), dict(type="websocket.disconnect")
+        self.assertEqual(told(free, picture, end), ["input-free", b"picture"])
+        # Anything else ends the session, and so does a text from a client that announced none.
+        for bad in ("<b>input-window</b>", "show-desktop", "x" * 5000):
+            self.assertEqual(told(picture, dict(text=bad), picture), [b"picture"])
+        self.assertEqual(told(picture, free, picture, notices=False), [b"picture"])
+
+    def test_a_client_without_notices_is_sent_none(self):
+        with self.c.websocket_connect(HOST, headers=ORIGIN) as host:
+            host.send_json(dict(machine="client", key=KEY))
+            host.receive_text()
+            with self.c.websocket_connect(DESKTOP, headers=ORIGIN) as view:
+                self.assertEqual(host.receive_text(), "start")
+                view.send_text("show-desktop")
+                view.send_bytes(b"key")
+                self.assertEqual(host.receive_bytes(), b"key")
+                view.close(1000)
+                self.let_go(host)
+
     def test_screen_never_listens_on_tcp(self):
         argv = client.screen_command("w0vncserver", self.root / "display")
         self.assertNotIn("-SendCutText=0", argv)

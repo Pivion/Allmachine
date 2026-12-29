@@ -1,5 +1,6 @@
 """Local project client, separate from the optional background worker."""
 
+import base64
 import hashlib
 import http.cookiejar
 import importlib
@@ -3022,7 +3023,9 @@ class ScreenShare:
                             notice.hear(data)
                             return None
 
-                        RfbSession(screen, receive, ws.send, self.stop_event.is_set).run()
+                        session = RfbSession(screen, receive, ws.send, self.stop_event.is_set)
+                        notice.stir = session.stir
+                        session.run()
             except (ValueError, PermissionError) as exc:
                 if "refused" in str(exc) or isinstance(exc, PermissionError):
                     raise
@@ -3562,6 +3565,174 @@ def pointer_pixels(black, white, width):
     return bytes(pixels)
 
 
+ADMIN_INPUT = "Allmachine Admin Input"  # its folder and its task, see deploy/windows/admin
+
+
+def admin_input_ready():
+    """Whether the helper for windows with administrator rights is set up here."""
+    return WINDOWS and (Path(os.environ.get("ProgramFiles", "C:\\Program Files")) / ADMIN_INPUT / "helper.exe").is_file()
+
+
+def admin_input_setup(machine, certificate=None, remove=False):
+    """Start the setup of that helper, or its removal. Windows asks for administrator rights.
+
+    Returns the key the setup shows, to be compared with the dashboard's. What
+    is started is not trusted for coming from here: see setup.c."""
+    import ctypes
+
+    portal = Portal(machine["server"], machine.get("certificate") or certificate)
+    given = portal.call("admin-input-setup", dict(machine=machine["machine"], key=machine["token"]))
+    if not re.fullmatch("[0-9a-f]{128}", str(given.get("key"))):
+        raise ValueError("The server's answer makes no sense.")
+    folder = Path(tempfile.mkdtemp(prefix="allmachine-setup-"))
+    try:
+        setup = folder / "Allmachine-Administrator-Windows.exe"
+        setup.write_bytes(base64.b64decode(given["setup"], validate=True))
+        words = ["/remove"] if remove else ["/install", address(machine["server"]), machine["machine"], given["key"]]
+        code = run_as_administrator(ctypes, setup, subprocess.list2cmdline(words))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if code == 5:
+        raise ValueError("Nothing was changed.")
+    if code:
+        raise ValueError("The setup did not finish. Nothing was allowed.")
+    return given["fingerprint"]
+
+
+def run_as_administrator(ctypes, program, words):
+    """Ask Windows to start a program with administrator rights, and wait for its end."""
+    from ctypes import wintypes
+
+    class Start(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD), ("mask", wintypes.ULONG), ("window", wintypes.HWND), ("verb", wintypes.LPCWSTR),
+            ("file", wintypes.LPCWSTR), ("words", wintypes.LPCWSTR), ("folder", wintypes.LPCWSTR), ("show", ctypes.c_int),
+            ("instance", wintypes.HINSTANCE), ("list", ctypes.c_void_p), ("kind", wintypes.LPCWSTR), ("key", wintypes.HKEY),
+            ("hotkey", wintypes.DWORD), ("icon", wintypes.HANDLE), ("process", wintypes.HANDLE),
+        ]  # fmt: skip
+
+    shell = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    start = Start(mask=0x40 | 0x100, verb="runas", file=str(program), words=words, show=1)
+    start.size = ctypes.sizeof(Start)
+    if not shell.ShellExecuteExW(ctypes.byref(start)):
+        if ctypes.get_last_error() == 1223:
+            raise ValueError("Windows was not given permission. Nothing was changed.")
+        raise ValueError("Windows could not start the setup.")
+    try:
+        code = wintypes.DWORD()
+        kernel.WaitForSingleObject(start.process, 0xFFFFFFFF)
+        kernel.GetExitCodeProcess(start.process, ctypes.byref(code))
+        return code.value
+    finally:
+        kernel.CloseHandle(start.process)
+
+
+class AdminInput:
+    """Carries the dashboard's signed events to the helper, and its answers back.
+
+    Nothing here is trusted by either end, see allmachine/admin_input.py. It
+    only decides which events go to the helper: those that Windows would drop
+    from this client. The others are done here, as without the helper."""
+
+    def __init__(self, screen, tell, connect=None):
+        self.screen, self.tell, self.connect = screen, tell, connect or self.start
+        self.pipe, self.over = None, False
+        self.buttons, self.keys = 0, set()  # what the helper holds down
+        self.thread = None
+
+    @staticmethod
+    def start():
+        """Have Windows start the helper, and open its pipe."""
+        import ctypes
+        from multiprocessing.connection import Client
+
+        number = ctypes.c_ulong()
+        ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(number))
+        tasks = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32" / "schtasks.exe"
+        subprocess.run(
+            [str(tasks), "/run", "/tn", ADMIN_INPUT], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=0x08000000, timeout=15, check=True,
+        )  # fmt: skip
+        end = time.monotonic() + 8
+        while True:
+            try:
+                return Client(rf"\\.\pipe\allmachine-admin-input-{number.value}", family="AF_PIPE")
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.1)
+
+    def begin(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        why = 8
+        try:
+            self.pipe = self.connect()
+            while not self.over:
+                said = self.pipe.recv_bytes(64)
+                if said[:2] == b"H\x01" and len(said) == 18:
+                    why = 6
+                    self.tell("admin-session:" + said[2:].hex())
+                elif said[:1] == b"T" and len(said) == 5:
+                    self.tell(f"admin-tick:{int.from_bytes(said[1:], 'big')}")
+                elif said[:1] == b"E" and len(said) == 2 and 1 <= said[1] <= 7:
+                    why = said[1]
+                    break
+                else:
+                    break
+        except (OSError, EOFError, ValueError, subprocess.SubprocessError):
+            pass
+        finally:
+            self.close()
+            self.buttons, self.keys = 0, set()
+            with suppress(Exception):  # The viewer may be gone.
+                self.tell(f"admin-end:{why}")
+
+    def close(self):
+        pipe, self.pipe = self.pipe, None
+        if pipe:
+            with suppress(OSError):
+                pipe.close()
+
+    def event(self, text):
+        """One signed event: to the helper, or done here."""
+        data = base64.b64decode(text, validate=True)
+        if len(data) != 124 or data[:4] != b"AMI1":
+            raise ValueError("Unexpected input.")
+        kind, mask = data[4], data[5]
+        x, y = int.from_bytes(data[6:8], "big"), int.from_bytes(data[8:10], "big")
+        keysym = int.from_bytes(data[10:14], "big")
+        pipe = self.pipe
+        held = self.buttons if kind == 2 else keysym in self.keys and not mask
+        if kind in (2, 3) and not (pipe and (held or self.screen.blocked() == "window")):
+            if kind == 2:
+                self.screen.pointer(mask, x, y)
+            else:
+                self.screen.key(bool(mask), keysym)
+            return
+        if not pipe:
+            return
+        try:
+            pipe.send_bytes(data)
+        except (OSError, ValueError):
+            return  # run() sees the end as well, and says so.
+        if kind == 2:
+            # Known here too, or the next one done here would press or let go again.
+            self.buttons = self.screen.buttons = mask
+        elif kind == 3:
+            (self.keys.add if mask else self.keys.discard)(keysym)
+            if not mask:
+                self.screen.held.discard(RFB_KEYS.get(keysym))
+
+
 class InputNotice:
     """Tells the viewer when Windows takes no input from this client, and why.
 
@@ -3569,12 +3740,19 @@ class InputNotice:
     "notices" when it understands them, since an older one would hang up.
     """
 
-    def __init__(self, screen, send, pause=0.5):
+    def __init__(self, screen, send, pause=0.5, stir=lambda: None):
         self.screen, self.send, self.pause = screen, send, pause
         self.ended = threading.Event()
         self.thread = None
+        self.stir = stir  # tells the session that something was typed or clicked
+        self.admin = AdminInput(screen, send)
 
     def hear(self, said):
+        if said.startswith("admin-event:"):
+            self.admin.event(said[12:])
+            return self.stir()
+        if said == "admin-start":
+            return self.admin.begin()
         if said == "notices" and not self.thread:
             self.thread = threading.Thread(target=self.watch, daemon=True)
             self.thread.start()
@@ -3586,6 +3764,8 @@ class InputNotice:
         with suppress(Exception):  # The connection is gone, and its session ends.
             while not self.ended.is_set():
                 now = "input-" + (self.screen.blocked() or "free")
+                if now == "input-window" and admin_input_ready():
+                    now += "-admin"
                 if now != told:
                     self.send(now)
                     told = now
@@ -3593,6 +3773,8 @@ class InputNotice:
 
     def close(self):
         self.ended.set()
+        self.admin.over = True
+        self.admin.close()  # The helper lets go of everything and ends.
         if self.thread:
             self.thread.join(3)
 

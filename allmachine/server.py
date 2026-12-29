@@ -37,6 +37,7 @@ from .accounts import (
     digest,
     transaction,
 )
+from .admin_input import SETUP, Signer
 from .app_calls import Calls
 from .app_proxy import AppProxy
 from .apps import Apps
@@ -418,7 +419,8 @@ def create_app(config, db_path, *, demo=False, setup_token=None, dev_account=Non
     queue = Queue(db_path, machines, storage, sites)
     shares = Shares(sites, storage, accounts, queue.machines)
     queue.publications = shares.publications
-    desktops = Desktops(accounts, sites, queue)
+    signer = Signer(Path(db_path).parent)
+    desktops = Desktops(accounts, sites, queue, signer=signer)
     terminals = Desktops(accounts, sites, queue, permission="terminal_access")
     tunnels = Tunnels(sites, queue)
     notes = queue.notes = Notes(
@@ -1226,6 +1228,10 @@ rm -f "$f"
                         homeassistant=home.public() if admin and home else None,
                         truenas=nas.public() if admin and nas else None,
                         apps=await run_in_threadpool(apps.describe) if admin and apps else None,
+                        # What the setup on a Windows computer shows too, to be compared.
+                        admin_input=await run_in_threadpool(signer.fingerprint)
+                        if admin and site.secure and SETUP.is_file()
+                        else None,
                         tunnels=tunnels.describe() if admin else None,
                         host=await run_in_threadpool(
                             lambda: {
@@ -1348,6 +1354,18 @@ rm -f "$f"
                 accounts.resume, body.get("secret"), site.origin, sites, lifetime
             )
             return session_response(site, token, lifetime)
+        if action == "admin-input-setup" and not demo:
+            # A registered computer fetches what its owner starts there. Nothing secret.
+            machine, key = body.get("machine"), body.get("key")
+            info = queue.machines.get(machine) if label(machine) else None
+            if not site.secure or not info or not isinstance(key, str) or not registry.authorized(info, "Bearer " + key):
+                raise HTTPException(401, "Registration revoked.")
+            if info.get("expires") or not SETUP.is_file():
+                raise HTTPException(404, "This server has no helper for administrator windows.")
+            setup = await run_in_threadpool(SETUP.read_bytes)
+            return JSONResponse(
+                dict(key=signer.public().hex(), fingerprint=signer.fingerprint(), setup=base64.b64encode(setup).decode())
+            )
         if action in ("device-enroll", "device-poll", "device-temporary") and not demo:
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to manage devices.")
@@ -1599,6 +1617,18 @@ rm -f "$f"
             if not site.secure:
                 raise HTTPException(403, "Use HTTPS to manage devices.")
             return JSONResponse(await run_in_threadpool(devices.action, body))
+        if action == "admin-input":
+            # Control of windows with administrator rights, for the viewer open now.
+            if not site.secure or not sites.permits("remote_access", user):
+                raise HTTPException(403, "Use the HTTPS dashboard to control a computer.")
+            machine = body.get("machine")
+            await run_in_threadpool(accounts.confirm, user, body.get("authorize"), source)
+            try:
+                await desktops.allow_admin(machine if label(machine) else "", request.cookies.get(site.cookie, ""))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            print(f"{user['name']} was allowed to control administrator windows on {machine}.", flush=True)
+            return JSONResponse({})
         if action == "browse":
             return JSONResponse(
                 await run_in_threadpool(storage.browse, body.get("storage"))

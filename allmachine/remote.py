@@ -9,12 +9,15 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import registry
+from .admin_input import Passage
 from .common import label
 
 # What a computer may tell its viewer beside the pictures, and be told. Nothing
 # else is passed on, so neither side can say more through it.
-FROM_HOST = frozenset(("input-free", "input-window", "input-prompt"))
-FROM_VIEWER = frozenset(("show-desktop",))
+# "input-window-admin" is said where the helper of admin_input.py is set up; what
+# it and the dashboard say to each other starts with "admin-" and is read there.
+FROM_HOST = frozenset(("input-free", "input-window", "input-window-admin", "input-prompt"))
+FROM_VIEWER = frozenset(("show-desktop", "admin-stop"))
 
 
 @dataclass
@@ -23,6 +26,8 @@ class Screen:
     viewer: object = None
     viewing: bool = False
     notices: bool = False  # the computer's client sends and takes such texts
+    passage: object = None  # for a Windows computer, see admin_input.py
+    cookie: str = ""  # whose viewer it is
 
 
 async def close(ws):
@@ -59,7 +64,8 @@ async def relay(ws, receive, authorized, hear=None):
 
 
 class Desktops:
-    def __init__(self, accounts, sites, queue, permission="remote_access"):
+    def __init__(self, accounts, sites, queue, permission="remote_access", signer=None):
+        self.signer = signer
         self.permission = permission
         self.accounts = accounts
         self.sites = sites
@@ -114,7 +120,16 @@ class Desktops:
                 await screen.viewer.send_bytes(data)
 
             async def tell(text):
-                if not screen.viewer or text not in FROM_HOST:
+                if not screen.viewer:
+                    raise ValueError()
+                if text.startswith("admin-") and screen.passage and len(text) < 64:
+                    async with screen.passage.turn:
+                        back, text = screen.passage.heard(text)
+                        if back:
+                            await ws.send_text(back)
+                    if not text:
+                        return
+                elif text not in FROM_HOST:
                     raise ValueError()
                 await screen.viewer.send_text(text)
 
@@ -126,6 +141,18 @@ class Desktops:
                 self.online.pop(machine)
                 await close(screen.viewer)
             await close(ws)
+
+    async def allow_admin(self, machine, cookie):
+        """Start signing for the viewer that is open in the same browser session.
+
+        The caller has checked that it is an administrator's, and the password."""
+        screen = self.online.get(machine)
+        if not screen or not screen.viewing or not cookie or screen.cookie != cookie:
+            raise ValueError("Open the remote desktop of this computer first.")
+        if not screen.passage:
+            raise ValueError("This computer has no helper for windows with administrator rights.")
+        screen.passage.ask()
+        await screen.host.send_text("admin-start")
 
     async def view(self, ws):
         site = self.site(ws)
@@ -147,6 +174,9 @@ class Desktops:
             await ws.close(code=1008)
             return
         screen.viewing = True
+        screen.cookie = ws.cookies.get(site.cookie, "")
+        if screen.notices and self.signer and not self.queue.machines.get(machine, {}).get("expires"):
+            screen.passage = Passage(self.signer, machine)
         try:
             await ws.accept()
             screen.viewer = ws
@@ -157,10 +187,22 @@ class Desktops:
             async def ask(text):
                 if text not in FROM_VIEWER:
                     raise ValueError()
-                if screen.notices:
+                if text == "admin-stop":
+                    if screen.passage:
+                        async with screen.passage.turn:
+                            if end := screen.passage.stop():
+                                await screen.host.send_text(end)
+                elif screen.notices:
                     await screen.host.send_text(text)
 
-            await relay(ws, screen.host.send_bytes, allowed, ask)
+            async def send(data):
+                if not screen.passage:
+                    return await screen.host.send_bytes(data)
+                async with screen.passage.turn:
+                    for part in screen.passage.out(data):
+                        await (screen.host.send_text if isinstance(part, str) else screen.host.send_bytes)(part)
+
+            await relay(ws, send, allowed, ask)
         except (RuntimeError, WebSocketDisconnect, OSError):
             pass
         finally:

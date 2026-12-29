@@ -22,6 +22,13 @@
   <button id="full">Full screen</button>
   <button id="disconnect">Disconnect</button>
 </header>
-<div id="blocked" role="alert" hidden><span id="blockedWhy"></span><button id="showDesktop" title="Minimizes all windows on that computer. Nothing is closed.">Show desktop</button></div>
+<div id="blocked" role="alert" hidden><span id="blockedWhy"></span><button id="showDesktop" title="Minimizes all windows on that computer. Nothing is closed.">Show desktop</button><button id="adminInput">Control administrator windows</button></div>
+<dialog id="adminDialog"><form method="dialog">
+  <h2>Control administrator windows?</h2>
+  <p>Mouse and keyboard then reach windows with administrator rights on that computer, until you close this viewer or stop it. It has the rights to change anything there.</p>
+  <label>Your Allmachine password<input id="adminPassword" type="password" autocomplete="current-password"></label>
+  <p id="adminError" role="alert" hidden></p>
+  <menu><button id="adminCancel" value="cancel" formnovalidate>Cancel</button><button id="adminAllow" class="primary" type="button">Allow</button></menu>
+</form></dialog>
 <div id="screen"></div>
 </body></html>

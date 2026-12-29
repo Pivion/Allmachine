@@ -24,6 +24,7 @@ BUILD = 0
 # is empty, no client is offered a build.
 NEXT = (
     "Commands explain when a dashboard deployment interrupts the connection to the server.",
+    "On Windows the page Remote desktop can allow dashboard administrators to use windows with administrator rights. Windows asks for permission, and nothing is allowed by itself.",
     "On Windows the remote desktop tells the viewer when a window with administrator rights or a protected screen blocks the mouse and keyboard, and can show the desktop.",
 )
 # Newest first. Shown in the client's Updates page and by allmachine update.

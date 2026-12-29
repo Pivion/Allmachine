@@ -19,6 +19,7 @@ Licences marked *per upstream* are as the project states them; the others were r
 | [cryptography](https://github.com/pyca/cryptography) | Release signatures, and Paramiko's dependency | Apache 2.0 or BSD 3-Clause |
 | The Python packages those depend on | Installed with them | Various permissive licences (MIT, BSD, Apache 2.0); each package's own notice is in `/opt/allmachine/venv/lib/python3*/site-packages/*.dist-info` |
 | Modified [TigerVNC](https://github.com/TigerVNC/tigervnc) 1.16.2 (`w0vncserver`) | Wayland screen sharing; the server passes it to clients that need it | GPL 2.0 or later. The binary, its full source, Allmachine's patch (`cosmic.patch`), the build script and the licence text are together in `/opt/allmachine/wayland-helper.zip` |
+| [MinGW-w64](https://www.mingw-w64.org/) runtime | Start-up code in the helper for administrator windows (`admin-input/setup.exe`) | Public domain and permissive licences (*per upstream*); parts from GCC under GPL 3.0 with the runtime library exception |
 | Chromium seccomp profile from [Microsoft Playwright](https://github.com/microsoft/playwright) | `deploy/chromium-seccomp.json` | Apache 2.0, in [deploy/PLAYWRIGHT-LICENSE](deploy/PLAYWRIGHT-LICENSE) |
 
 ### Not under an open licence

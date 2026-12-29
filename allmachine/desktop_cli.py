@@ -581,12 +581,23 @@ class Local(headless.Local):
         client.private_json(PREFS, saved)
 
     def tools(self):
-        return [
+        found = [
             *super().tools(),
             ("desktop", "Remote desktop", client.screen_requirements(), "What shares the screen of this PC."),
         ]
+        if client.WINDOWS:
+            found.append(
+                (
+                    "admin-windows", "Administrator windows",
+                    [] if client.admin_input_ready() else ["not allowed"],
+                    "Lets viewers you allow use windows with administrator rights. Choose it again to take it back.",
+                )
+            )  # fmt: skip
+        return found
 
     def install_tool(self, name):
+        if name == "admin-windows":
+            return self.command(name, "remove" if client.admin_input_ready() else "allow")
         self.command("tools", "--" + name)
         print("Ready.")
 
@@ -611,6 +622,18 @@ class Local(headless.Local):
         lifecycle(action)
 
 
+def admin_windows(operation):
+    """Whether viewers may be allowed to use windows with administrator rights."""
+    if not client.WINDOWS:
+        raise ValueError("Only Windows blocks the input of a viewer for such windows.")
+    if operation != "status":
+        print("Windows asks for permission. Answer it at this PC.")
+        key = client.admin_input_setup(headless.key(), remove=operation == "remove")
+        if operation == "allow":
+            print("Key, the same as on the dashboard:", key)
+    print("Administrator windows:", "allowed" if client.admin_input_ready() else "not allowed")
+
+
 def dispatch(args):
     headless.CONFIG = CONFIG
     headless.KEY = KEY
@@ -626,6 +649,8 @@ def dispatch(args):
         return headless.install_tools(
             terminal=args.terminal, mount=args.mount, publish=args.publish
         )
+    if action == "admin-windows":
+        return admin_windows(args.operation)
     if action == "cancel":
         if not launcher_process():
             print("Not running.")

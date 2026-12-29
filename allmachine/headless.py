@@ -1849,6 +1849,10 @@ def parser(*, graphical=False):
         p.add_argument(
             "--desktop", action="store_true", help="Set up graphical desktop sharing"
         )
+        sub.add_parser(
+            "admin-windows",
+            help="Windows only: let viewers you allow use windows with administrator rights",
+        ).add_argument("operation", choices=("status", "allow", "remove"))
     p = sub.add_parser(
         "service",
         help="Manage the GUI process" if graphical else "Manage your systemd user unit",

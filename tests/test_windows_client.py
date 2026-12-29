@@ -963,8 +963,13 @@ class ScreenProtocol(unittest.TestCase):
 
 
 class BlockedInput(unittest.TestCase):
-    def notice(self, states):
+    def notice(self, states, helper=False):
         from allmachine import client
+
+        # Not what the computer that runs the tests has.
+        ready = patch.object(client, "admin_input_ready", return_value=helper)
+        ready.start()
+        self.addCleanup(ready.stop)
 
         class Screen:
             shown = 0
@@ -1002,6 +1007,11 @@ class BlockedInput(unittest.TestCase):
         notice.close()
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(self.sent), 3)
+
+    def test_the_helper_for_such_windows_is_told_too(self):
+        notice = self.notice(["window", "prompt", ""], helper=True)
+        notice.hear("notices")
+        self.assertEqual(self.until(3), ["input-window-admin", "input-prompt", "input-free"])
 
     def test_an_older_dashboard_hears_nothing(self):
         import time

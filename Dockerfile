@@ -17,6 +17,11 @@ RUN sh build.sh
 FROM wayland-helper AS windows-files
 COPY allmachine/windows.json deploy/container/windows_files.py /build/
 RUN python3 -I /build/windows_files.py /build/windows.json /build/windows
+# The helper for administrator windows on Windows computers, with its setup.
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS admin-input
+RUN apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+COPY deploy/windows/admin/ /build/
+RUN CROSS=x86_64-w64-mingw32- sh /build/build.sh /out
 FROM clean AS runtime
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourceparts=/tmp/app-sources install --no-install-recommends -y python3-venv python3-gi gir1.2-gtk-3.0 pcmanfm-qt sshfs; \
@@ -48,6 +53,7 @@ RUN set -eu; \
     chmod -R a+rX xterm; rm /tmp/xterm.tgz /tmp/fit.tgz
 COPY --from=wayland-helper /helper/wayland-helper.zip ./wayland-helper.zip
 COPY --from=windows-files /build/windows ./windows
+COPY --from=admin-input /out/setup.exe ./admin-input/setup.exe
 COPY allmachine ./allmachine
 COPY deploy/container ./container
 COPY deploy/chromium-seccomp.json ./chromium-seccomp.json

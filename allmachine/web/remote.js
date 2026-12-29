@@ -123,7 +123,20 @@ function trackpad(screen) {
 // Why the other computer takes no mouse and keyboard at the moment.
 const BLOCKED={
   "input-window":"A window with administrator rights is in front on that computer, so Windows blocks the mouse and keyboard from here.",
+  "input-window-admin":"A window with administrator rights is in front on that computer, so Windows blocks the mouse and keyboard from here.",
   "input-prompt":"Windows shows a protected screen, such as a permission prompt or the lock screen. It can only be used at that computer.",
+};
+const CONTROLLED="You control windows with administrator rights on that computer.";
+// Why that ended, by the number the computer gives.
+const ENDED={
+  1:"",
+  2:"Somebody at that computer stopped the control of administrator windows.",
+  3:"The control of administrator windows ended because it was not used.",
+  4:"The control of administrator windows ended: the connection was too slow, and input arrived late.",
+  5:"The helper on that computer refused an input and ended.",
+  6:"The connection to the helper on that computer ended.",
+  7:"The helper on that computer could not go on.",
+  8:"The helper on that computer did not start.",
 };
 function connect() {
   if(!machine || location.protocol!=="https:"){
@@ -133,17 +146,63 @@ function connect() {
   // The pictures' own connection also carries short texts, which the viewer passes over.
   const channel=new WebSocket("wss://"+location.host+"/api/remote/"+encodeURIComponent(machine));
   const viewer=new RFB($("screen"),channel);
-  let blocked="";
+  let blocked="",controls=false,ended="";
   function showBlocked() {
-    $("blockedWhy").textContent=BLOCKED[blocked]||"";
-    $("blocked").hidden=!BLOCKED[blocked];
-    $("showDesktop").hidden=blocked!=="input-window" || viewer.viewOnly;
+    const window=blocked==="input-window" || blocked==="input-window-admin";
+    // While administrator windows are controlled, only a protected screen is in the way.
+    const why=controls && blocked!=="input-prompt"?CONTROLLED:[ended,BLOCKED[blocked]].filter(Boolean).join(" ");
+    $("blockedWhy").textContent=why;
+    $("blocked").hidden=!why;
+    $("showDesktop").hidden=!window || controls || viewer.viewOnly;
+    $("adminInput").hidden=viewer.viewOnly || !(controls || blocked==="input-window-admin");
+    $("adminInput").textContent=controls?"Stop":"Control administrator windows";
   }
   channel.addEventListener("message",ev=>{
     if(typeof ev.data!=="string")return;
-    blocked=ev.data;
+    const [kind,number]=ev.data.split(":");
+    if(kind==="admin-on"){
+      controls=true;
+      ended="";
+    }else if(kind==="admin-off"){
+      controls=false;
+      ended=ENDED[number]||"";
+      if(ended)setTimeout(()=>{ended="";showBlocked();},15000);
+    }else blocked=ev.data;
     showBlocked();
   });
+  $("adminInput").onclick=()=>{
+    if(controls){
+      channel.send("admin-stop");
+      viewer.focus();
+      return;
+    }
+    $("adminPassword").value="";
+    $("adminError").hidden=true;
+    // Or the viewer would take the keys of the password for the computer.
+    viewer.blur();
+    $("adminDialog").showModal();
+  };
+  async function allow() {
+    $("adminAllow").disabled=true;
+    try{
+      const reply=await fetch("/api/admin-input",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({machine,authorize:$("adminPassword").value})});
+      if(!reply.ok)throw new Error((await reply.text()).trim()||"The server refused.");
+      $("adminDialog").close();
+      viewer.focus();
+    }catch(error){
+      $("adminError").textContent=error.message;
+      $("adminError").hidden=false;
+    }finally{
+      $("adminPassword").value="";
+      $("adminAllow").disabled=false;
+    }
+  }
+  $("adminAllow").onclick=allow;
+  $("adminPassword").onkeydown=ev=>{
+    if(ev.key!=="Enter")return;
+    ev.preventDefault();
+    allow();
+  };
   $("showDesktop").onclick=()=>{
     channel.send("show-desktop");
     viewer.focus();
@@ -173,7 +232,8 @@ function connect() {
   });
   viewer.addEventListener("disconnect",()=>{
     $("connection").textContent=stopped?"Disconnected":"Session ended. Check sharing, sign-in or another active viewer.";
-    blocked="";
+    blocked=ended="";
+    controls=false;
     showBlocked();
     $("disconnect").disabled=true;
     $("retry").hidden=false;

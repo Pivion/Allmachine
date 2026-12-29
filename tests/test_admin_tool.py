@@ -25,6 +25,7 @@ ELSEWHERE = {
     "home-order": "how one account's own home page looks",
     "notes": "agents have `allmachine notes`",
     "client-app-action": "the client's; desktops have `allmachine apis`",
+    "admin-input": "belongs to the viewer that is open in the same browser",
 }  # fmt: skip
 
 

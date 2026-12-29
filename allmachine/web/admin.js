@@ -176,6 +176,8 @@ function editWorker(machine){
   if(!machine)return;
   loadValues("#workerForm",machine);
   $("#workerTitle").textContent="Edit "+machine.name;
+  $("#adminInputKey").hidden=!adminData?.admin_input || machine.system?.session!=="windows";
+  $("#adminInputKey").textContent="Key for windows with administrator rights: "+(adminData?.admin_input||"")+". The setup on that computer shows it too. They have to be the same.";
   $("#machineEditor").scrollIntoView({block:"nearest"});
   controls("#workerForm","name").focus();
 }

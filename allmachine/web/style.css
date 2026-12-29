@@ -179,6 +179,12 @@ dialog p{font-size:14px;color:var(--quiet);margin:12px 0}
 .viewer #machine{overflow-wrap:anywhere;min-width:0}
 .viewer #blocked{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;padding:10px 20px;background:#fff3d6;color:#5b4200;font-size:14px}
 .viewer #blocked button{padding:6px 12px;background:#5b4200;border-color:#5b4200;color:#fff}
+.viewer #adminDialog{max-width:440px;padding:22px 24px}
+.viewer #adminDialog h2{margin:0 0 8px;font-size:18px}
+.viewer #adminDialog label{display:grid;gap:6px;margin:14px 0}
+.viewer #adminDialog menu{display:flex;justify-content:flex-end;gap:10px;margin:14px 0 0;padding:0}
+.viewer #adminError{color:#a3271c}
+[data-theme=dark] .viewer #adminError{color:#ffb4a8}
 .viewer #screen{flex:1;min-height:0;min-width:0;width:100%;overflow:hidden}
 .viewer #screen canvas{outline:0}
 .viewer #screen.pad{touch-action:none}

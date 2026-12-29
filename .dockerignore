@@ -8,6 +8,10 @@
 deploy/*
 !deploy/container/
 !deploy/container/**
+!deploy/windows/
+deploy/windows/*
+!deploy/windows/admin/
+!deploy/windows/admin/**
 
 !deploy/chromium-seccomp.json
 !AGENTS.md

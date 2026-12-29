@@ -3760,7 +3760,10 @@ class Window(W.QWidget if W else object):
         self.forget_display_btn.setToolTip(
             "Sharing pauses while you clear the saved COSMIC display."
         )
-        p.addLayout(row(self.check_btn, self.vnc_btn, self.forget_display_btn, None))
+        self.admin_input_btn = button("", self.admin_input)
+        self.admin_input_btn.setVisible(client.WINDOWS)
+        self.show_admin_input()
+        p.addLayout(row(self.check_btn, self.vnc_btn, self.forget_display_btn, self.admin_input_btn, None))
         self.screen_log = W.QPlainTextEdit()
         self.screen_log.setReadOnly(True)
         self.screen_log.setMaximumBlockCount(120)
@@ -3882,6 +3885,43 @@ class Window(W.QWidget if W else object):
             finished,
             finished,
         )
+
+    def show_admin_input(self):
+        ready = client.admin_input_ready()
+        self.admin_input_btn.setText(
+            "Take back administrator windows" if ready else "Allow windows with administrator rights…"
+        )
+        self.admin_input_btn.setToolTip(
+            "Removes the helper that lets viewers use windows with administrator rights."
+            if ready
+            else "Windows blocks a viewer's mouse and keyboard while such a window is in front. This sets up a helper, and Windows asks for permission."
+        )
+
+    def admin_input(self):
+        if not self.machine:
+            self.report("Register this PC first.", True)
+            return
+        remove = client.admin_input_ready()
+        self.admin_input_btn.setEnabled(False)
+        self.log_desktop("Windows asks for permission. Answer it at this PC.")
+
+        def done(fingerprint):
+            self.admin_input_btn.setEnabled(True)
+            self.show_admin_input()
+            self.log_desktop(
+                "Administrator windows are out of reach again."
+                if remove
+                else "Viewers can be allowed to control administrator windows. Key: " + fingerprint
+            )
+
+        def failed(exc):
+            self.admin_input_btn.setEnabled(True)
+            self.show_admin_input()
+            self.log_desktop(exc)
+            self.failed(exc)
+
+        machine = dict(self.machine)
+        self.background(lambda: client.admin_input_setup(machine, remove=remove), done, failed)
 
     def forget_display(self):
         if not self.machine:

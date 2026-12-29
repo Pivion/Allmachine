@@ -1,4 +1,4 @@
-# The edge branch holds source only. Push a prepared commit to edge-release
+# The edge-source branch holds source only. Push a prepared commit to edge-release
 # to publish it. The edge tag and :edge image still track the published build.
 #
 # edge-release: builds <version>-edge.<run number> and releases it as

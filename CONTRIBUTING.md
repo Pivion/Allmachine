@@ -10,7 +10,7 @@ Thank you for looking. Allmachine is a small project with one maintainer, so the
 
 ## Working on it
 
-The repository opens on `stable`. Start your work from the `edge` branch and select `edge` as the base of your pull request.
+The repository opens on `stable`. Start your work from the `edge-source` branch and select `edge-source` as the base of your pull request.
 
 The [development guide](docs/development.md) has the layout of the code, the checks and the conventions. In short:
 

@@ -30,7 +30,7 @@ What is deployed from a commit is not published and has no version: it shows the
 
 | Step | What it needs |
 | --- | --- |
-| **Source push** to `edge` | Keep adding pending notes. No workflow runs and no version changes. |
+| **Source push** to `edge-source` | Keep adding pending notes. No workflow runs and no version changes. |
 | **Edge release** from `edge-release` | One new server version for the batch, a new client version if needed, and passing checks |
 | **Release candidate:** an edge build titled "Release candidate X.Y.Z-edge.N" | Also the documentation review and the security review below, recorded for exactly this code |
 | **Stable release:** push the same commit to `stable` | A published release candidate made from this commit |
@@ -88,11 +88,11 @@ Do not run `--approve` to get a release out. A vulnerability that is already in 
 
 ### Push source
 
-Use `git push origin HEAD:refs/heads/edge` for ordinary work. The full name distinguishes the branch from the `edge` tag that installations follow. Add notes to `SERVER_NEXT` in `allmachine/release.py` and, for client changes, `NEXT` in `allmachine/updates.py`. Leave the version numbers alone. These pushes leave the published tag, image and update feed unchanged.
+Use `git push origin HEAD:refs/heads/edge-source` for ordinary work. The `edge` tag is something else: installations follow it. Add notes to `SERVER_NEXT` in `allmachine/release.py` and, for client changes, `NEXT` in `allmachine/updates.py`. Leave the version numbers alone. These pushes leave the published tag, image and update feed unchanged.
 
 ### Publish an edge release
 
-Start from the latest source on `edge`. Prepare once for all pending changes. This example includes a server feature and a client fix.
+Start from the latest source on `edge-source`. Prepare once for all pending changes. This example includes a server feature and a client fix.
 
 ```sh
 last=$(gh release view --json tagName --jq .tagName)
@@ -108,7 +108,7 @@ Choose `feature` if the batch adds a feature, otherwise `fix`. Choose separately
 For a **release candidate**, complete both reviews on that version and commit the records before publishing. Run the tests on Python 3.12. Push the prepared commit to both branches in one operation so that if either branch rejects the push, neither moves.
 
 ```sh
-git push --atomic origin HEAD:refs/heads/edge HEAD:refs/heads/edge-release
+git push --atomic origin HEAD:refs/heads/edge-source HEAD:refs/heads/edge-release
 ```
 
 Only `edge-release` starts the edge workflow. Pending notes or a version already published on either channel stop the build before the image is pushed. If a run fails, retry that run on the same commit before publishing another version.

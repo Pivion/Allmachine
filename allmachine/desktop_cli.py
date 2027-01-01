@@ -129,11 +129,11 @@ def app_scope():
     ]
 
 
-def launch(env=None, wait=20):
+def launch(env=None, wait=20, hidden=False):
     """Start the client and wait until it answers the local CLI."""
     if env is None:
         env = session_environment()
-    command = [command_path(), str(BASE / "run.py")]
+    command = [command_path(), str(BASE / "run.py"), *([client.HIDDEN] if hidden else [])]
     scope = app_scope()
     # Without a reachable systemd user manager, start it directly instead.
     for prefix in [scope, []] if scope else [[]]:
@@ -231,7 +231,7 @@ def await_launcher(running, wait=30):
     return False
 
 
-def lifecycle(action, force=False, yes=False):
+def lifecycle(action, force=False, yes=False, hidden=False):
     """Start, restart or quit the graphical client from a shell."""
     restart = action == "restart"
     found = launcher_process()
@@ -241,7 +241,7 @@ def lifecycle(action, force=False, yes=False):
         elif action == "quit":
             print("Not running.")
         else:
-            launch()
+            launch(hidden=hidden)
             print("Started.")
         return
     if not confirmed(yes):
@@ -659,7 +659,10 @@ def dispatch(args):
         return
     if action in ("start", "restart", "quit"):
         return lifecycle(
-            action, getattr(args, "force", False), getattr(args, "yes", False)
+            action,
+            getattr(args, "force", False),
+            getattr(args, "yes", False),
+            getattr(args, "hidden", False),
         )
     if action == "config-menu":
         from .console_menu import edit

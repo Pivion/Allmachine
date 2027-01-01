@@ -1862,12 +1862,14 @@ def parser(*, graphical=False):
         choices=["start", "stop", "restart", "status"]
         + ([] if graphical else ["install", "remove"]),
     )
-    sub.add_parser(
+    p = sub.add_parser(
         "start",
         help="Start the client on this PC’s desktop, also over SSH"
         if graphical
         else "Start the client service",
     )
+    if graphical:
+        p.add_argument("--hidden", action="store_true", help="Do not open the window")
     for name, text in (
         ("restart", "Restart the client"),
         ("quit", "Stop the client"),

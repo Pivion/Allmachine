@@ -62,7 +62,9 @@ def client_build():
 
 # What changed since SERVER_VERSION and is in no published version yet, a line
 # for each change. deploy/release/release.py prepare moves it into a version.
-SERVER_NEXT = ()
+SERVER_NEXT = (
+    "The graphical client starts at login without opening its window, and closing the window no longer ends it where the tray is missing or restarting, as on Omarchy. Update clients to get this.",
+)
 # Newest first. The first entry matches SERVER_VERSION.
 SERVER_CHANGES = (
     (

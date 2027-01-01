@@ -81,9 +81,9 @@ PREFERENCES = (
     ),
     (
         "tray",
-        "Keep running in the tray",
+        "Keep running in the background",
         "switch",
-        "Closing the window leaves the client running in the system tray.",
+        "Closing the window leaves the client running, with its icon in the system tray.",
     ),
     (
         "check_updates",

@@ -190,7 +190,8 @@ class PortableClient(unittest.TestCase):
             python.touch()
             base = Path(folder) / "app"
             plain = client.windows_start_command(base, python)
-            self.assertEqual(plain, f'"{python}" "{base / "run.py"}"')
+            # At sign-in the client starts without its window.
+            self.assertEqual(plain, f'"{python}" "{base / "run.py"}" --hidden')
             python.with_name("pythonw.exe").touch()
             self.assertIn("pythonw.exe", client.windows_start_command(base, python))
 

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -429,6 +430,44 @@ def start_control(window):
         path.unlink(missing_ok=True)
 
     W.QApplication.instance().aboutToQuit.connect(close)
+
+
+STILL_RUNNING = "Allmachine is still running"
+
+
+def tray_ready():
+    """Whether there is a tray to put the icon in now.
+
+    The tray is a D-Bus service, not part of the window system: without the
+    second check an offscreen run, such as the test suite, still adds an icon
+    to the tray of whoever is logged in.
+    """
+    return (
+        G.QGuiApplication.platformName() != "offscreen"
+        and W.QSystemTrayIcon.isSystemTrayAvailable()
+    )
+
+
+def still_running():
+    """Say without a tray that closing the window did not end the client."""
+    tool = shutil.which("notify-send")
+    if not tool:
+        return
+    try:
+        subprocess.Popen(
+            [
+                tool,
+                "--app-name=Allmachine",
+                STILL_RUNNING,
+                "Folders and enabled services stay connected. Open it again from the application menu, or end it with: allmachine quit",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
 
 
 class Window(W.QWidget if W else object):
@@ -2773,7 +2812,7 @@ class Window(W.QWidget if W else object):
                     return self.finish_quit(None)
                 self.close_shares()
                 self.lock.unlock()
-                client.relaunch(self.base)
+                client.relaunch(self.base, hidden=not self.isVisible())
 
             def ready(info):
                 if op == "update" and not info:
@@ -4606,7 +4645,7 @@ class Window(W.QWidget if W else object):
 
         p.addLayout(row((self.editor, 1), button("Browse", pick)))
         self.to_tray = checkbox(
-            "Keep running in the system tray when I close the window",
+            "Keep running in the background when I close the window",
             self.cfg.get("tray", True),
         )
         self.startup_check = checkbox(
@@ -4821,7 +4860,7 @@ class Window(W.QWidget if W else object):
         def restart(_):
             self.close_shares()
             self.lock.unlock()
-            client.relaunch(self.base)
+            client.relaunch(self.base, hidden=not self.isVisible())
 
         def failed(exc):
             self.installing = False
@@ -4838,7 +4877,6 @@ class Window(W.QWidget if W else object):
         )
 
     def init_tray(self):
-        self.tray = W.QSystemTrayIcon(self.windowIcon(), self)
         self.menu = W.QMenu(self)
         for name, fn in [
             ("Show Allmachine", self.restore),
@@ -4863,29 +4901,39 @@ class Window(W.QWidget if W else object):
         self.menu.addSeparator()
         self.menu.addAction("Quit").triggered.connect(self.quit)
         self.menu.aboutToShow.connect(self.refresh_tray)
-        self.tray.setContextMenu(self.menu)
-        self.tray.setToolTip("Allmachine")
-        self.tray.activated.connect(
+        self.tray = self.tray_icon("Allmachine")
+        # At login the client can be there before the bar that has the tray.
+        self.tray_timer = C.QTimer(self)
+        self.tray_timer.timeout.connect(self.find_tray)
+        self.tray_timer.start(3000)
+        self.find_tray()
+
+    def tray_icon(self, tip):
+        tray = W.QSystemTrayIcon(self.windowIcon(), self)
+        tray.setContextMenu(self.menu)
+        tray.setToolTip(tip)
+        tray.activated.connect(
             lambda reason: (
                 self.restore()
                 if reason in (W.QSystemTrayIcon.Trigger, W.QSystemTrayIcon.DoubleClick)
                 else None
             )
         )
-        # The tray is a D-Bus service, not part of the window system: without this
-        # check an offscreen run, such as the test suite, still adds an icon to
-        # the tray of whoever is logged in.
-        if (
-            W.QSystemTrayIcon.isSystemTrayAvailable()
-            and G.QGuiApplication.platformName() != "offscreen"
-        ):
-            self.tray.show()
-        else:
-            self.to_tray.setChecked(False)
-            self.to_tray.setEnabled(False)
-            self.to_tray.setText(
-                "No system tray detected · minimize to keep Allmachine running"
-            )
+        return tray
+
+    def find_tray(self):
+        """Show the icon as soon as there is a tray for it.
+
+        Qt never registers an icon that was made before the tray was there, so
+        this makes a new one. A tray that restarts later gets that one again
+        from Qt.
+        """
+        if not tray_ready():
+            return
+        self.tray_timer.stop()
+        before, self.tray = self.tray, self.tray_icon(self.tray.toolTip())
+        before.deleteLater()
+        self.tray.show()
 
     def refresh_tray(self):
         for action, toggle, on, off in [
@@ -4926,11 +4974,9 @@ class Window(W.QWidget if W else object):
             event.ignore()
         elif self.closing:
             event.accept()
-        elif (
-            self.tray.isVisible()
-            and W.QSystemTrayIcon.isSystemTrayAvailable()
-            and self.cfg.get("tray", True)
-        ):
+        elif self.cfg.get("tray", True):
+            # Also without a tray: the bar that has it may be restarting, and the
+            # application menu opens the window again.
             event.ignore()
             self.hide()
             if not self.cfg.get("tray_hint_shown"):
@@ -4940,12 +4986,15 @@ class Window(W.QWidget if W else object):
                     self.save()
                 except OSError:
                     pass
-                self.tray.showMessage(
-                    "Allmachine is still running",
-                    "Folders and enabled services stay connected. Use the tray icon to reopen or quit.",
-                    self.windowIcon(),
-                    8000,
-                )
+                if self.tray.isVisible() and tray_ready():
+                    self.tray.showMessage(
+                        STILL_RUNNING,
+                        "Folders and enabled services stay connected. Use the tray icon to reopen or quit.",
+                        self.windowIcon(),
+                        8000,
+                    )
+                else:
+                    still_running()
         else:
             event.ignore()
             self.quit()
@@ -5073,7 +5122,8 @@ def windows_cli(argv, base, folder):
 
 def run():
     base = Path(__file__).resolve().parents[1]
-    if client.WINDOWS and len(sys.argv) > 1:
+    hidden = sys.argv[1:] == [client.HIDDEN]
+    if client.WINDOWS and len(sys.argv) > 1 and not hidden:
         # Anything after the program's name is a command for the running client.
         raise SystemExit(windows_cli(sys.argv[1:], base, client.config_dir()))
     site = json.loads((base / "site.json").read_text())
@@ -5100,7 +5150,8 @@ def run():
     app.setQuitOnLastWindowClosed(False)
     lock = C.QLockFile(str(folder / "launcher.lock"))
     if not lock.tryLock(0):
-        (folder / "show-window").touch()
+        if not hidden:
+            (folder / "show-window").touch()
         return
     client.forget_chat(folder)
     window = Window(base, folder, site)
@@ -5108,6 +5159,7 @@ def run():
     try:
         if base == Path.home() / ".local/share/allmachine":
             install_command()
+            client.hide_autostart()
         start_control(window)
     except (OSError, ValueError) as exc:
         window.report("Local CLI unavailable. " + str(exc), True)
@@ -5117,6 +5169,7 @@ def run():
     signal.signal(
         signal.SIGTERM, lambda *_: C.QTimer.singleShot(0, window, window.terminate)
     )
-    window.show()
+    if not hidden:
+        window.show()
     app.exec()
     lock.unlock()

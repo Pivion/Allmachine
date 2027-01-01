@@ -54,19 +54,22 @@ from .updates import VERSION, DirectOnly, installed
 WINDOWS = os.name == "nt"
 # The system this client runs on, as its texts name it.
 SYSTEM = "Windows" if WINDOWS else "Linux"
+# Starts the graphical client without opening its window, as at login.
+HIDDEN = "--hidden"
 
 
-def relaunch(base):
+def relaunch(base, hidden=False):
     """Start the client again from its files on disk and leave this copy.
 
     After an update the code in memory is the old one. Linux replaces the
     running program in place. Windows has no such thing: there a new one is
-    started on its own and this one ends.
+    started on its own and this one ends. hidden leaves the window closed.
     """
+    command = [sys.executable, str(Path(base) / "run.py"), *([HIDDEN] if hidden else [])]
     if not WINDOWS:
-        os.execv(sys.executable, [sys.executable, str(Path(base) / "run.py")])
+        os.execv(sys.executable, command)
     subprocess.Popen(
-        [sys.executable, str(Path(base) / "run.py")],
+        command,
         cwd=str(base),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -2182,12 +2185,12 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def windows_start_command(base=None, python=None):
-    """What starts the client on Windows without a console window."""
+    """What starts the client at sign-in on Windows: no console and no window."""
     base = Path(base or Path(__file__).resolve().parents[1])
     own = base / "venv/Scripts/pythonw.exe"
     python = Path(python or (own if own.is_file() else sys.executable))
     windowed = python.with_name("pythonw.exe")
-    return f'"{windowed if windowed.is_file() else python}" "{base / "run.py"}"'
+    return f'"{windowed if windowed.is_file() else python}" "{base / "run.py"}" {HIDDEN}'
 
 
 def gui_autostart(enabled):
@@ -2209,8 +2212,39 @@ def gui_autostart(enabled):
     if enabled:
         auto.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(home / ".local/share/applications/allmachine.desktop", auto)
+        hide_autostart()
     else:
         auto.unlink(missing_ok=True)
+
+
+def hide_autostart():
+    """Have the start at login open no window, also where an older client set it up.
+
+    Only the command the client wrote itself is changed.
+    """
+    if WINDOWS:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
+            try:
+                command = winreg.QueryValueEx(key, "Allmachine")[0]
+            except FileNotFoundError:
+                return
+            if isinstance(command, str) and command.endswith('run.py"'):
+                winreg.SetValueEx(key, "Allmachine", 0, winreg.REG_SZ, f"{command} {HIDDEN}")
+        return
+    auto = Path.home() / ".config/autostart/allmachine.desktop"
+    if auto.is_symlink() or not auto.is_file():
+        return
+    before = auto.read_text()
+    after = re.sub(r'^(Exec=.*run\.py")$', rf"\1 {HIDDEN}", before, flags=re.M)
+    if after != before:
+        new = auto.with_name(auto.name + ".new")
+        new.write_text(after)
+        new.chmod(auto.stat().st_mode & 0o777)
+        new.replace(auto)
 
 
 def terminal_requirements():

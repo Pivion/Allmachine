@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 import uvicorn
@@ -583,6 +583,79 @@ class NetworkMessageTests(unittest.TestCase):
                 portal.call("client-info")
 
 
+class WindowlessStartTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
+        self.menu = self.root / ".local/share/applications/allmachine.desktop"
+        self.login = self.root / ".config/autostart/allmachine.desktop"
+        for path in (self.menu, self.login):
+            path.parent.mkdir(parents=True)
+        self.entry = '[Desktop Entry]\nName=Allmachine\nExec="/usr/bin/python3" "/home/a/allmachine/run.py"\nTerminal=false\n'
+        self.menu.write_text(self.entry)
+
+    def test_only_the_start_at_login_is_without_a_window(self):
+        client.gui_autostart(True)
+        self.assertIn('\nExec="/usr/bin/python3" "/home/a/allmachine/run.py" --hidden\n', self.login.read_text())
+        self.assertEqual(self.menu.read_text(), self.entry)
+        client.gui_autostart(False)
+        self.assertFalse(self.login.exists())
+
+    def test_an_entry_from_an_older_client_is_changed_once(self):
+        client.hide_autostart()
+        self.assertFalse(self.login.exists())
+        self.login.write_text(self.entry)
+        for _ in range(2):
+            client.hide_autostart()
+            self.assertEqual(self.login.read_text().count(" --hidden\n"), 1)
+        # A command somebody wrote themself stays as it is.
+        self.login.write_text("[Desktop Entry]\nExec=my-own-start\n")
+        client.hide_autostart()
+        self.assertEqual(self.login.read_text(), "[Desktop Entry]\nExec=my-own-start\n")
+
+    def test_a_restart_can_stay_without_a_window(self):
+        for hidden, extra in ((False, []), (True, ["--hidden"])):
+            with patch.object(client, "WINDOWS", False), patch.object(client.os, "execv") as run:
+                run.side_effect = SystemExit
+                with self.assertRaises(SystemExit):
+                    client.relaunch(self.root, hidden=hidden)
+                self.assertEqual(run.call_args.args[1][1:], [str(self.root / "run.py"), *extra])
+
+    @unittest.skipUnless(linux.W and os.environ.get("QT_QPA_PLATFORM") == "offscreen", "Run with PySide6")
+    def test_the_client_starts_without_a_window_when_asked(self):
+        import sys
+
+        (self.root / "site.json").write_text(json.dumps(dict(url="https://work.example.org")))
+        # The real start, up to the event loop. "busy" stands for a client that runs already.
+        script = (
+            "import sys; from pathlib import Path\n"
+            "from allmachine import client, linux\n"
+            "root, busy = Path(sys.argv.pop(1)), sys.argv.pop(1) == 'busy'\n"
+            "linux.__file__ = str(root / 'allmachine/linux.py')\n"
+            "client.private_json(client.config_dir() / 'preferences.json', dict(check_updates=False))\n"
+            "lock = linux.C.QLockFile(str(client.config_dir() / 'launcher.lock'))\n"
+            "assert not busy or lock.tryLock(0)\n"
+            "def loop(*_):\n"
+            "    shown = [w.isVisible() for w in linux.W.QApplication.topLevelWidgets() if isinstance(w, linux.Window)]\n"
+            "    print('visible' if shown == [True] else 'hidden' if shown == [False] else shown, flush=True)\n"
+            "    linux.os._exit(0)\n"
+            "linux.W.QApplication.exec = loop\n"
+            "linux.run()\n"
+            "print('asked' if (client.config_dir() / 'show-window').exists() else 'left alone')\n"
+        )
+        env = dict(os.environ, HOME=str(self.root), PYTHONPATH=str(Path(linux.__file__).parents[1]))
+        env.pop("XDG_CONFIG_HOME", None)
+        cases = (("free", [], "visible"), ("free", ["--hidden"], "hidden"), ("busy", ["--hidden"], "left alone"), ("busy", [], "asked"))
+        running = [
+            subprocess.Popen([sys.executable, "-c", script, str(self.root), state, *more], env=dict(env, HOME=str(self.root / str(n))), stdout=subprocess.PIPE, text=True)
+            for n, (state, more, _) in enumerate(cases)
+            if not (self.root / str(n)).mkdir()
+        ]
+        self.assertEqual([child.communicate(timeout=60)[0].strip() for child in running], [said for *_, said in cases])
+
+
 class LifecycleCommandTests(unittest.TestCase):
     def setUp(self):
         from allmachine import desktop_cli
@@ -723,16 +796,29 @@ class LifecycleCommandTests(unittest.TestCase):
         self.assertEqual(direct, scoped[-2:])
         self.assertTrue(direct[-1].endswith("run.py"))
 
+    def test_start_can_leave_the_window_closed(self):
+        from allmachine import headless
+
+        args = headless.parser(graphical=True).parse_args(["start", "--hidden"])
+        with patch.object(self.cli, "site_file", return_value=dict(url="https://work.example.org")):
+            with patch.object(self.cli, "session_environment", return_value=None), patch("sys.stdout", io.StringIO()):
+                with patch.object(self.cli, "app_scope", return_value=[]), patch.object(self.cli.subprocess, "Popen") as run:
+                    with patch.object(self.cli, "request", return_value=dict(running=True)):
+                        self.cli.dispatch(args)
+        self.assertEqual(run.call_args.args[0][1:], [str(self.root / "run.py"), "--hidden"])
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            headless.parser().parse_args(["start", "--hidden"])
+
     def test_start_and_quit_report_the_result(self):
         with (
             patch.object(self.cli, "launch") as launch,
             patch("sys.stdout", io.StringIO()) as out,
         ):
             self.cli.lifecycle("start")
-            launch.assert_called_once_with()
+            launch.assert_called_once_with(hidden=False)
             child = self.start()
             self.cli.lifecycle("start")
-            launch.assert_called_once_with()
+            launch.assert_called_once_with(hidden=False)
 
             def stop(op):
                 self.assertEqual(op, "stop")
@@ -1367,6 +1453,59 @@ class ServiceControlsTest(unittest.TestCase):
         script = (web.parent / "download.py").read_text()
         self.assertNotIn("folder-remote", script)
         self.assertIn("Icon=$d/allmachine.svg", script)
+
+    def test_closing_the_window_leaves_the_client_running_without_a_tray(self):
+        w = self.win
+        with patch.object(w, "quit") as leave, patch.object(linux, "still_running") as said:
+            w.close()
+            self.assertFalse(w.isVisible())
+            leave.assert_not_called()
+            # Once is enough, also where there is no tray to say it.
+            w.show()
+            w.close()
+            said.assert_called_once_with()
+            # Who chose that closing ends the client keeps that.
+            w.cfg["tray"] = False
+            w.show()
+            w.close()
+            leave.assert_called_once_with()
+
+    def test_saving_preferences_without_a_tray_keeps_the_choice(self):
+        w = self.win
+        self.assertTrue(w.to_tray.isEnabled())
+        w.save_prefs()
+        self.assertTrue(json.loads(w.path.read_text())["tray"])
+
+    def test_a_tray_that_comes_after_the_client_gets_the_icon(self):
+        w = self.win
+        made = []
+
+        def icon(*_):
+            made.append(MagicMock())
+            return made[-1]
+
+        with patch.object(linux.W, "QSystemTrayIcon", side_effect=icon), patch.object(linux, "tray_ready") as ready:
+            ready.return_value = False
+            w.find_tray()
+            self.assertEqual(made, [])
+            self.assertTrue(w.tray_timer.isActive())
+            # Qt never registers an icon made before the tray was there, so it takes a new one.
+            ready.return_value = True
+            w.find_tray()
+            made[0].show.assert_called_once_with()
+            made[0].setContextMenu.assert_called_once_with(w.menu)
+            self.assertIs(w.tray, made[0])
+            self.assertFalse(w.tray_timer.isActive())
+
+    def test_an_update_keeps_a_closed_window_closed(self):
+        w = self.win
+        w.lock = MagicMock()
+        for visible in (True, False):
+            w.setVisible(visible)
+            with patch.object(client, "relaunch") as again, patch.object(linux.updates, "install"):
+                w.install_update({}, self.url, lambda: None)
+                self.wait(lambda: again.called)  # noqa: B023
+                again.assert_called_once_with(self.root, hidden=not visible)
 
     def test_one_button_saves_all_preferences(self):
         w = self.win
@@ -2361,8 +2500,6 @@ class NativeWorkflowTest(unittest.TestCase):
                     win.register_btn.click()
                     wait(lambda: win.machine)
                     self.assertEqual(win.key_path.stat().st_mode & 0o777, 0o600)
-                    from unittest.mock import MagicMock
-
                     with (
                         patch.object(Path, "home", return_value=root),
                         patch.object(client, "cosmic_session", return_value=True),

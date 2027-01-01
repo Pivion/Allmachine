@@ -22,7 +22,11 @@ BUILD = 0
 # What changed since VERSION and is in no published version yet, a line for each
 # change. deploy/release/release.py prepare moves it into a version. While this
 # is empty, no client is offered a build.
-NEXT = ()
+NEXT = (
+    "The client starts at login without opening its window. Open it from the tray or the application menu. An existing automatic startup is changed by itself.",
+    "Closing the window, also with Super+W or Super+Q on Omarchy, no longer ends the client when the tray is missing or restarting. The icon appears as soon as there is a tray.",
+    "On Linux allmachine start --hidden starts the client without its window.",
+)
 # Newest first. Shown in the client's Updates page and by allmachine update.
 CHANGES = (
     (

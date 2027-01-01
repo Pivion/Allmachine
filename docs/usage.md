@@ -95,7 +95,7 @@ Each direct child folder of a storage location is a project. A location can be a
 
 ## The Linux client
 
-The graphical client runs on a Linux PC and connects it to the server. Closing the window keeps it running in the tray; quit from the tray menu or with `allmachine quit`.
+The graphical client runs on a Linux PC and connects it to the server. Closing the window, also with your window manager's shortcut such as Super+W on Omarchy, leaves it running with its icon in the tray. Without a tray, open the window again from the application menu. Quit from the tray menu or with `allmachine quit`. With **Automatic startup** on it starts at login without opening its window.
 
 ![Client Agent commands page](images/client-agent-commands.png)
 
@@ -133,7 +133,7 @@ Inside a cloud desktop `allmachine` is another command, made for agents: it runs
 
 | Command | Effect |
 | --- | --- |
-| `allmachine start` | Start the client. On a graphical install this works over SSH while the account is logged in on the PC's screen. |
+| `allmachine start` | Start the client. On a graphical install this works over SSH while the account is logged in on the PC's screen, and `--hidden` leaves the window closed. |
 | `allmachine restart` | Restart it. On a graphical install it asks for confirmation. |
 | `allmachine quit` | Stop it and wait until it has exited. |
 | `allmachine status` | Show registration, settings and what is running. |
@@ -426,6 +426,7 @@ During a server deployment, a command that loses its connection may say that the
 | --- | --- |
 | The CLI says the client is waiting for an answer on its screen | `allmachine cancel` |
 | The client does not answer at all | `allmachine restart --force` |
+| Closing the window ends the graphical client | Turn on **Preferences → Client → Keep running in the background when I close the window** and save. Older clients turned it off when the preferences were saved while no tray was found. |
 | A headless server goes offline when you log out of it and returns when you log in | Turn on Automatic startup (`allmachine set autostart on`). The client then asks the system to keep its service running with nobody logged in. `allmachine status` shows `stays_running_after_logout`; if it stays `false`, the machine's login policy refused and an administrator must run `sudo loginctl enable-linger USER`. |
 | The machine shows offline but the PC is on | `allmachine status`, then `allmachine start` if it is not running |
 | Remote desktop asks for approval on the PC's screen at every connection | Run `allmachine quit`, then `allmachine start`. A client started that way runs as the application the saved approval belongs to. |
